@@ -144,7 +144,7 @@ final class ReplayWindow extends JPanel {
     caption.setFont(caption.getFont().deriveFont(Font.BOLD, (float) MIN_TITLE_FONT_SIZE));
     caption.setBorder(BorderFactory.createCompoundBorder(
         BorderFactory.createMatteBorder(0, 0, 1, 1, FRAME), new EmptyBorder(3, 8, 3, 8)));
-    int closeButtonSize = caption.getPreferredSize().height;
+    int closeButtonSize = 2 * caption.getPreferredSize().height;
     Insets titleInsets = caption.getInsets();
     Font largeTitle = caption.getFont().deriveFont((float) TITLE_FONT_SIZE);
     caption.setFont(largeTitle);
@@ -211,7 +211,7 @@ final class ReplayWindow extends JPanel {
     closeButton.setMargin(new Insets(0, 0, 1, 0));
     closeButton.setForeground(caption.getForeground());
     closeButton.setBackground(caption.getBackground());
-    closeButton.setFont(closeButton.getFont().deriveFont(Font.BOLD, 16f));
+    closeButton.setFont(closeButton.getFont().deriveFont(Font.BOLD, 26f));
     closeButton.setBorder(BorderFactory.createMatteBorder(0, 1, 1, 0, FRAME));
     closeButton.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
     closeButton.addActionListener(e -> closeReplay());
