@@ -42,3 +42,7 @@ Build and run the automated tests with JDK 17.
 The plugin targets Java 11. The build pins the RuneLite cache dependency by SHA-256 and includes only the map and definition readers used by the renderer. The tests cover death confirmation, respawn, ordinary-world and safe deaths, the replay codec, and one-hour expiry. The synthetic 14-second clip used in the retention test is 909 bytes in memory.
 
 For dev-client login, follow [Using Jagex Accounts](https://github.com/runelite/runelite/wiki/Using-Jagex-Accounts).
+
+## Credits
+
+Thanks to the [Hardcore Death Cannon](https://github.com/Bitter-Coast/hardcore-death-cannon) team for inspiring HCW Kill Cam.
