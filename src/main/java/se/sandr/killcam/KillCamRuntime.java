@@ -793,6 +793,12 @@ final class KillCamRuntime {
   }
 
   @Subscribe
+  public void onChatMessage(ChatMessage event) {
+    ReplayEngine worker = engine;
+    if (worker != null && client.getGameState() == GameState.LOGGED_IN) worker.onBroadcast(event);
+  }
+
+  @Subscribe
   public void onGameStateChanged(GameStateChanged e) {
     GameState gs = e.getGameState();
     if (gs != GameState.LOGGED_IN) crowd.reset();
@@ -809,7 +815,10 @@ final class KillCamRuntime {
         || gs == GameState.LOADING) {
       clearCapture();
       ReplayEngine worker = engine;
-      if (worker != null) worker.leave(now());
+      if (worker != null) {
+        if (gs == GameState.HOPPING || gs == GameState.CONNECTION_LOST) worker.clearAnnouncements();
+        worker.leave(now());
+      }
     }
   }
 }

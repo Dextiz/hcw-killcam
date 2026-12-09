@@ -40,6 +40,8 @@ When playing a shared Hardcore Worlds death, clients look up the replay subject'
 
 **Viewer only** lets RuneLite open incoming clips without recording your gameplay or sending your character name. Both online modes connect to our VPS over HTTPS, so it can see the connection's IP address. Viewers connect through the VPS and do not receive each other's addresses. The relay holds a replay in memory for 30 seconds for connected clients to retrieve.
 
+Automatic playback waits for the viewer's RuneLite client to receive a matching death broadcast from the game. It matches the replay subject's name within a short time window and uses each announcement once. Ordinary chat cannot trigger playback.
+
 ## Development
 
 Build and run the automated tests with JDK 17.

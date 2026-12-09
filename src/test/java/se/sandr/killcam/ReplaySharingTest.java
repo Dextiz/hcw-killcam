@@ -8,6 +8,8 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import net.runelite.api.ChatMessageType;
+import net.runelite.api.events.ChatMessage;
 import net.runelite.api.gameval.ItemID;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
@@ -91,6 +93,7 @@ public class ReplaySharingTest {
       assertEquals(0, senderUploads.get());
 
       long bankAtDeath = 8_100_000_123L;
+      otherViewer.onBroadcast(broadcast(ChatMessageType.BROADCAST, "HCW Demo"));
       start += 2 * ReplayClip.LENGTH;
       for (int t = 0; t <= ReplayFixture.DEATH + ReplayClip.AFTER; t += 100) {
         KillCamRuntime.Sample sample = ReplayFixture.sample(t, 243);
@@ -99,15 +102,24 @@ public class ReplaySharingTest {
         assertTrue(shared.observe(start + t, sample));
       }
       assertTrue(shared.confirm(start + ReplayFixture.DEATH + ReplayClip.AFTER, start + ReplayFixture.DEATH));
+      ReplayClip otherIncoming = otherWatchedClips.poll(5, TimeUnit.SECONDS);
+      assertNotNull(otherIncoming);
+      assertEquals(bankAtDeath, otherIncoming.bank.gp);
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+      while (!viewer.hasRecentDeaths() && System.nanoTime() < deadline) Thread.sleep(10);
+      assertTrue(viewer.hasRecentDeaths());
+      assertNull(watchedClips.poll(250, TimeUnit.MILLISECONDS));
+      viewer.onBroadcast(broadcast(ChatMessageType.PUBLICCHAT, "HCW Demo"));
+      viewer.onBroadcast(broadcast(ChatMessageType.BROADCAST, "Other Player"));
+      assertNull(watchedClips.poll(250, TimeUnit.MILLISECONDS));
+
+      viewer.onBroadcast(broadcast(ChatMessageType.BROADCAST, "HCW Demo"));
       ReplayClip incoming = watchedClips.poll(5, TimeUnit.SECONDS);
       assertNotNull(incoming);
       assertEquals("HCW Demo", incoming.name);
       assertEquals(14_000, incoming.duration);
       assertEquals(bankAtDeath, incoming.bank.gp);
       assertTrue(incoming.bank.partial);
-      ReplayClip otherIncoming = otherWatchedClips.poll(5, TimeUnit.SECONDS);
-      assertNotNull(otherIncoming);
-      assertEquals(bankAtDeath, otherIncoming.bank.gp);
       assertEquals(LocalBankValue.label(incoming.bank), LocalBankValue.label(otherIncoming.bank));
       assertTrue(viewer.hasRecentDeaths());
       viewer.playLatestDeath(null, 243);
@@ -117,6 +129,10 @@ public class ReplaySharingTest {
       assertEquals(1, senderUploads.get());
       assertEquals(0, viewerUploads.get());
     }
+  }
+
+  private static ChatMessage broadcast(ChatMessageType type, String name) {
+    return new ChatMessage(null, type, "", name + "(1.3k) was killed by a 68 damage hit in Varlamore.", "", 100);
   }
 
   private static OkHttpClient client(AtomicReference<byte[]> stored, AtomicInteger uploads, boolean watch) {

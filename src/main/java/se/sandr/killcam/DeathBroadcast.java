@@ -3,15 +3,17 @@ package se.sandr.killcam;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import net.runelite.api.ChatLineBuffer;
+import net.runelite.api.ChatMessageType;
 import net.runelite.api.MessageNode;
+import net.runelite.api.events.ChatMessage;
 import net.runelite.client.util.Text;
 
 /** Matches an actual game broadcast to one local replay. */
 final class DeathBroadcast {
   private static final String NAME = "([a-z0-9 _-]{1,12})";
-  private static final String LEVEL = "\\s*\\(\\d{1,4}\\)";
-  private static final Pattern WILDERNESS = Pattern.compile(
-      "^" + NAME + " killed " + NAME + LEVEL + " with (?:a |an )?\\d+ damage hit in the Wilderness[.!]?$",
+  private static final String LEVEL = "\\s*\\((?:\\d{1,4}|\\d(?:\\.\\d{1,2})?k)\\)";
+  private static final Pattern NAMED_KILLER = Pattern.compile(
+      "^.{1,80}? killed " + NAME + LEVEL + " with (?:a |an )?\\d+ damage hit in \\S[^\\r\\n]*$",
       Pattern.CASE_INSENSITIVE);
   private static final Pattern KILLED = Pattern.compile(
       "^" + NAME + LEVEL + " was killed(?:[ .!].*)?$", Pattern.CASE_INSENSITIVE);
@@ -24,10 +26,20 @@ final class DeathBroadcast {
   }
 
   static String player(String plainLine) {
-    Matcher wilderness = WILDERNESS.matcher(plainLine);
-    if (wilderness.matches()) return wilderness.group(2).strip();
+    Matcher namedKiller = NAMED_KILLER.matcher(plainLine);
+    if (namedKiller.matches()) return namedKiller.group(1).strip();
     Matcher killed = KILLED.matcher(plainLine);
     return killed.matches() ? killed.group(1).strip() : null;
+  }
+
+  static String announcedPlayer(ChatMessage event) {
+    if (event.getTimestamp() <= 0) return null;
+    ChatMessageType type = event.getType();
+    if (type == ChatMessageType.BROADCAST) return player(plain(event.getMessage()));
+    if (type != ChatMessageType.GAMEMESSAGE
+        || (event.getName() != null && !event.getName().isBlank())
+        || (event.getSender() != null && !event.getSender().isBlank())) return null;
+    return player(plain(event.getMessage()));
   }
 
   static RecentDeaths.Death matching(String renderedLine, ChatLineBuffer broadcasts, ReplayEngine engine,
