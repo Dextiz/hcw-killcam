@@ -10,7 +10,11 @@ HCW Kill Cam is a standalone RuneLite plugin that reconstructs your own Hardcore
 - Drag inside the replay to rotate its camera, Shift-drag to pan and scroll to zoom. Double-click the middle mouse button to reset the replay camera.
 - Hold Alt and drag to move the replay window. Drag the lower-right corner to resize it. Setting **Replay size** to zero restores automatic sizing.
 - Right-click a matching game death broadcast and choose **Play Kill Cam**. Type `::deathtest` to open your latest replay from the current RuneLite session.
-- Choose a game sound or a local WAV, AIFF or AU file in the settings. The default is Ice Barrage at 20%.
+- Choose a game sound or a local WAV, AIFF or AU file up to 2 MB in the settings. The default is Ice Barrage at 20%.
+
+### Try the Obor demo
+
+Install the plugin, log in on any world and type `::killcamdemo` in RuneLite chat. `::deathtest` also opens the demo if you have no recent replay. The built-in 639-byte clip contains fourteen seconds of genuine event data from the fight. The demo uses a generic player label and contains no bank value.
 
 ## Recording and privacy
 

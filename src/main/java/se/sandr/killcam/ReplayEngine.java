@@ -74,9 +74,22 @@ final class ReplayEngine implements AutoCloseable {
   void playLatestDeath(String player, int revision) {
     submit(() -> {
       RecentDeaths.Death death = recent.latest(player, revision, KillCamRuntime.now());
-      if (death == null) listener.notice("No recent HCW Kill Cam replay in this session.");
+      if (death == null) openDemo(revision);
       else playAgain(death);
     });
+  }
+
+  void playDemo(int revision) {
+    submit(() -> openDemo(revision));
+  }
+
+  private void openDemo(int revision) {
+    try {
+      prioritize(ReplayDemo.load(revision), KillCamRuntime.now() + RecentDeaths.RETENTION_MS);
+    } catch (IOException e) {
+      LOG.debug("Could not read the bundled Obor replay", e);
+      listener.notice("HCW Kill Cam could not load the Obor demo.");
+    }
   }
 
   private void playAgain(RecentDeaths.Death death) {
@@ -84,12 +97,16 @@ final class ReplayEngine implements AutoCloseable {
     try {
       ReplayClip clip = ReplayCodec.decode(death.data);
       clip.stats = death.stats;
-      if (scene != null) end();
-      if (pending.size() >= MAX_PENDING) pending.removeLast();
-      pending.addFirst(new PendingReplay(clip, death.expiresAt));
+      prioritize(clip, death.expiresAt);
     } catch (IOException e) {
       LOG.debug("Could not replay the selected HCW death", e);
     }
+  }
+
+  private void prioritize(ReplayClip clip, long expiresAt) {
+    if (scene != null) end();
+    if (pending.size() >= MAX_PENDING) pending.removeLast();
+    pending.addFirst(new PendingReplay(clip, expiresAt));
   }
 
   boolean observe(long now, KillCamRuntime.Sample sample) {

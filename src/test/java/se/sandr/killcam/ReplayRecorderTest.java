@@ -2,10 +2,44 @@ package se.sandr.killcam;
 
 import static org.junit.Assert.*;
 
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import org.junit.Test;
 
 public class ReplayRecorderTest {
+  @Test public void bundledOborDemoOpensAndRendersWithoutARecordedDeath() throws Exception {
+    int cacheRevision = 244;
+    var clips = new LinkedBlockingQueue<ReplayClip>();
+    var frames = new LinkedBlockingQueue<byte[]>();
+    try (ReplayEngine engine = new ReplayEngine(new ReplayEngine.Listener() {
+      @Override public void loadAssets(ReplayEngine.Assets assets, CacheRequest request, ReplayClip clip) {
+        assets.ready();
+      }
+
+      @Override public void open(int id, ReplayClip clip, boolean cached) { clips.add(clip); }
+      @Override public void frame(byte[] frame) { frames.offer(frame); }
+      @Override public void end() {}
+      @Override public void death() { throw new AssertionError("A demo must not trigger a new-death alert"); }
+      @Override public void notice(String notice) { throw new AssertionError(notice); }
+    })) {
+      engine.playLatestDeath("Fresh account", cacheRevision);
+      ReplayClip clip = clips.poll(5, TimeUnit.SECONDS);
+      assertNotNull(clip);
+      assertEquals("Obor demo", clip.name);
+      assertEquals(cacheRevision, clip.revision);
+      assertEquals(14_000, clip.duration);
+      assertEquals(50, clip.frames.size());
+      assertEquals(7416, clip.frames.stream().filter(f -> f.state.npc != null).findFirst().get().state.npc.id);
+      assertTrue(clip.frames.stream().anyMatch(frame -> frame.time == 7000 && frame.state.hp == 0));
+      assertEquals(0, clip.frames.get(clip.frameAt(7020)).state.hp);
+      assertEquals(1, clip.sceneChanges.size());
+      assertTrue(clip.test);
+      assertNull(clip.stats);
+      assertNotNull(frames.poll(5, TimeUnit.SECONDS));
+      assertFalse(engine.hasRecentDeaths());
+    }
+  }
+
   @Test public void capturesBothSidesOfAConfirmedDeathAndMovesToTheRespawnScene() throws Exception {
     ReplayRecorder recorder = new ReplayRecorder();
     int death = ReplayFixture.DEATH;

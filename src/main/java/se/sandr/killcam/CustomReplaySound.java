@@ -1,8 +1,8 @@
 package se.sandr.killcam;
 
-import java.io.BufferedInputStream;
 import java.io.IOException;
-import java.nio.file.StandardCopyOption;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -10,12 +10,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
-import javax.sound.sampled.AudioFormat;
-import javax.sound.sampled.AudioInputStream;
-import javax.sound.sampled.AudioSystem;
-import javax.sound.sampled.LineUnavailableException;
-import javax.sound.sampled.SourceDataLine;
-import javax.sound.sampled.UnsupportedAudioFileException;
+import net.runelite.client.audio.AudioPlayer;
 import net.runelite.client.util.Filepath;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -23,7 +18,9 @@ import org.slf4j.LoggerFactory;
 /** Stores a chosen sound and plays it locally without blocking RuneLite's client thread. */
 final class CustomReplaySound implements AutoCloseable {
   private static final Logger LOG = LoggerFactory.getLogger(CustomReplaySound.class);
+  private static final int MAX_FILE_BYTES = 2 * 1024 * 1024;
   private final KillCamRuntime.PluginDirectory pluginDirectory;
+  private final AudioPlayer player;
   private final ExecutorService audio = Executors.newSingleThreadExecutor(task -> {
     Thread thread = new Thread(task, "hcw-replay-sound");
     thread.setDaemon(true);
@@ -32,8 +29,9 @@ final class CustomReplaySound implements AutoCloseable {
   private final AtomicLong playback = new AtomicLong();
   private volatile boolean closed;
 
-  CustomReplaySound(KillCamRuntime.PluginDirectory pluginDirectory) {
+  CustomReplaySound(KillCamRuntime.PluginDirectory pluginDirectory, AudioPlayer player) {
     this.pluginDirectory = pluginDirectory;
+    this.player = player;
   }
 
   CompletableFuture<String> importFile(Filepath selected) {
@@ -41,25 +39,26 @@ final class CustomReplaySound implements AutoCloseable {
     return CompletableFuture.supplyAsync(() -> {
       try {
         return save(selected);
-      } catch (IOException | UnsupportedAudioFileException e) {
+      } catch (IOException e) {
         throw new CompletionException(e);
       }
     }, audio);
   }
 
-  private String save(Filepath selected) throws IOException, UnsupportedAudioFileException {
+  private String save(Filepath selected) throws IOException {
     if (closed) throw new IOException("Replay sound is closed.");
+    byte[] data;
+    try (InputStream input = selected.openInputStream()) {
+      data = input.readNBytes(MAX_FILE_BYTES + 1);
+    }
+    if (data.length > MAX_FILE_BYTES || !hasSupportedHeader(data)) {
+      throw new IOException("The selected replay sound is unsupported or too large.");
+    }
     Filepath folder = directory();
     folder.createDirectories();
     Filepath staging = folder.createTempFile("sound-", ".tmp");
     try {
-      selected.copyTo(staging, StandardCopyOption.REPLACE_EXISTING);
-      try (AudioInputStream stream = decode(staging)) {
-        int frameSize = stream.getFormat().getFrameSize();
-        if (frameSize <= 0 || stream.readNBytes(frameSize).length != frameSize) {
-          throw new UnsupportedAudioFileException("The selected file contains no audio.");
-        }
-      }
+      staging.write(data);
       if (closed) throw new IOException("Replay sound is closed.");
       String name = UUID.randomUUID() + ".audio";
       staging.moveTo(folder.joinSegment(name));
@@ -80,22 +79,13 @@ final class CustomReplaySound implements AutoCloseable {
   }
 
   private void play(String file, long id, int volume) {
-    if (playback.get() != id) return;
-    try (AudioInputStream stream = decode(directory().joinSegment(file))) {
-      AudioFormat format = stream.getFormat();
-      try (SourceDataLine line = AudioSystem.getSourceDataLine(format)) {
-        line.open(format);
-        line.start();
-        byte[] buffer = new byte[4096];
-        int read;
-        while (playback.get() == id && (read = stream.read(buffer)) != -1) {
-          applyVolume(buffer, read, volume);
-          line.write(buffer, 0, read);
-        }
-        if (playback.get() == id) line.drain();
+    try {
+      Filepath sound = directory().joinSegment(file);
+      if (playback.get() == id && sound.size() <= MAX_FILE_BYTES) {
+        player.play(sound, (float) (20 * Math.log10(Math.min(volume, 100) / 100.0)));
       }
-    } catch (IOException | UnsupportedAudioFileException | LineUnavailableException | IllegalArgumentException e) {
-      LOG.warn("Could not play the custom HCW replay sound", e);
+    } catch (Exception e) {
+      LOG.debug("Could not play the custom HCW replay sound", e);
     }
   }
 
@@ -103,34 +93,13 @@ final class CustomReplaySound implements AutoCloseable {
     return pluginDirectory.get().joinSegment("custom-sounds");
   }
 
-  private static AudioInputStream decode(Filepath file) throws IOException, UnsupportedAudioFileException {
-    BufferedInputStream input = new BufferedInputStream(file.openInputStream());
-    try {
-      AudioInputStream sound = AudioSystem.getAudioInputStream(input);
-      AudioFormat source = sound.getFormat();
-      AudioFormat pcm = new AudioFormat(source.getSampleRate(), 16, source.getChannels(), true, false);
-      if (source.matches(pcm)) return sound;
-      if (!AudioSystem.isConversionSupported(pcm, source)) {
-        throw new UnsupportedAudioFileException("The selected audio format cannot be decoded.");
-      }
-      return AudioSystem.getAudioInputStream(pcm, sound);
-    } catch (IOException | UnsupportedAudioFileException | RuntimeException e) {
-      try {
-        input.close();
-      } catch (IOException error) {
-        e.addSuppressed(error);
-      }
-      throw e;
-    }
-  }
-
-  private static void applyVolume(byte[] buffer, int length, int volume) {
-    for (int i = 0; i + 1 < length; i += 2) {
-      int sample = (short) ((buffer[i] & 255) | buffer[i + 1] << 8);
-      int quiet = sample * volume / 100;
-      buffer[i] = (byte) quiet;
-      buffer[i + 1] = (byte) (quiet >> 8);
-    }
+  private static boolean hasSupportedHeader(byte[] data) {
+    if (data.length < 24) return false;
+    String container = new String(data, 0, 4, StandardCharsets.US_ASCII);
+    String format = new String(data, 8, 4, StandardCharsets.US_ASCII);
+    return ".snd".equals(container)
+        || ("RIFF".equals(container) && "WAVE".equals(format))
+        || ("FORM".equals(container) && ("AIFF".equals(format) || "AIFC".equals(format)));
   }
 
   void stop() { playback.incrementAndGet(); }
@@ -138,6 +107,6 @@ final class CustomReplaySound implements AutoCloseable {
   @Override public void close() {
     closed = true;
     stop();
-    audio.shutdown();
+    audio.shutdownNow();
   }
 }

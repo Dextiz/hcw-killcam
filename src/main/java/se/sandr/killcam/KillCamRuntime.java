@@ -15,6 +15,7 @@ import net.runelite.api.events.*;
 import net.runelite.api.gameval.InterfaceID;
 import net.runelite.api.gameval.SpriteID;
 import net.runelite.cache.IndexType;
+import net.runelite.client.audio.AudioPlayer;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.eventbus.Subscribe;
@@ -32,6 +33,7 @@ final class KillCamRuntime {
   @Inject private ClientThread game;
   @Inject private KillCamConfig config;
   @Inject private ConfigManager settings;
+  @Inject private AudioPlayer audioPlayer;
   @Inject private SpriteManager sprites;
   private volatile ReplayEngine engine;
   private volatile ReplayWindow window;
@@ -60,7 +62,7 @@ final class KillCamRuntime {
       settings.setConfiguration(CONFIG_GROUP, KillCamConfig.REPLAY_SOUND_KEY,
           hasCustomSound ? KillCamConfig.ReplaySound.CUSTOM_FILE : KillCamConfig.ReplaySound.ICE_BARRAGE);
     }
-    customSound = new CustomReplaySound(pluginDirectory);
+    customSound = new CustomReplaySound(pluginDirectory, audioPlayer);
     window =
         new ReplayWindow(
             client.getCanvas(),
@@ -183,7 +185,7 @@ final class KillCamRuntime {
           settings.setConfiguration(CONFIG_GROUP, CUSTOM_SOUND_FILE_KEY, saved);
         } else {
           settings.setConfiguration(CONFIG_GROUP, KillCamConfig.REPLAY_SOUND_KEY, fallback);
-          JOptionPane.showMessageDialog(client.getCanvas(), "Choose a readable WAV, AIFF or AU sound file.",
+          JOptionPane.showMessageDialog(client.getCanvas(), "Choose a readable WAV, AIFF or AU sound file up to 2 MB.",
               "HCW Kill Cam", JOptionPane.WARNING_MESSAGE);
         }
       }));
@@ -256,9 +258,13 @@ final class KillCamRuntime {
   @Subscribe
   public void onCommandExecuted(CommandExecuted event) {
     ReplayEngine worker = engine;
+    if (worker == null || client.getGameState() != GameState.LOGGED_IN) return;
+    if ("killcamdemo".equalsIgnoreCase(event.getCommand())) {
+      worker.playDemo(client.getRevision());
+      return;
+    }
     Player player = client.getLocalPlayer();
-    if (worker != null && player != null && player.getName() != null
-        && "deathtest".equalsIgnoreCase(event.getCommand())) {
+    if (player != null && player.getName() != null && "deathtest".equalsIgnoreCase(event.getCommand())) {
       worker.playLatestDeath(player.getName(), client.getRevision());
     }
   }
