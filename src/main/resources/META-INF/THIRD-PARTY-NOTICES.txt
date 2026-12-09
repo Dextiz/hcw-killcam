@@ -1,3 +1,11 @@
+RuneLite cache readers
+
+The renderer uses a subset of the RuneLite 1.13.9 cache sources copied from
+https://repo.runelite.net/net/runelite/cache/1.13.9/cache-1.13.9-sources.jar
+(SHA-256 1bab746c9bf1137b846fa895b9934a5316758dd59ca592ff2e9f814af1762b5e).
+Their package and corresponding imports were moved to se.sandr.killcam.cache.
+The source files retain their original copyright and license headers.
+
 BSD 2-Clause License
 
 Copyright (c) 2016-2017, Adam <Adam@sigterm.info>

@@ -2,8 +2,8 @@ package se.sandr.killcam;
 
 import java.util.*;
 import net.runelite.api.*;
-import net.runelite.cache.definitions.*;
-import net.runelite.cache.definitions.loaders.*;
+import se.sandr.killcam.cache.definitions.*;
+import se.sandr.killcam.cache.definitions.loaders.*;
 
 /** Builds private, lit models from the viewer's cache. Called only on RuneLite's client thread. */
 final class SceneModels {
@@ -246,7 +246,7 @@ final class SceneModels {
         movement.computeIfAbsent(
             pose.npc,
             id -> {
-              byte[] data = config(net.runelite.cache.ConfigType.NPC.getId(), id);
+              byte[] data = config(se.sandr.killcam.cache.ConfigType.NPC.getId(), id);
               return data == null
                   ? null
                   : new NpcLoader().configureForRevision(client.getRevision()).load(id, data);
@@ -262,7 +262,7 @@ final class SceneModels {
         effectDefinitions.computeIfAbsent(
             spot,
             id -> {
-              byte[] data = config(net.runelite.cache.ConfigType.SPOTANIM.getId(), id);
+              byte[] data = config(se.sandr.killcam.cache.ConfigType.SPOTANIM.getId(), id);
               return data == null ? null : new SpotAnimLoader().load(id, data);
             });
     if (def == null) return null;

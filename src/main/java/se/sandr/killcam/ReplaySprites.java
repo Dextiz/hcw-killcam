@@ -5,10 +5,10 @@ import java.util.Set;
 import net.runelite.api.Client;
 import net.runelite.api.IndexDataBase;
 import net.runelite.api.SpritePixels;
-import net.runelite.cache.ConfigType;
-import net.runelite.cache.IndexType;
-import net.runelite.cache.definitions.HitSplatDefinition;
-import net.runelite.cache.definitions.loaders.HitSplatLoader;
+import se.sandr.killcam.cache.ConfigType;
+import se.sandr.killcam.cache.IndexType;
+import se.sandr.killcam.cache.definitions.HitSplatDefinition;
+import se.sandr.killcam.cache.definitions.loaders.HitSplatLoader;
 
 /** Copies sprite and font pixels from RuneLite's cache for the replay renderer. */
 final class ReplaySprites {

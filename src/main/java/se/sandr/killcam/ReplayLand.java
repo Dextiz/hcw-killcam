@@ -2,9 +2,9 @@ package se.sandr.killcam;
 
 import java.util.*;
 import net.runelite.api.Model;
-import net.runelite.cache.definitions.*;
-import net.runelite.cache.definitions.loaders.*;
-import net.runelite.cache.region.*;
+import se.sandr.killcam.cache.definitions.*;
+import se.sandr.killcam.cache.definitions.loaders.*;
+import se.sandr.killcam.cache.region.*;
 
 /** Rebuild the recorded map window from JS5 map groups on the receiving client. */
 final class ReplayLand {

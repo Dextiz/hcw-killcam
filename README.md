@@ -39,7 +39,7 @@ Build and run the automated tests with JDK 17.
 ./gradlew run
 ```
 
-The plugin targets Java 11. The build pins the RuneLite cache dependency by SHA-256 and includes only the map and definition readers used by the renderer. The tests cover death confirmation, respawn, ordinary-world and safe deaths, the replay codec, and one-hour expiry. The synthetic 14-second clip used in the retention test is 909 bytes in memory.
+The plugin targets Java 11 and uses the Plugin Hub standard build. The renderer compiles the map and definition readers it uses from [RuneLite cache source](src/main/java/se/sandr/killcam/cache). The tests cover death confirmation, respawn, ordinary-world and safe deaths, the replay codec, and one-hour expiry. The synthetic 14-second clip used in the retention test is 909 bytes in memory.
 
 For dev-client login, follow [Using Jagex Accounts](https://github.com/runelite/runelite/wiki/Using-Jagex-Accounts).
 
