@@ -18,6 +18,8 @@ final class ReplayWindow extends JPanel {
   private static final int AUTO_AREA = 20;
   private static final int GRIP_SIZE = 16;
   private static final int MIN_DRAG_WIDTH = 144;
+  private static final int TITLE_FONT_SIZE = 24;
+  private static final int MIN_TITLE_FONT_SIZE = 12;
   private static final String TITLE = "HCW Kill Cam";
   private static final Color FRAME = new Color(109, 101, 82);
   private static final Color TRACK = new Color(255, 255, 255, 75);
@@ -139,9 +141,13 @@ final class ReplayWindow extends JPanel {
     caption.setOpaque(true);
     caption.setBackground(new Color(25, 22, 17));
     caption.setForeground(new Color(236, 218, 172));
-    caption.setFont(caption.getFont().deriveFont(Font.BOLD, 12f));
+    caption.setFont(caption.getFont().deriveFont(Font.BOLD, (float) MIN_TITLE_FONT_SIZE));
     caption.setBorder(BorderFactory.createCompoundBorder(
         BorderFactory.createMatteBorder(0, 0, 1, 1, FRAME), new EmptyBorder(3, 8, 3, 8)));
+    int closeButtonSize = caption.getPreferredSize().height;
+    Insets titleInsets = caption.getInsets();
+    Font largeTitle = caption.getFont().deriveFont((float) TITLE_FONT_SIZE);
+    caption.setFont(largeTitle);
     viewport =
         new JPanel() {
           @Override
@@ -237,8 +243,15 @@ final class ReplayWindow extends JPanel {
             int h = Math.min(getWidth() < 480 ? 30 : 36, getHeight() - 2 * margin);
             viewport.setBounds(0, 0, getWidth(), getHeight());
             overlay.setBounds(margin, getHeight() - h - margin, getWidth() - 2 * margin, h);
+            int closeSize = Math.min(closeButtonSize, Math.min(getWidth(), getHeight()));
+            int availableTitleWidth = getWidth() - closeSize - titleInsets.left - titleInsets.right;
+            Font titleFont = largeTitle;
+            while (titleFont.getSize() > MIN_TITLE_FONT_SIZE
+                && caption.getFontMetrics(titleFont).stringWidth(TITLE) > availableTitleWidth) {
+              titleFont = largeTitle.deriveFont(titleFont.getSize2D() - 4f);
+            }
+            if (!titleFont.equals(caption.getFont())) caption.setFont(titleFont);
             Dimension labelSize = caption.getPreferredSize();
-            int closeSize = Math.min(labelSize.height, Math.min(getWidth(), getHeight()));
             caption.setBounds(
                 0,
                 0,
