@@ -6,9 +6,11 @@ HCW Kill Cam is a standalone RuneLite plugin that reconstructs your own Hardcore
 
 ## Obor demo
 
-[![The Obor death replay in RuneLite with the playback controls visible. Click to open the video.](docs/media/latest-replay.webp)](docs/media/obor-demo.mp4)
+![The Obor death replay in RuneLite with its timeline and playback controls visible.](docs/media/latest-replay.webp)
 
-[Open the 26-second MP4](docs/media/obor-demo.mp4) for a look at the camera and timeline in RuneLite. This recording shows the development build, including the experimental boss and bank stats.
+https://github.com/user-attachments/assets/cbd9e27e-0387-4878-8d7f-b6c16e8cd544
+
+[Download the 26-second MP4](docs/media/obor-demo.mp4). This recording shows the development build, including the experimental boss and bank stats.
 
 To try the interactive demo after installation, log in on any world and type `::killcamdemo` in RuneLite chat. `::deathtest` also opens the demo if you have no recent replay. The built-in 639-byte clip contains fourteen seconds of genuine event data from the same fight. It uses a generic player label and contains no bank value.
 
