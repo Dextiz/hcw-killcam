@@ -26,6 +26,30 @@ final class ReplayCodec {
   private static final int MODEL = 1, POSITION = 2, YAW = 4, SEQUENCE = 8, FRAME = 16;
   private static final int ALL_FIELDS = MODEL | POSITION | YAW | SEQUENCE | FRAME;
 
+  static boolean eligibleForRelay(ReplayClip clip) {
+    return !clip.test && !clip.normalWorld && clip.duration == ReplayClip.LENGTH && clip.revision > 0;
+  }
+
+  static byte[] encodeForRelay(ReplayClip clip) throws IOException {
+    check(eligibleForRelay(clip), "only confirmed HCW deaths can be shared");
+    ReplayClip shared = new ReplayClip();
+    shared.name = clip.name;
+    shared.revision = clip.revision;
+    shared.origin = clip.origin;
+    shared.sceneChanges.addAll(clip.sceneChanges);
+    shared.overheads.addAll(clip.overheads);
+    Map<Integer, Integer> lookIndices = new HashMap<>();
+    for (ReplayClip.Frame frame : clip.frames) {
+      int look = lookIndices.computeIfAbsent(frame.look, original -> {
+        int index = shared.looks.size();
+        shared.looks.add(clip.looks.get(original));
+        return index;
+      });
+      shared.frames.add(new ReplayClip.Frame(frame.time, look, frame.state));
+    }
+    return encode(shared);
+  }
+
   static byte[] encode(ReplayClip clip) throws IOException {
     validate(clip);
     int version = !clip.crowd.empty() ? CROWD : clip.duration == ReplayClip.LENGTH

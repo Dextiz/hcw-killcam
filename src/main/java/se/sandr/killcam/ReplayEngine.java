@@ -13,6 +13,8 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.runelite.api.Model;
+import okhttp3.HttpUrl;
+import okhttp3.OkHttpClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -32,6 +34,10 @@ final class ReplayEngine implements AutoCloseable {
   private final Deque<PendingReplay> pending = new ArrayDeque<>();
   private final Listener listener;
   private final boolean reportSize;
+  private volatile ReplayRelay relay;
+  private volatile boolean recording = true;
+  private boolean sending;
+  private volatile long modeVersion;
   private volatile boolean closed;
   private volatile ReplayScene scene;
   private ReplayPlayback playback;
@@ -55,6 +61,7 @@ final class ReplayEngine implements AutoCloseable {
     void end();
     void death();
     void notice(String message);
+    default void incoming(ReplayClip clip, Runnable accept) { accept.run(); }
   }
 
   ReplayEngine(Listener listener) {
@@ -66,6 +73,25 @@ final class ReplayEngine implements AutoCloseable {
     this.reportSize = reportSize;
     worker.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
     worker.scheduleWithFixedDelay(this::tick, 0, 20, TimeUnit.MILLISECONDS);
+  }
+
+  synchronized void setRelayMode(OkHttpClient http, HttpUrl endpoint, boolean send, boolean record) {
+    if (closed) return;
+    long version = modeVersion + 1;
+    ReplayRelay previous = relay;
+    relay = null;
+    if (previous != null) previous.close();
+    sending = send;
+    recording = record;
+    try {
+      worker.execute(recorder::reset);
+    } catch (RejectedExecutionException stopped) {
+      return;
+    }
+    modeVersion = version;
+    if (endpoint != null) {
+      relay = new ReplayRelay(http, endpoint, data -> submit(() -> receive(data, version)));
+    }
   }
 
   boolean hasRecentDeaths() { return !closed && recent.available(); }
@@ -117,29 +143,41 @@ final class ReplayEngine implements AutoCloseable {
   }
 
   boolean observe(long now, KillCamRuntime.Sample sample) {
+    long version = modeVersion;
+    if (!recording) return false;
     return submit(() -> {
+      if (version != modeVersion || !recording) return;
       boolean marked = recorder.sample(now, sample);
       if (sample.test && reportSize) {
         listener.notice(marked ? "HCW Kill Cam test marked. Keep fighting for 7 seconds."
             : "HCW Kill Cam test unavailable. Allow 7 seconds of gameplay or let the current recording finish.");
       }
-      finish(now);
+      finish(now, version);
     });
   }
 
-  void pulse(long now) { submit(() -> finish(now)); }
+  void pulse(long now) {
+    long version = modeVersion;
+    if (recording) submit(() -> finish(now, version));
+  }
 
   boolean confirm(long now, long death) {
+    long version = modeVersion;
+    if (!recording) return false;
     return submit(() -> {
+      if (version != modeVersion || !recording) return;
       recorder.confirm(now, death);
-      finish(now);
+      finish(now, version);
     });
   }
 
   void leave(long now) {
+    long version = modeVersion;
+    if (!recording) return;
     submit(() -> {
+      if (version != modeVersion || !recording) return;
       recorder.leave(now);
-      finish(now);
+      finish(now, version);
     });
   }
 
@@ -187,7 +225,8 @@ final class ReplayEngine implements AutoCloseable {
     }
   }
 
-  private void finish(long now) {
+  private void finish(long now, long version) {
+    if (version != modeVersion || !recording) return;
     ReplayClip clip = recorder.finish(now);
     if (clip == null) return;
     long expiresAt = now + RecentDeaths.RETENTION_MS;
@@ -202,15 +241,52 @@ final class ReplayEngine implements AutoCloseable {
       LOG.debug("HCW replay could not be cached", e);
       if (reportSize) listener.notice("HCW Kill Cam could not measure this replay: " + e.getMessage());
     }
+    publish(clip, version);
+    enqueue(clip, expiresAt);
+    if (!clip.test) listener.death();
+  }
+
+  private synchronized void publish(ReplayClip clip, long version) {
+    if (closed || version != modeVersion || relay == null || !sending || !ReplayCodec.eligibleForRelay(clip)) return;
+    try {
+      byte[] data = ReplayCodec.encodeForRelay(clip);
+      if (!relay.publish(data, sent -> {
+        if (sent) LOG.debug("HCW replay uploaded: {} event bytes", data.length);
+        else LOG.debug("HCW replay upload was rejected or failed");
+      })) LOG.debug("HCW replay upload is busy");
+    } catch (IOException e) {
+      LOG.debug("HCW replay could not be encoded for sharing", e);
+    }
+  }
+
+  private void receive(byte[] data, long version) {
+    if (version != modeVersion) return;
+    try {
+      ReplayClip clip = ReplayCodec.decode(data);
+      if (!ReplayCodec.eligibleForRelay(clip) || !clip.crowd.empty()) return;
+      listener.incoming(clip, () -> submit(() -> {
+        if (version != modeVersion) return;
+        long expiresAt = KillCamRuntime.now() + RecentDeaths.RETENTION_MS;
+        recent.remember(clip, data, System.currentTimeMillis(), expiresAt);
+        enqueue(clip, expiresAt);
+        listener.death();
+      }));
+    } catch (IOException e) {
+      LOG.debug("Discarded invalid HCW relay replay", e);
+    }
+  }
+
+  private void enqueue(ReplayClip clip, long expiresAt) {
     if (pending.size() >= MAX_PENDING) pending.removeFirst();
     pending.addLast(new PendingReplay(clip, expiresAt));
-    if (!clip.test) listener.death();
   }
 
   private void tick() {
     if (closed) return;
     try {
       long now = KillCamRuntime.now();
+      ReplayRelay transport = relay;
+      if (transport != null) transport.poll(now);
       if (now >= nextExpirySweep) {
         recent.expire(now);
         nextExpirySweep = now + 1000;
@@ -265,8 +341,9 @@ final class ReplayEngine implements AutoCloseable {
     listener.end();
   }
 
-  @Override public void close() {
+  @Override public synchronized void close() {
     closed = true;
+    if (relay != null) relay.close();
     recent.close();
     worker.shutdownNow();
   }

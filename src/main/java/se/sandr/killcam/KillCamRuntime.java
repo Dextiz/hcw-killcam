@@ -18,27 +18,41 @@ import se.sandr.killcam.cache.IndexType;
 import net.runelite.client.audio.AudioPlayer;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.config.ConfigManager;
+import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.events.ConfigChanged;
+import net.runelite.client.events.ExternalPluginsChanged;
+import net.runelite.client.events.ProfileChanged;
 import net.runelite.client.game.SpriteManager;
 import net.runelite.client.util.Filepath;
 import net.runelite.api.widgets.Widget;
+import okhttp3.HttpUrl;
+import okhttp3.OkHttpClient;
 
 /** Records the local player and owns the in-client replay lifecycle. */
 final class KillCamRuntime {
   static final String CONFIG_GROUP = "hcwkillcam";
   private static final boolean DEVELOPMENT_CAPTURE = KillCamRuntime.class.getResource("/hcw-dev-bundle") != null;
+  private static final HttpUrl LIVE_RELAY = KillCamRuntime.class.getResource("/hcw-live-relay") == null
+      ? null : HttpUrl.get("https://hcw.sandr.se/api/killcam/events");
+  private static final String MODE_PROMPT_SEEN_KEY = "replayModePromptSeen";
   private static final String POSITION_KEY = "replayLocation";
   private static final String CUSTOM_SOUND_FILE_KEY = "customReplaySoundFile";
   @Inject private Client client;
   @Inject private ClientThread game;
   @Inject private KillCamConfig config;
   @Inject private ConfigManager settings;
+  @Inject private EventBus events;
+  @Inject private OkHttpClient http;
   @Inject private AudioPlayer audioPlayer;
   @Inject private SpriteManager sprites;
   private volatile ReplayEngine engine;
   private volatile ReplayWindow window;
   private volatile CustomReplaySound customSound;
+  private enum ReplayMode { LOCAL, SHARE, VIEWER_ONLY }
+  private volatile ReplayMode replayMode = ReplayMode.LOCAL;
+  private boolean writingReplayMode;
+  private long modeChange;
   private NPC opponent;
   private ActorData lastPlayer, lastOpponent;
   private OverheadData lastOverheads;
@@ -98,6 +112,13 @@ final class KillCamRuntime {
       @Override public void end() { viewer.end(); }
       @Override public void death() { queueDeathSound(viewer); }
 
+      @Override public void incoming(ReplayClip clip, Runnable accept) {
+        game.invokeLater(() -> {
+          if (window == viewer && client.getGameState() == GameState.LOGGED_IN
+              && clip.revision == client.getRevision()) accept.run();
+        });
+      }
+
       @Override public void notice(String notice) {
         game.invokeLater(() -> {
           if (window == viewer && client.getGameState() == GameState.LOGGED_IN)
@@ -105,16 +126,94 @@ final class KillCamRuntime {
         });
       }
     }, DEVELOPMENT_CAPTURE);
+    restoreReplayMode();
     if (DEVELOPMENT_CAPTURE)
       org.slf4j.LoggerFactory.getLogger(KillCamRuntime.class).info("HCW Kill Cam development capture ready");
   }
+
+  private synchronized void restoreReplayMode() {
+    if (window == null) return;
+    long change = ++modeChange;
+    ReplayMode saved = config.viewerOnly() ? ReplayMode.VIEWER_ONLY
+        : config.shareDeathReplays() ? ReplayMode.SHARE : ReplayMode.LOCAL;
+    applyReplayMode(saved);
+    if (LIVE_RELAY != null && saved == ReplayMode.LOCAL
+        && !Boolean.parseBoolean(settings.getConfiguration(CONFIG_GROUP, MODE_PROMPT_SEEN_KEY))) {
+      ReplayWindow viewer = window;
+      SwingUtilities.invokeLater(() -> askReplayMode(viewer, change));
+    }
+  }
+
+  private void askReplayMode(ReplayWindow viewer, long change) {
+    synchronized (this) {
+      if (window != viewer || change != modeChange) return;
+    }
+    String message = "<html>Death Replay Sharing sends seven seconds before and after a confirmed HCW death.<br>"
+        + "The replay includes your character name, gear and location.<br>"
+        + "It <b>ONLY</b> shares this when you die. But since you never die, this won't matter. Right?<br><br>"
+        + "Viewer only <b>NEVER</b> uploads your own gameplay, name or bank value.<br>"
+        + "Our VPS can see your IP address when you connect in either online mode.</html>";
+    String[] choices = {"Share and watch", "Viewer only", "Local playback"};
+    int answer = JOptionPane.showOptionDialog(client.getCanvas(), message, "HCW Kill Cam",
+        JOptionPane.DEFAULT_OPTION, JOptionPane.INFORMATION_MESSAGE, null, choices, choices[2]);
+    synchronized (this) {
+      if (window != viewer || change != modeChange) return;
+      settings.setConfiguration(CONFIG_GROUP, MODE_PROMPT_SEEN_KEY, true);
+      applyReplayMode(answer == 0 ? ReplayMode.SHARE : answer == 1 ? ReplayMode.VIEWER_ONLY : ReplayMode.LOCAL);
+    }
+  }
+
+  private void applyReplayMode(ReplayMode mode) {
+    boolean share = mode == ReplayMode.SHARE;
+    boolean watch = mode == ReplayMode.VIEWER_ONLY;
+    replayMode = mode;
+    ReplayEngine worker = engine;
+    if (worker != null) {
+      worker.setRelayMode(http, mode == ReplayMode.LOCAL ? null : LIVE_RELAY, share, !watch);
+      game.invokeLater(() -> {
+        if (engine == worker) {
+          clearCapture();
+          pendingDeathPlayer = null;
+          recordingDeathPlayer = null;
+        }
+      });
+    }
+    writingReplayMode = true;
+    boolean refresh = false;
+    try {
+      if (config.shareDeathReplays() != share) {
+        settings.setConfiguration(CONFIG_GROUP, KillCamConfig.SHARING_KEY, share);
+        refresh = true;
+      }
+      if (config.viewerOnly() != watch) {
+        settings.setConfiguration(CONFIG_GROUP, KillCamConfig.VIEWER_ONLY_KEY, watch);
+        refresh = true;
+      }
+    } finally {
+      writingReplayMode = false;
+    }
+    if (refresh) SwingUtilities.invokeLater(() -> events.post(new ExternalPluginsChanged()));
+  }
+
+  private synchronized void onReplayModeToggle(String key, String value) {
+    if (writingReplayMode || engine == null) return;
+    ReplayMode changed = KillCamConfig.SHARING_KEY.equals(key) ? ReplayMode.SHARE : ReplayMode.VIEWER_ONLY;
+    boolean enabled = Boolean.parseBoolean(value);
+    if (!enabled && changed != replayMode) return;
+    ++modeChange;
+    applyReplayMode(enabled ? changed : ReplayMode.LOCAL);
+    settings.setConfiguration(CONFIG_GROUP, MODE_PROMPT_SEEN_KEY, true);
+  }
+
+  @Subscribe
+  public void onProfileChanged(ProfileChanged e) { restoreReplayMode(); }
 
   @FunctionalInterface
   interface PluginDirectory {
     Filepath get() throws java.io.IOException;
   }
 
-  void stop() {
+  synchronized void stop() {
     ReplayWindow viewer = window;
     window = null;
     ReplayEngine previous = engine;
@@ -214,6 +313,8 @@ final class KillCamRuntime {
     } else if (KillCamConfig.SOUND_VOLUME_KEY.equals(key) && config.soundVolume() == 0) {
       CustomReplaySound sound = customSound;
       if (sound != null) sound.stop();
+    } else if (KillCamConfig.SHARING_KEY.equals(key) || KillCamConfig.VIEWER_ONLY_KEY.equals(key)) {
+      onReplayModeToggle(key, e.getNewValue());
     }
   }
 
@@ -254,7 +355,8 @@ final class KillCamRuntime {
 
   private boolean eligible() {
     Player player = client.getLocalPlayer();
-    return engine != null && client.getGameState() == GameState.LOGGED_IN && player != null
+    return engine != null && replayMode != ReplayMode.VIEWER_ONLY
+        && client.getGameState() == GameState.LOGGED_IN && player != null
         && (DEVELOPMENT_CAPTURE || client.getWorldType().contains(WorldType.HARDCORE_MAIN)
             || (now() <= recordingDeathUntil && recordingDeathPlayer != null
                 && recordingDeathPlayer.equals(player.getName())));
@@ -274,7 +376,7 @@ final class KillCamRuntime {
     }
     Player player = client.getLocalPlayer();
     if (player != null && player.getName() != null && "deathreplay".equalsIgnoreCase(event.getCommand())) {
-      worker.playLatestDeath(player.getName(), client.getRevision());
+      worker.playLatestDeath(replayMode == ReplayMode.LOCAL ? player.getName() : null, client.getRevision());
     }
   }
 

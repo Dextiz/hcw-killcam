@@ -8,12 +8,36 @@ public interface KillCamConfig extends Config {
   String REPLAY_AREA_KEY = "replayArea";
   String REPLAY_SOUND_KEY = "replaySound";
   String SOUND_VOLUME_KEY = "soundVolume";
+  String SHARING_KEY = "automaticDeathSharingAccepted";
+  String VIEWER_ONLY_KEY = "viewerOnly";
+  String RELAY_WARNING =
+      "This feature submits your IP address to a 3rd-party server not controlled or verified by RuneLite developers";
+
+  @ConfigItem(
+      keyName = SHARING_KEY,
+      name = "Death Replay Sharing",
+      description = "Automatically share your 14-second confirmed HCW death replay, name, gear and location with connected viewers.",
+      warning = RELAY_WARNING,
+      position = 2)
+  default boolean shareDeathReplays() {
+    return false;
+  }
+
+  @ConfigItem(
+      keyName = VIEWER_ONLY_KEY,
+      name = "Viewer only",
+      description = "Watch other players’ replays from the relay without capturing or sharing your own gameplay.",
+      warning = RELAY_WARNING,
+      position = 3)
+  default boolean viewerOnly() {
+    return false;
+  }
 
   @Range(min = 0, max = 100)
   @ConfigItem(
       keyName = REPLAY_AREA_KEY,
       name = "Replay size (% of game area)",
-      position = 2,
+      position = 4,
       description =
           "0 uses automatic sizing, capped at 20% of the visible game canvas. Set 1–100 to choose"
               + " your own size.")

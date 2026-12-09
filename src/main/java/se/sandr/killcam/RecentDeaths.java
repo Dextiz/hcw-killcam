@@ -64,11 +64,11 @@ final class RecentDeaths {
 
   synchronized Death latest(String name, int revision, long now) {
     expire(now);
-    String player = playerKey(name);
+    String player = name == null ? null : playerKey(name);
     var newest = deaths.descendingIterator();
     while (newest.hasNext()) {
       Death death = newest.next();
-      if (death.revision == revision && death.player.equals(player)) return death;
+      if (death.revision == revision && (player == null || death.player.equals(player))) return death;
     }
     return null;
   }

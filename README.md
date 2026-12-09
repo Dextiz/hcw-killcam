@@ -28,7 +28,13 @@ The recorder runs when the plugin is enabled and you play on a Hardcore World. A
 
 The clip records the local player's appearance, movement, camera and health. It can include up to 10 nearby NPCs and 10 other players, with their movements, attack animations and projectiles. RuneLite cache assets provide the scene, equipment, models, hitsplats and overhead icons. The camera and playback controls affect the replay window only.
 
-Replays stay in memory for up to one hour and clear on logout or plugin shutdown. The plugin sends no gameplay data and writes no replay files. It reads total level and highest skill from the local client.
+Replays stay in memory for up to one hour and clear on logout or plugin shutdown. The plugin writes no replay files. It reads total level and highest skill from the local client.
+
+## Relay preview
+
+The relay connection is disabled in this build. **Death Replay Sharing** and **Viewer only** are opt-in modes and are mutually exclusive. In a relay-enabled build, sharing uploads one compact clip after the game confirms the loss of Hardcore status. It includes the sender's character name, equipment, location and gameplay events. Other players' tracks, unused appearance data and bank value remain local. The demo and development test replays never upload.
+
+**Viewer only** lets RuneLite open incoming clips without recording your gameplay or sending your character name. Both online modes connect to our VPS over HTTPS, so it can see the connection's IP address. Viewers connect through the VPS and do not receive each other's addresses. The relay holds a replay in memory for 30 seconds for connected clients to retrieve.
 
 ## Development
 
