@@ -16,7 +16,7 @@ public interface KillCamConfig extends Config {
   @ConfigItem(
       keyName = SHARING_KEY,
       name = "Death Replay Sharing",
-      description = "Automatically share your 14-second confirmed HCW death replay, name, gear and location with connected viewers.",
+      description = "Automatically share your confirmed HCW death replay, name, gear, location and estimated bank value.",
       warning = RELAY_WARNING,
       position = 2)
   default boolean shareDeathReplays() {

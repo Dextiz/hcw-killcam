@@ -36,6 +36,7 @@ final class ReplayCodec {
     shared.name = clip.name;
     shared.revision = clip.revision;
     shared.origin = clip.origin;
+    shared.bank = clip.bank;
     shared.sceneChanges.addAll(clip.sceneChanges);
     shared.overheads.addAll(clip.overheads);
     Map<Integer, Integer> lookIndices = new HashMap<>();
@@ -54,7 +55,7 @@ final class ReplayCodec {
     validate(clip);
     int version = !clip.crowd.empty() ? CROWD : clip.duration == ReplayClip.LENGTH
         ? (clip.normalWorld || !clip.sceneChanges.isEmpty() ? SCENES : LONG)
-        : (clip.overheads.isEmpty() ? BASE : OVERHEADS);
+        : (clip.bank != null ? BANK : clip.overheads.isEmpty() ? BASE : OVERHEADS);
     Writer w = new Writer();
     byte[] name = clip.name.getBytes(StandardCharsets.UTF_8);
     w.uint(name.length);
@@ -80,7 +81,11 @@ final class ReplayCodec {
         w.flag(entry.icons.player_bar);
       }
     }
-    if (version >= LONG) w.flag(false); // Reserved for older event captures.
+    if (version >= LONG) w.flag(clip.bank != null);
+    if (clip.bank != null) {
+      w.uint(clip.bank.gp);
+      w.flag(clip.bank.partial);
+    }
     if (version >= SCENES) {
       w.flag(clip.normalWorld);
       w.uint(clip.sceneChanges.size());
@@ -151,8 +156,7 @@ final class ReplayCodec {
       }
     }
     if (version == BANK || (version >= LONG && r.flag())) {
-      r.uint();
-      r.flag();
+      clip.bank = new LocalBankValue.Report(r.uint(), r.flag());
     }
     if (version >= SCENES) {
       clip.normalWorld = r.flag();
@@ -171,6 +175,7 @@ final class ReplayCodec {
   private static void validate(ReplayClip clip) throws IOException {
     check(clip.duration == ReplayClip.LENGTH || clip.duration == 7000, "invalid replay duration");
     check(clip.name.getBytes(StandardCharsets.UTF_8).length <= 160, "invalid player name");
+    check(clip.bank == null || clip.bank.gp >= 0, "invalid bank value");
     validateLocation(clip.origin);
     int marker = clip.duration == ReplayClip.LENGTH ? ReplayClip.BEFORE : 5000;
     int maxFrames = clip.duration == ReplayClip.LENGTH ? ReplayClip.MAX_FRAMES : 240;

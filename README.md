@@ -32,7 +32,9 @@ Replays stay in memory for up to one hour and clear on logout or plugin shutdown
 
 ## Relay preview
 
-The relay connection is disabled in this build. **Death Replay Sharing** and **Viewer only** are opt-in modes and are mutually exclusive. In a relay-enabled build, sharing uploads one compact clip after the game confirms the loss of Hardcore status. It includes the sender's character name, equipment, location and gameplay events. Other players' tracks, unused appearance data and bank value remain local. The demo and development test replays never upload.
+The relay connection is disabled in this build. **Death Replay Sharing** and **Viewer only** are opt-in modes and are mutually exclusive. In a relay-enabled build, sharing uploads one compact clip after the game confirms the loss of Hardcore status. It includes the sender's character name, equipment, location, gameplay events and estimated bank value. Other players' tracks and unused appearance data remain local. The demo and development test replays never upload.
+
+The client's estimate comes from the last bank it saw in that session. In sharing mode, the client can download a common price list from the VPS without sending item IDs or quantities. The replay contains only the estimated total and a flag for missing prices. Everyone who receives it sees the same amount beside the coins icon. If the player hasn't opened their bank or the client can't estimate a value, the card displays `null`.
 
 **Viewer only** lets RuneLite open incoming clips without recording your gameplay or sending your character name. Both online modes connect to our VPS over HTTPS, so it can see the connection's IP address. Viewers connect through the VPS and do not receive each other's addresses. The relay holds a replay in memory for 30 seconds for connected clients to retrieve.
 

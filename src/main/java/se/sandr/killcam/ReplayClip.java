@@ -18,6 +18,7 @@ final class ReplayClip {
   boolean test, normalWorld;
   int revision, duration = LENGTH;
   ReplayStats stats;
+  LocalBankValue.Report bank;
   Location origin;
   final List<Location> sceneChanges = new ArrayList<>();
   final List<CacheRequest.Look> looks = new ArrayList<>();

@@ -3,10 +3,12 @@ package se.sandr.killcam;
 import static org.junit.Assert.*;
 
 import java.io.IOException;
+import java.util.Map;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import net.runelite.api.gameval.ItemID;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Protocol;
@@ -16,6 +18,18 @@ import okio.Buffer;
 import org.junit.Test;
 
 public class ReplaySharingTest {
+  @Test public void keepsLegacyReplaysAndUnavailableBankValuesReadable() throws IOException {
+    ReplayClip clip = ReplayCodec.decode(ReplayCodec.encodeForRelay(ReplayFixture.clip(243)));
+    assertNull(clip.bank);
+    assertEquals("null", LocalBankValue.label(clip.bank));
+    LocalBankValue.Report estimate = LocalBankValue.estimate("HCW Demo",
+        Map.of(ItemID.COINS, 200L, ItemID.PLATINUM, 900L, ItemID.ABYSSAL_WHIP, 2L),
+        Map.of()).report;
+    assertEquals(900_200, estimate.gp);
+    assertTrue(estimate.partial);
+    assertTrue(LocalBankValue.label(estimate).startsWith("~"));
+  }
+
   @Test public void excludesTestDeathsAndUnusedAppearancesFromRelayPayloads() throws IOException {
     ReplayClip clip = ReplayFixture.clip(243);
     int playerLooks = clip.looks.size();
@@ -41,7 +55,7 @@ public class ReplaySharingTest {
     assertThrows(IOException.class, () -> ReplayCodec.encodeForRelay(clip));
   }
 
-  @Test public void sharesOneConfirmedDeathWhileViewerOnlyNeverUploads() throws Exception {
+  @Test public void sharesTheSameBankValueWithBothViewersAndKeepsTestsLocal() throws Exception {
     HttpUrl endpoint = HttpUrl.get("https://relay.example.test/events");
     AtomicReference<byte[]> stored = new AtomicReference<>();
     AtomicInteger senderUploads = new AtomicInteger();
@@ -50,8 +64,12 @@ public class ReplaySharingTest {
     OkHttpClient watcher = client(stored, viewerUploads, true);
     var senderClips = new LinkedBlockingQueue<ReplayClip>();
     var watchedClips = new LinkedBlockingQueue<ReplayClip>();
-    try (ReplayEngine shared = engine(senderClips); ReplayEngine viewer = engine(watchedClips)) {
+    var otherWatchedClips = new LinkedBlockingQueue<ReplayClip>();
+    try (ReplayEngine shared = engine(senderClips);
+         ReplayEngine viewer = engine(watchedClips);
+         ReplayEngine otherViewer = engine(otherWatchedClips)) {
       viewer.setRelayMode(watcher, endpoint, false, false);
+      otherViewer.setRelayMode(watcher, endpoint, false, false);
       shared.setRelayMode(sender, endpoint, true, true);
       long start = KillCamRuntime.now();
       assertFalse(viewer.observe(start, ReplayFixture.sample(0, 243)));
@@ -63,23 +81,39 @@ public class ReplaySharingTest {
         sample.devCapture = true;
         sample.test = sample.death;
         sample.death = false;
+        if (sample.test) sample.bank = new LocalBankValue.Report(500, false);
         assertTrue(shared.observe(start + t, sample));
       }
       ReplayClip testClip = senderClips.poll(5, TimeUnit.SECONDS);
       assertNotNull(testClip);
       assertTrue(testClip.test && testClip.normalWorld);
+      assertEquals(500, testClip.bank.gp);
       assertEquals(0, senderUploads.get());
 
+      long bankAtDeath = 8_100_000_123L;
       start += 2 * ReplayClip.LENGTH;
       for (int t = 0; t <= ReplayFixture.DEATH + ReplayClip.AFTER; t += 100) {
-        assertTrue(shared.observe(start + t, ReplayFixture.sample(t, 243)));
+        KillCamRuntime.Sample sample = ReplayFixture.sample(t, 243);
+        sample.bank = t == ReplayFixture.DEATH ? new LocalBankValue.Report(bankAtDeath, true)
+            : new LocalBankValue.Report(400, false);
+        assertTrue(shared.observe(start + t, sample));
       }
       assertTrue(shared.confirm(start + ReplayFixture.DEATH + ReplayClip.AFTER, start + ReplayFixture.DEATH));
       ReplayClip incoming = watchedClips.poll(5, TimeUnit.SECONDS);
       assertNotNull(incoming);
       assertEquals("HCW Demo", incoming.name);
       assertEquals(14_000, incoming.duration);
+      assertEquals(bankAtDeath, incoming.bank.gp);
+      assertTrue(incoming.bank.partial);
+      ReplayClip otherIncoming = otherWatchedClips.poll(5, TimeUnit.SECONDS);
+      assertNotNull(otherIncoming);
+      assertEquals(bankAtDeath, otherIncoming.bank.gp);
+      assertEquals(LocalBankValue.label(incoming.bank), LocalBankValue.label(otherIncoming.bank));
       assertTrue(viewer.hasRecentDeaths());
+      viewer.playLatestDeath(null, 243);
+      ReplayClip replayed = watchedClips.poll(5, TimeUnit.SECONDS);
+      assertNotNull(replayed);
+      assertEquals(bankAtDeath, replayed.bank.gp);
       assertEquals(1, senderUploads.get());
       assertEquals(0, viewerUploads.get());
     }

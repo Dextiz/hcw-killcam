@@ -10,7 +10,7 @@ import net.runelite.client.ui.FontManager;
 
 /** Paints the stats panel at its displayed size. */
 final class ReplayProfileCard {
-  static final int WIDTH = 124, HEIGHT = 63;
+  static final int WIDTH = 124, HEIGHT = 89;
   static final Color YELLOW = new Color(255, 243, 44);
   private static final int BASE_FONT_SIZE = 16, FONT_STEP = 4;
   private static final Color LABEL = new Color(236, 218, 172);
@@ -24,7 +24,7 @@ final class ReplayProfileCard {
 
   static void paint(
       Graphics2D g, JComponent owner, String name, ReplayStats stats,
-      BufferedImage skillIcon,
+      BufferedImage skillIcon, BufferedImage coinIcon, String bankValue,
       double scale) {
     int width = (int) (WIDTH * scale), height = (int) (HEIGHT * scale);
     g.setRenderingHint(
@@ -41,9 +41,11 @@ final class ReplayProfileCard {
     int labelHeight = pixel(14, scale);
     inset(g, padding, padding, rowWidth, labelHeight, BLACK, SHADOW, LIP);
     inset(g, padding, pixel(20, scale), rowWidth, pixel(24, scale), STONE, SHADOW, LIP);
-    inset(g, padding, pixel(45, scale), rowWidth, labelHeight, BLACK, SHADOW, LIP);
+    inset(g, padding, pixel(45, scale), rowWidth, pixel(24, scale), STONE, SHADOW, LIP);
+    inset(g, padding, pixel(71, scale), rowWidth, labelHeight, BLACK, SHADOW, LIP);
     int iconX = pixel(8, scale), iconSize = pixel(21, scale);
     drawIcon(g, skillIcon, iconX, pixel(22, scale), iconSize);
+    drawIcon(g, coinIcon, iconX, pixel(47, scale), iconSize);
 
     g.setFont(FontManager.getRunescapeSmallFont().deriveFont((float) fontSize(scale)));
     String clippedName =
@@ -51,8 +53,10 @@ final class ReplayProfileCard {
     centered(g, clippedName, width, pixel(6, scale) - 3, labelHeight, LABEL);
     int textX = pixel(34, scale);
     draw(g, value(stats == null ? 0 : stats.level), textX, pixel(36, scale), YELLOW);
+    String amount = BasicGraphicsUtils.getClippedString(owner, g.getFontMetrics(), bankValue, width - pixel(43, scale));
+    draw(g, amount, textX, pixel(61, scale), YELLOW);
     centered(g, "Total level: " + value(stats == null ? 0 : stats.total),
-        width, pixel(45, scale), labelHeight, YELLOW);
+        width, pixel(71, scale), labelHeight, YELLOW);
   }
 
   static int fontSize(double scale) {

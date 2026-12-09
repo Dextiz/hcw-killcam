@@ -134,6 +134,7 @@ final class ReplayRecorder {
     clip.name = marker.sample.name;
     clip.revision = marker.sample.revision;
     clip.stats = marker.sample.stats;
+    clip.bank = marker.sample.bank;
     clip.test = marker.sample.test;
     clip.normalWorld = !marker.sample.hcw;
     clip.origin = marker.location(0);
