@@ -1,13 +1,111 @@
 package se.sandr.killcam;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
+import java.util.Map;
+import net.runelite.api.Client;
+import net.runelite.api.IndexDataBase;
 import org.junit.Test;
 import se.sandr.killcam.cache.definitions.loaders.MapLoader;
 import se.sandr.killcam.cache.region.Region;
 
 public class ReplayTerrainTest {
+  @Test public void rendersTheFloorBelowAnUnpaintedBridgeLayer() throws Exception {
+    ReplayGround ground = bridgeFloor(true, false);
+    ReplayRaster raster = new ReplayRaster();
+    raster.reset(13.5f, 13.5f, 175, 250, 300, 1800);
+    int background = raster.rgb[0];
+    raster.ground(ground, Map.of());
+    assertTrue("The floor below the transparent bridge should be visible in the replay",
+        Arrays.stream(raster.rgb).anyMatch(pixel -> pixel != background));
+    assertEquals(64, ground.triangles.get(0).points[0][2], 0);
+    assertEquals(120, ground.height(13.5f, 13.5f), 0);
+    assertEquals(64, ground.height(13.5f, 13.5f, true), 0);
+  }
+
+  @Test public void leavesATransparentBridgeWithNoFloorBelowEmpty() throws Exception {
+    assertTrue(bridgeFloor(false, false).triangles.isEmpty());
+  }
+
+  @Test public void keepsAVisibleUpperFloorOnABridge() throws Exception {
+    ReplayGround ground = bridgeFloor(true, true);
+    assertEquals(0x224466, ground.map.top[13 * ReplayGround.SIDE + 13]);
+    assertEquals(-1, ground.map.floor[13 * ReplayGround.SIDE + 13]);
+  }
+
+  @Test public void collectsFloorModelsOnTheLowerPlaneUnderTransparentBridges() throws Exception {
+    ReplayLand transparent = bridgeLand(true, false, true);
+    assertEquals(1, transparent.scenery.size());
+    ReplayLand.Scenery floor = transparent.scenery.get(0);
+    assertTrue(floor.below);
+    floor.mesh = 100000;
+    assertTrue(transparent.terrain().props.get(0).below);
+    assertTrue(bridgeLand(true, true, true).scenery.isEmpty());
+  }
+
+  private static ReplayGround bridgeFloor(boolean lowerFloor, boolean opaqueUpper) throws IOException {
+    ReplayLand land = bridgeLand(lowerFloor, opaqueUpper, false);
+    return new ReplayGround(land.terrain(), new ReplayClip.Location(0, 0, land.request.x, land.request.y, null));
+  }
+
+  private static ReplayLand bridgeLand(boolean lowerFloor, boolean opaqueUpper, boolean floorModel) throws IOException {
+    ByteArrayOutputStream archive = new ByteArrayOutputStream();
+    DataOutputStream bytes = new DataOutputStream(archive);
+    for (int plane = 0; plane < Region.Z; plane++) {
+      for (int tile = 0; tile < Region.X * Region.Y; tile++) {
+        if (plane == 0 && lowerFloor) bytes.writeShort(82);
+        if (plane == 1) {
+          bytes.writeShort(2);
+          bytes.writeShort(1);
+          bytes.writeShort(55);
+        }
+        bytes.writeShort(1);
+        bytes.writeByte(plane == 0 ? 8 : plane == 1 ? 7 : 0);
+      }
+    }
+    byte[] map = archive.toByteArray();
+    byte[] overlay = opaqueUpper
+        ? new byte[] {1, 0x22, 0x44, 0x66, 0}
+        : new byte[] {5, 1, (byte) 255, 0, (byte) 255, 7, 0x60, 0x60, 0x58, 0};
+    byte[] locations = floorModel ? ByteBuffer.allocate(6).put((byte) 1)
+        .putShort((short) (32768 + (32 << 6) + 32 + 1)).put((byte) (10 << 2)).putShort((short) 0).array()
+        : new byte[] {0};
+    IndexDataBase maps = (IndexDataBase) Proxy.newProxyInstance(IndexDataBase.class.getClassLoader(),
+        new Class<?>[] {IndexDataBase.class}, (proxy, method, args) -> (int) args[1] == 0 ? map : locations);
+    IndexDataBase configs = (IndexDataBase) Proxy.newProxyInstance(IndexDataBase.class.getClassLoader(),
+        new Class<?>[] {IndexDataBase.class}, (proxy, method, args) -> {
+          switch ((int) args[0]) {
+            case 1: return new byte[] {1, 0x76, 0x76, 0x76, 0};
+            case 4: return overlay;
+            case 6: return new byte[] {0};
+            default: throw new AssertionError("Unexpected floor definition group: " + args[0]);
+          }
+        });
+    Client client = (Client) Proxy.newProxyInstance(Client.class.getClassLoader(), new Class<?>[] {Client.class},
+        (proxy, method, args) -> "getIndex".equals(method.getName()) ? maps : configs);
+    ReplayClip.Location center = new ReplayClip.Location(0, 0, 3232, 3232, null);
+    CacheRequest.TerrainMap request = new CacheRequest.TerrainMap();
+    request.x = center.x;
+    request.y = center.y;
+    request.tiles = new int[ReplayGround.GRID * ReplayGround.GRID][];
+    for (int x = 0; x < ReplayGround.GRID; x++) {
+      for (int y = 0; y < ReplayGround.GRID; y++) {
+        request.tiles[x * ReplayGround.GRID + y] = new int[] {center.x - ReplayGround.RADIUS + x,
+            center.y - ReplayGround.RADIUS + y, center.plane, 0};
+      }
+    }
+    ReplayLand land = new ReplayLand(new SceneModels(client), request, null, 0);
+    assertTrue(land.prepare());
+    return land;
+  }
+
   @Test public void decodesTerrainWithOnlyTheStandardPluginClasspath() {
     ByteBuffer archive = ByteBuffer.allocate(2 * Region.Z * Region.X * Region.Y + 9);
     archive.putShort((short) 7).putShort((short) 19); // Overlay ID, path and rotation.

@@ -4,6 +4,10 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
 import java.util.zip.DataFormatException;
 import java.util.zip.Deflater;
 import java.util.zip.Inflater;
@@ -17,11 +21,14 @@ import se.sandr.killcam.KillCamRuntime.State;
 final class ReplayCodec {
   static final int LIMIT = 8192;
   private static final int RAW_LIMIT = 65536;
-  private static final int BASE = 5, OVERHEADS = 6, BANK = 7, LONG = 8, SCENES = 9;
+  private static final int CROWD_LIMIT = 32768, CROWD_RAW_LIMIT = 262144;
+  private static final int BASE = 5, OVERHEADS = 6, BANK = 7, LONG = 8, SCENES = 9, CROWD = 10;
+  private static final int MODEL = 1, POSITION = 2, YAW = 4, SEQUENCE = 8, FRAME = 16;
+  private static final int ALL_FIELDS = MODEL | POSITION | YAW | SEQUENCE | FRAME;
 
   static byte[] encode(ReplayClip clip) throws IOException {
     validate(clip);
-    int version = clip.duration == ReplayClip.LENGTH
+    int version = !clip.crowd.empty() ? CROWD : clip.duration == ReplayClip.LENGTH
         ? (clip.normalWorld || !clip.sceneChanges.isEmpty() ? SCENES : LONG)
         : (clip.overheads.isEmpty() ? BASE : OVERHEADS);
     Writer w = new Writer();
@@ -50,7 +57,7 @@ final class ReplayCodec {
       }
     }
     if (version >= LONG) w.flag(false); // Reserved for older event captures.
-    if (version == SCENES) {
+    if (version >= SCENES) {
       w.flag(clip.normalWorld);
       w.uint(clip.sceneChanges.size());
       for (ReplayClip.Location map : clip.sceneChanges) {
@@ -61,15 +68,17 @@ final class ReplayCodec {
         w.chunks(map.chunks);
       }
     }
-    check(w.out.size() <= RAW_LIMIT, "too many event bytes");
+    if (version == CROWD) w.crowd(clip.crowd);
+    int limit = version == CROWD ? CROWD_LIMIT : LIMIT;
+    check(w.out.size() <= (version == CROWD ? CROWD_RAW_LIMIT : RAW_LIMIT), "too many event bytes");
     Deflater deflater = new Deflater(6, true);
     try {
       deflater.setInput(w.out.toByteArray());
       deflater.finish();
-      byte[] wire = new byte[LIMIT + 1];
+      byte[] wire = new byte[limit + 1];
       wire[0] = (byte) version;
-      int count = 1 + deflater.deflate(wire, 1, LIMIT);
-      check(deflater.finished() && count <= LIMIT, "replay exceeds 8192 bytes");
+      int count = 1 + deflater.deflate(wire, 1, limit);
+      check(deflater.finished() && count <= limit, "replay exceeds encoded size limit");
       return java.util.Arrays.copyOf(wire, count);
     } finally {
       deflater.end();
@@ -77,16 +86,18 @@ final class ReplayCodec {
   }
 
   static ReplayClip decode(byte[] wire) throws IOException {
-    check(wire.length > 1 && wire.length <= LIMIT, "invalid event length");
+    check(wire.length > 1 && wire.length <= CROWD_LIMIT, "invalid event length");
     int version = wire[0] & 255;
-    check(version >= BASE && version <= SCENES, "invalid event version");
-    byte[] raw = new byte[RAW_LIMIT + 1];
+    check(version >= BASE && version <= CROWD, "invalid event version");
+    check(version == CROWD || wire.length <= LIMIT, "invalid legacy event length");
+    int rawLimit = version == CROWD ? CROWD_RAW_LIMIT : RAW_LIMIT;
+    byte[] raw = new byte[rawLimit + 1];
     int size;
     Inflater inflater = new Inflater(true);
     try {
       inflater.setInput(wire, 1, wire.length - 1);
       size = inflater.inflate(raw);
-      check(inflater.finished() && inflater.getRemaining() == 0 && size <= RAW_LIMIT,
+      check(inflater.finished() && inflater.getRemaining() == 0 && size <= rawLimit,
           "invalid compressed events");
     } catch (DataFormatException e) {
       throw new IOException("invalid compressed events", e);
@@ -101,7 +112,8 @@ final class ReplayCodec {
     clip.origin = r.location(0, r.octet());
     clip.duration = version < LONG ? 7000 : ReplayClip.LENGTH;
     int maxFrames = version < LONG ? 240 : ReplayClip.MAX_FRAMES;
-    for (int i = r.uint(64); i > 0; i--) clip.looks.add(r.look());
+    for (int i = r.uint(version == CROWD ? ReplayClip.MAX_LOOKS : ReplayClip.LEGACY_MAX_LOOKS); i > 0; i--)
+      clip.looks.add(r.look());
     for (int i = r.uint(maxFrames); i > 0; i--)
       clip.frames.add(new ReplayClip.Frame(r.uint(clip.duration), r.octet(), r.state()));
     if (version >= OVERHEADS) {
@@ -118,7 +130,7 @@ final class ReplayCodec {
       r.uint();
       r.flag();
     }
-    if (version == SCENES) {
+    if (version >= SCENES) {
       clip.normalWorld = r.flag();
       for (int i = r.uint(ReplayClip.MAX_SCENE_CHANGES); i > 0; i--) {
         int time = r.uint(clip.duration);
@@ -126,6 +138,7 @@ final class ReplayCodec {
         clip.sceneChanges.add(new ReplayClip.Location(time, r.octet(), x, y, r.chunks()));
       }
     }
+    if (version == CROWD) r.crowd(clip);
     check(!r.in.hasRemaining(), "trailing event data");
     validate(clip);
     return clip;
@@ -137,7 +150,8 @@ final class ReplayCodec {
     validateLocation(clip.origin);
     int marker = clip.duration == ReplayClip.LENGTH ? ReplayClip.BEFORE : 5000;
     int maxFrames = clip.duration == ReplayClip.LENGTH ? ReplayClip.MAX_FRAMES : 240;
-    check(!clip.looks.isEmpty() && clip.looks.size() <= 64, "invalid outfit count");
+    check(!clip.looks.isEmpty() && clip.looks.size() <= (clip.crowd.empty() ? ReplayClip.LEGACY_MAX_LOOKS : ReplayClip.MAX_LOOKS),
+        "invalid outfit count");
     for (CacheRequest.Look look : clip.looks) {
       check(look.slots.length <= 32 && look.colors.length <= 32
           && look.dyes.length == look.slots.length && look.textures.length == look.slots.length,
@@ -183,7 +197,41 @@ final class ReplayCodec {
           "invalid scene change time");
       previous = location.time;
     }
+    validateCrowd(clip);
   }
+
+  private static void validateCrowd(ReplayClip clip) throws IOException {
+    ReplayCrowd crowd = clip.crowd;
+    check(crowd.empty() || clip.duration == ReplayClip.LENGTH, "invalid crowd duration");
+    check(crowd.frames.size() <= ReplayCrowd.MAX_SNAPSHOTS && crowd.shots.size() <= ReplayCrowd.MAX_SHOTS,
+        "too many crowd events");
+    int last = -1;
+    for (ReplayCrowd.Frame frame : crowd.frames) {
+      check(frame.time > last && frame.time <= clip.duration, "invalid crowd time");
+      last = frame.time;
+      int npcs = 0, players = 0;
+      Set<Integer> keys = new HashSet<>();
+      for (ReplayCrowd.Member member : frame.members) {
+        check(member.key >= 0 && member.key <= 65535 && keys.add(member.key), "invalid crowd identity");
+        if (member.model >= 0) {
+          check(member.model <= 65535 && ++npcs <= ReplayCrowd.NPC_LIMIT, "invalid crowd NPC");
+        } else {
+          check(~member.model < clip.looks.size() && ++players <= ReplayCrowd.PLAYER_LIMIT, "invalid crowd outfit");
+        }
+        validateActor(member.actor);
+      }
+    }
+    last = -1;
+    for (ReplayCrowd.Shot shot : crowd.shots) {
+      check(shot.time >= 0 && shot.time >= last && shot.time <= clip.duration
+          && shot.effect >= 0 && shot.effect <= 65535 && Math.abs(shot.delay) <= 5000
+          && shot.duration > 0 && shot.duration <= 5000
+          && mapPoint(shot.fromX, shot.fromY) && mapPoint(shot.toX, shot.toY), "invalid crowd projectile");
+      last = shot.time;
+    }
+  }
+
+  private static boolean mapPoint(int x, int y) { return x >= 0 && x < 16384 && y >= 0 && y < 16384; }
 
   private static void validateLocation(ReplayClip.Location location) throws IOException {
     check(location.x >= 0 && location.x < 16384 && location.y >= 0 && location.y < 16384
@@ -267,6 +315,65 @@ final class ReplayCodec {
       uint(actor.yaw);
       sint(actor.seq);
       uint(actor.frame);
+    }
+
+    void crowd(ReplayCrowd crowd) {
+      Map<Integer, Integer> keys = new HashMap<>();
+      Map<Integer, ReplayCrowd.Member> previous = new HashMap<>();
+      uint(crowd.frames.size());
+      int time = 0;
+      for (ReplayCrowd.Frame frame : crowd.frames) {
+        uint(frame.time - time);
+        time = frame.time;
+        uint(frame.members.length);
+        Map<Integer, ReplayCrowd.Member> current = new HashMap<>();
+        for (ReplayCrowd.Member member : frame.members) {
+          int key = keys.computeIfAbsent(member.key, ignored -> keys.size());
+          ReplayCrowd.Member last = previous.get(key);
+          actorDelta(key, member, last);
+          current.put(key, member);
+        }
+        previous = current;
+      }
+      uint(crowd.shots.size());
+      time = 0;
+      for (ReplayCrowd.Shot shot : crowd.shots) {
+        uint(shot.time - time);
+        time = shot.time;
+        uint(shot.effect);
+        sint(shot.delay);
+        uint(shot.duration);
+        uint(shot.fromX);
+        uint(shot.fromY);
+        uint(shot.toX);
+        uint(shot.toY);
+      }
+    }
+
+    private void actorDelta(int key, ReplayCrowd.Member member, ReplayCrowd.Member previous) {
+      ActorData actor = member.actor;
+      if (previous == null) {
+        uint(key << 5 | ALL_FIELDS);
+        sint(member.model);
+        actor(actor);
+        return;
+      }
+      ActorData old = previous.actor;
+      int fields = 0;
+      if (member.model != previous.model) fields |= MODEL;
+      if (actor.x != old.x || actor.y != old.y) fields |= POSITION;
+      if (actor.yaw != old.yaw) fields |= YAW;
+      if (actor.seq != old.seq) fields |= SEQUENCE;
+      if (actor.frame != old.frame) fields |= FRAME;
+      uint(key << 5 | fields);
+      if ((fields & MODEL) != 0) sint(member.model);
+      if ((fields & POSITION) != 0) {
+        sint(actor.x - old.x);
+        sint(actor.y - old.y);
+      }
+      if ((fields & YAW) != 0) sint(((actor.yaw - old.yaw + 1024) & 2047) - 1024);
+      if ((fields & SEQUENCE) != 0) sint(actor.seq);
+      if ((fields & FRAME) != 0) uint(actor.frame);
     }
 
     void state(State state) {
@@ -398,6 +505,46 @@ final class ReplayCodec {
       actor.seq = sint16();
       actor.frame = uint(65535);
       return actor;
+    }
+
+    void crowd(ReplayClip clip) throws IOException {
+      Map<Integer, ReplayCrowd.Member> previous = new HashMap<>();
+      int time = 0;
+      for (int count = uint(ReplayCrowd.MAX_SNAPSHOTS); count > 0; count--) {
+        time += uint(clip.duration);
+        ReplayCrowd.Member[] members = new ReplayCrowd.Member[uint(ReplayCrowd.ACTOR_LIMIT)];
+        Map<Integer, ReplayCrowd.Member> current = new HashMap<>();
+        for (int index = 0; index < members.length; index++) {
+          int field = uint(2097151), key = field >>> 5;
+          ReplayCrowd.Member member = actorDelta(key, field & ALL_FIELDS, previous.get(key));
+          check(current.putIfAbsent(key, member) == null, "duplicate crowd identity");
+          members[index] = member;
+        }
+        clip.crowd.frames.add(new ReplayCrowd.Frame(time, members));
+        previous = current;
+      }
+      time = 0;
+      for (int count = uint(ReplayCrowd.MAX_SHOTS); count > 0; count--) {
+        time += uint(clip.duration);
+        clip.crowd.shots.add(new ReplayCrowd.Shot(time, uint(65535), sint16(), uint(5000),
+            uint(16383), uint(16383), uint(16383), uint(16383)));
+      }
+    }
+
+    private ReplayCrowd.Member actorDelta(int key, int fields, ReplayCrowd.Member previous) throws IOException {
+      if (previous == null) {
+        check(fields == ALL_FIELDS, "invalid first crowd pose");
+        return new ReplayCrowd.Member(key, sint(131071), actor());
+      }
+      if (fields == 0) return previous;
+      int model = (fields & MODEL) != 0 ? sint(131071) : previous.model;
+      ActorData old = previous.actor, actor = new ActorData();
+      actor.x = old.x + ((fields & POSITION) != 0 ? sint16() : 0);
+      actor.y = old.y + ((fields & POSITION) != 0 ? sint16() : 0);
+      actor.yaw = (old.yaw + ((fields & YAW) != 0 ? sint16() : 0)) & 2047;
+      actor.seq = (fields & SEQUENCE) != 0 ? sint16() : old.seq;
+      actor.frame = (fields & FRAME) != 0 ? uint(65535) : old.frame;
+      return new ReplayCrowd.Member(key, model, actor);
     }
 
     State state() throws IOException {

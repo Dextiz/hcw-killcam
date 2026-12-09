@@ -13,7 +13,7 @@ public interface KillCamConfig extends Config {
   @ConfigItem(
       keyName = REPLAY_AREA_KEY,
       name = "Replay size (% of game area)",
-      position = 0,
+      position = 2,
       description =
           "0 uses automatic sizing, capped at 20% of the visible game canvas. Set 1–100 to choose"
               + " your own size.")
@@ -25,7 +25,7 @@ public interface KillCamConfig extends Config {
       keyName = REPLAY_SOUND_KEY,
       name = "Replay sound",
       description = "Choose a game sound or a local WAV, AIFF or AU file to play when your death replay is ready.",
-      position = 1)
+      position = 0)
   default ReplaySound replaySound() {
     return ReplaySound.ICE_BARRAGE;
   }
@@ -35,7 +35,7 @@ public interface KillCamConfig extends Config {
       keyName = SOUND_VOLUME_KEY,
       name = "Sound volume",
       description = "Volume for game sounds and custom replay audio. Set 0 to mute.",
-      position = 2)
+      position = 1)
   default int soundVolume() {
     return 20;
   }

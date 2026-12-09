@@ -5,7 +5,7 @@ import net.runelite.client.externalplugins.ExternalPluginManager;
 
 public final class KillCamDev {
   public static void main(String[] args) throws Exception {
-    ExternalPluginManager.loadBuiltin(KillCamPlugin.class);
+    ExternalPluginManager.loadBuiltin(DevReloadPlugin.class);
     RuneLite.main(args);
   }
 }

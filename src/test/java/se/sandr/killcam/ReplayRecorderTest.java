@@ -89,6 +89,26 @@ public class ReplayRecorderTest {
     assertNull(ordinary.finish(death + ReplayClip.AFTER));
   }
 
+  @Test public void manuallyMeasuresAnOrdinaryWorldFightWithoutADeathInDevelopment() throws Exception {
+    ReplayRecorder recorder = new ReplayRecorder();
+    int mark = ReplayFixture.DEATH;
+    for (int time = 0; time <= mark + ReplayClip.AFTER; time += 100) {
+      KillCamRuntime.Sample sample = ReplayFixture.sample(time, 243);
+      sample.hcw = false;
+      sample.devCapture = true;
+      sample.death = false;
+      sample.test = time == mark;
+      sample.state.hp = 42;
+      assertEquals(sample.test, recorder.sample(time, sample));
+    }
+    assertNull(recorder.finish(mark + ReplayClip.AFTER - 1));
+    ReplayClip clip = ReplayCodec.decode(ReplayCodec.encode(recorder.finish(mark + ReplayClip.AFTER)));
+    assertTrue(clip.test);
+    assertTrue(clip.normalWorld);
+    assertEquals(42, clip.frames.get(clip.frameAt(7000)).state.hp);
+    assertEquals(14_000, clip.duration);
+  }
+
   @Test public void recentReplayIsAvailableForAtMostOneHour() throws Exception {
     ReplayClip clip = ReplayFixture.clip(243);
     byte[] data = ReplayCodec.encode(clip);

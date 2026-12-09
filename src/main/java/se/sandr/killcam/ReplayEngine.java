@@ -7,6 +7,7 @@ import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.Deque;
+import java.util.Locale;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -30,6 +31,7 @@ final class ReplayEngine implements AutoCloseable {
   private final RecentDeaths recent = new RecentDeaths();
   private final Deque<PendingReplay> pending = new ArrayDeque<>();
   private final Listener listener;
+  private final boolean reportSize;
   private volatile boolean closed;
   private volatile ReplayScene scene;
   private ReplayPlayback playback;
@@ -56,7 +58,12 @@ final class ReplayEngine implements AutoCloseable {
   }
 
   ReplayEngine(Listener listener) {
+    this(listener, false);
+  }
+
+  ReplayEngine(Listener listener, boolean reportSize) {
     this.listener = listener;
+    this.reportSize = reportSize;
     worker.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
     worker.scheduleWithFixedDelay(this::tick, 0, 20, TimeUnit.MILLISECONDS);
   }
@@ -111,7 +118,11 @@ final class ReplayEngine implements AutoCloseable {
 
   boolean observe(long now, KillCamRuntime.Sample sample) {
     return submit(() -> {
-      recorder.sample(now, sample);
+      boolean marked = recorder.sample(now, sample);
+      if (sample.test && reportSize) {
+        listener.notice(marked ? "HCW Kill Cam test marked. Keep fighting for 7 seconds."
+            : "HCW Kill Cam test unavailable. Allow 7 seconds of gameplay or let the current recording finish.");
+      }
       finish(now);
     });
   }
@@ -184,13 +195,16 @@ final class ReplayEngine implements AutoCloseable {
       byte[] data = ReplayCodec.encode(clip);
       recent.remember(clip, data, System.currentTimeMillis(), expiresAt);
       LOG.debug("HCW replay captured in {} event bytes", data.length);
+      if (reportSize) listener.notice(String.format(Locale.ROOT,
+          "HCW Kill Cam replay: %,d bytes (%.2f kB).", data.length, data.length / 1000.0));
     } catch (IOException e) {
       // Playback still works for a scene that is too large for the compact history.
       LOG.debug("HCW replay could not be cached", e);
+      if (reportSize) listener.notice("HCW Kill Cam could not measure this replay: " + e.getMessage());
     }
     if (pending.size() >= MAX_PENDING) pending.removeFirst();
     pending.addLast(new PendingReplay(clip, expiresAt));
-    listener.death();
+    if (!clip.test) listener.death();
   }
 
   private void tick() {

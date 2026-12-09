@@ -66,9 +66,9 @@ final class ReplayRecorder {
     }
   }
 
-  void sample(long now, Sample sample) {
-    boolean normalCapture = sample.hcw;
-    if (!normalCapture && marker == null) return;
+  boolean sample(long now, Sample sample) {
+    boolean normalCapture = sample.hcw || sample.devCapture;
+    if (!normalCapture && marker == null) return false;
     Observation last = history.peekLast();
     if (last != null) {
       ActorData actor = sample.state.actor, previous = last.state.actor;
@@ -79,16 +79,17 @@ final class ReplayRecorder {
           || sample.world != last.sample.world || sample.plane != last.sample.plane
           || distance > 24 || respawn) {
         leave(now);
-        if (!normalCapture && !left) return;
+        if (!normalCapture && !left) return false;
       }
     }
-    boolean death = sample.death && normalCapture;
+    boolean death = sample.death && sample.hcw;
+    boolean test = sample.test && sample.devCapture;
     State state = death ? snapshot(sample.state, 0, sample.state.visible, false) : sample.state;
     Observation event = new Observation(now, sample, state);
     if (left) {
       if (marker == null || now <= marker.time || now > marker.time + ReplayClip.AFTER
           || !sample.name.equals(marker.sample.name) || sample.revision != marker.sample.revision
-          || state.hp == 0 || sceneChanges.size() >= ReplayClip.MAX_SCENE_CHANGES) return;
+          || state.hp == 0 || sceneChanges.size() >= ReplayClip.MAX_SCENE_CHANGES) return false;
       int time = (int) (now - marker.time + ReplayClip.BEFORE);
       if (!sceneChanges.isEmpty() && sceneChanges.get(sceneChanges.size() - 1).time == time)
         sceneChanges.remove(sceneChanges.size() - 1);
@@ -96,7 +97,7 @@ final class ReplayRecorder {
       left = false;
     }
     if (death) pendingDeath = null;
-    if (marker == null && death) {
+    if (marker == null && (death || test)) {
       Observation earliest = history.peekFirst();
       if (earliest != null && now - earliest.time >= ReplayClip.BEFORE) marker = event;
     }
@@ -111,9 +112,10 @@ final class ReplayRecorder {
     }
     if (history.size() >= ReplayClip.MAX_FRAMES - 1) {
       resetCapture();
-      return;
+      return false;
     }
     history.addLast(event);
+    return marker == event;
   }
 
   ReplayClip finish(long now) {
@@ -132,11 +134,16 @@ final class ReplayRecorder {
     clip.name = marker.sample.name;
     clip.revision = marker.sample.revision;
     clip.stats = marker.sample.stats;
+    clip.test = marker.sample.test;
+    clip.normalWorld = !marker.sample.hcw;
     clip.origin = marker.location(0);
     clip.sceneChanges.addAll(sceneChanges);
     OverheadData icons = new OverheadData();
     icons.player = new int[0][];
     icons.npc = new int[0][];
+    boolean expanded = history.stream().anyMatch(event -> event.time <= end && event.time >= start
+        && (event.sample.crowdShot != null || hasCrowd(event.sample.crowd)));
+    ReplayCrowd.Observation[] previousCrowd = null;
     Observation seed = null;
     for (Observation event : history) {
       if (event.time < start) {
@@ -144,12 +151,16 @@ final class ReplayRecorder {
         continue;
       }
       if (event.time > end) break;
-      if (seed != null && event.time > start) icons = add(clip, seed, start, icons);
+      if (seed != null && event.time > start) {
+        icons = add(clip, seed, start, icons);
+        if (expanded) previousCrowd = addCrowd(clip, seed, start, previousCrowd);
+      }
       seed = null;
       icons = add(clip, event, start, icons);
+      if (expanded) previousCrowd = addCrowd(clip, event, start, previousCrowd);
     }
     resetCapture();
-    if (confirmedAt == death) {
+    if (clip.test || confirmedAt == death) {
       confirmedAt = -1;
       return clip;
     }
@@ -161,10 +172,7 @@ final class ReplayRecorder {
   }
 
   private static OverheadData add(ReplayClip clip, Observation event, long start, OverheadData icons) {
-    CacheRequest.Look look = event.sample.look;
-    int outfit = 0;
-    while (outfit < clip.looks.size() && !look.sameAs(clip.looks.get(outfit))) outfit++;
-    if (outfit == clip.looks.size()) clip.looks.add(look);
+    int outfit = outfit(clip, event.sample.look, ReplayClip.MAX_LOOKS);
     int time = (int) Math.max(0, event.time - start);
     State state = event.state;
     if (event.time < start) state = snapshot(state, state.hp, state.visible, true);
@@ -176,6 +184,43 @@ final class ReplayRecorder {
       clip.overheads.add(new ReplayClip.Overheads(time, icons));
     }
     return icons;
+  }
+
+  private static boolean hasCrowd(ReplayCrowd.Observation[] crowd) {
+    return crowd != null && (crowd.length > 1 || (crowd.length == 1 && crowd[0].look != null));
+  }
+
+  private static int outfit(ReplayClip clip, CacheRequest.Look look, int limit) {
+    int index = 0;
+    while (index < clip.looks.size() && !look.sameAs(clip.looks.get(index))) index++;
+    if (index < clip.looks.size()) return index;
+    if (index >= limit) return -1;
+    clip.looks.add(look);
+    return index;
+  }
+
+  private static ReplayCrowd.Observation[] addCrowd(ReplayClip clip, Observation event, long start,
+      ReplayCrowd.Observation[] previous) {
+    int time = (int) Math.max(0, event.time - start);
+    ReplayCrowd.Observation[] current = event.sample.crowd;
+    if (current != null && current != previous && (current.length > 0 || !clip.crowd.frames.isEmpty())) {
+      List<ReplayCrowd.Member> members = new ArrayList<>(current.length);
+      for (ReplayCrowd.Observation observation : current) {
+        int model = observation.npc;
+        if (observation.look != null) {
+          int index = outfit(clip, observation.look, ReplayClip.MAX_LOOKS - ReplayClip.LEGACY_MAX_LOOKS);
+          if (index < 0) continue;
+          model = ~index;
+        }
+        members.add(new ReplayCrowd.Member(observation.key, model, observation.actor));
+      }
+      List<ReplayCrowd.Frame> frames = clip.crowd.frames;
+      if (!frames.isEmpty() && frames.get(frames.size() - 1).time == time) frames.remove(frames.size() - 1);
+      frames.add(new ReplayCrowd.Frame(time, members.toArray(new ReplayCrowd.Member[0])));
+    }
+    if (event.time >= start && event.sample.crowdShot != null && clip.crowd.shots.size() < ReplayCrowd.MAX_SHOTS)
+      clip.crowd.shots.add(event.sample.crowdShot.at(time));
+    return current;
   }
 
   private static State snapshot(State original, int hp, boolean visible, boolean quiet) {

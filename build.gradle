@@ -1,3 +1,6 @@
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+
 plugins {
     id 'java'
 }
@@ -28,14 +31,58 @@ tasks.withType(JavaCompile).configureEach {
     options.release.set(11)
 }
 
+def devPointer = providers.gradleProperty('hcwDevBundle').orElse(providers.provider {
+    layout.buildDirectory.file('dev-bundle.txt').get().asFile.absolutePath
+})
+
+def devJar = tasks.register('devJar', Jar) {
+    archiveFileName = 'hcw-killcam-dev.jar'
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+    from(sourceSets.main.output)
+    from('runelite-plugin.properties', 'LICENSE', 'src/test/support/hcw-dev-bundle')
+}
+
+def publishDevBundle = tasks.register('publishDevBundle') {
+    def archive = devJar.flatMap { it.archiveFile }
+    inputs.file(archive)
+    doLast {
+        def pointer = file(devPointer.get()).toPath().toAbsolutePath().normalize()
+        Files.createDirectories(pointer.parent)
+        def jar = archive.get().asFile.toPath()
+        if (Files.isRegularFile(pointer)) {
+            def current = Files.readString(pointer).strip()
+            if (current ==~ /run-[0-9-]+/) {
+                def published = pointer.resolveSibling(current).resolve('hcw-killcam-prototype.jar')
+                if (Files.isRegularFile(published) && Files.mismatch(jar, published) == -1) return
+            }
+        }
+        def build = Files.createTempDirectory(pointer.parent, "run-${System.currentTimeMillis()}-")
+        Files.copy(jar, build.resolve('hcw-killcam-prototype.jar'))
+        def pending = Files.createTempFile(pointer.parent, '.hcw-dev-bundle-', '.tmp')
+        try {
+            Files.writeString(pending, build.fileName.toString())
+            Files.move(pending, pointer, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            Files.deleteIfExists(pending)
+        }
+        logger.lifecycle("Published HCW Kill Cam development build ${build.fileName}")
+    }
+}
+
 tasks.register('run', JavaExec) {
-    classpath = sourceSets.test.runtimeClasspath
+    dependsOn tasks.named('testClasses'), publishDevBundle
+    classpath = sourceSets.test.runtimeClasspath - sourceSets.main.output
     mainClass = 'se.sandr.killcam.KillCamDev'
     args '--developer-mode', '--disable-telemetry'
     jvmArgs '-ea'
-    def devProfile = layout.buildDirectory.dir('dev-home')
-    systemProperty 'user.home', devProfile.get().asFile.absolutePath
-    doFirst { devProfile.get().asFile.mkdirs() }
+    doFirst {
+        def devProfile = providers.gradleProperty('hcwDevHome').map { file(it) }
+            .getOrElse(layout.buildDirectory.dir('dev-home').get().asFile)
+        devProfile.mkdirs()
+        systemProperty 'user.home', devProfile.absolutePath
+        systemProperty 'hcw.devBundleFile', file(devPointer.get()).absolutePath
+    }
 }
 
 tasks.named('jar', Jar) {

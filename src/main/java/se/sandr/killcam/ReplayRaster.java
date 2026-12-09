@@ -9,6 +9,12 @@ import static se.sandr.killcam.ReplayMotion.mix;
 final class ReplayRaster {
   static final int WIDTH = ReplayWindow.WIDTH, HEIGHT = ReplayWindow.HEIGHT;
   static final float FOCAL = 595 * 1.5f;
+  private static final int[] SCENE_BRIGHTNESS = new int[256];
+  static {
+    for (int i = 0; i < SCENE_BRIGHTNESS.length; i++) {
+      SCENE_BRIGHTNESS[i] = (int) Math.round(255 * Math.pow(i / 255.0, 0.84));
+    }
+  }
   final int[] rgb = new int[WIDTH * HEIGHT];
   private final float[] depth = new float[rgb.length];
   private final float[] a = new float[3], b = new float[3], c = new float[3];
@@ -26,6 +32,14 @@ final class ReplayRaster {
     sp = (float) Math.sin(pitch * ANGLE);
     cp = (float) Math.cos(pitch * ANGLE);
     this.distance = distance;
+  }
+
+  void brightenScene() {
+    for (int i = 0; i < rgb.length; i++) {
+      int pixel = rgb[i];
+      rgb[i] = SCENE_BRIGHTNESS[pixel >> 16 & 255] << 16
+          | SCENE_BRIGHTNESS[pixel >> 8 & 255] << 8 | SCENE_BRIGHTNESS[pixel & 255];
+    }
   }
 
   float[] project(float x, float y, float h) {

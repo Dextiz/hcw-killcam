@@ -10,6 +10,8 @@ final class ReplayClip {
   static final int AFTER = 7000;
   static final int LENGTH = BEFORE + AFTER;
   static final int MAX_FRAMES = 1024;
+  static final int LEGACY_MAX_LOOKS = 64;
+  static final int MAX_LOOKS = 256;
   static final int MAX_SCENE_CHANGES = 7;
 
   String name;
@@ -21,6 +23,7 @@ final class ReplayClip {
   final List<CacheRequest.Look> looks = new ArrayList<>();
   final List<Frame> frames = new ArrayList<>();
   final List<Overheads> overheads = new ArrayList<>();
+  final ReplayCrowd crowd = new ReplayCrowd();
 
   static final class Location {
     final int time, plane, x, y;

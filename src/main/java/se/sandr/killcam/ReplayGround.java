@@ -56,8 +56,8 @@ final class ReplayGround {
       this.rgb = rgb;
     }
 
-    Corner at(float[] uv) {
-      return new Corner(uv[0], uv[1], z, light, rgb);
+    Corner at(float[] uv, int height) {
+      return new Corner(uv[0], uv[1], height, light, rgb);
     }
 
     Corner between(Corner other, float t) {
@@ -97,8 +97,9 @@ final class ReplayGround {
     for (int x = 0; x < SIDE; x++) {
       for (int y = 0; y < SIDE; y++) {
         int i = x * GRID + y, tile = x * SIDE + y;
-        Corner[] corners = {grid[i].at(UV[0]), grid[i + GRID].at(UV[1]),
-            grid[i + GRID + 1].at(UV[2]), grid[i + 1].at(UV[3])};
+        int[] heights = map.paintsBelow[tile] ? map.lowerHeights : map.heights;
+        Corner[] corners = {grid[i].at(UV[0], heights[i]), grid[i + GRID].at(UV[1], heights[i + GRID]),
+            grid[i + GRID + 1].at(UV[2], heights[i + GRID + 1]), grid[i + 1].at(UV[3], heights[i + 1])};
         int texture = map.texture[tile];
         boolean overlay = map.top[tile] >= 0 || texture >= 0;
         boolean underlay = map.floor[tile] >= 0;
@@ -122,11 +123,11 @@ final class ReplayGround {
   private float[] shadows(ReplayClip.Location location) {
     float[] light = new float[GRID * GRID];
     Arrays.fill(light, 1);
-    for (double[] prop : map.props) {
-      float radius = (float) prop[4];
+    for (ReplayLand.TerrainProp prop : map.props) {
+      float radius = prop.shadow;
       if (radius <= 0) continue;
-      float x = (float) prop[1] - location.x + RADIUS + radius * .22f;
-      float y = (float) prop[2] - location.y + RADIUS + radius * .20f;
+      float x = prop.x - location.x + RADIUS + radius * .22f;
+      float y = prop.y - location.y + RADIUS + radius * .20f;
       float extent = radius * 1.35f;
       for (int i = Math.max(0, (int) Math.floor(x - extent)); i <= Math.min(SIDE, (int) Math.ceil(x + extent)); i++) {
         for (int j = Math.max(0, (int) Math.floor(y - extent)); j <= Math.min(SIDE, (int) Math.ceil(y + extent)); j++) {
@@ -179,14 +180,18 @@ final class ReplayGround {
 
   private float heightAt(int x, int y) { return map.heights[x * GRID + y]; }
 
-  float height(float x, float y) {
+  float height(float x, float y) { return height(x, y, false); }
+
+  float height(float x, float y, boolean below) {
     x = clamp(x, 0, SIDE - .001f);
     y = clamp(y, 0, SIDE - .001f);
     int i = (int) x, j = (int) y;
     float u = x - i, v = y - j;
-    float sw = heightAt(i, j), ne = heightAt(i + 1, j + 1);
-    if (u >= v) return sw * (1 - u) + heightAt(i + 1, j) * (u - v) + ne * v;
-    return sw * (1 - v) + heightAt(i, j + 1) * (v - u) + ne * u;
+    int[] heights = below ? map.lowerHeights : map.heights;
+    int corner = i * GRID + j;
+    float sw = heights[corner], ne = heights[corner + GRID + 1];
+    if (u >= v) return sw * (1 - u) + heights[corner + GRID] * (u - v) + ne * v;
+    return sw * (1 - v) + heights[corner + 1] * (v - u) + ne * u;
   }
 
   static int rgb(float r, float g, float b) {

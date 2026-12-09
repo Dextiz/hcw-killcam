@@ -19,6 +19,8 @@ final class ReplayLand {
       top = new int[SIZE][SIZE],
       shape = new int[SIZE][SIZE],
       texture = new int[SIZE][SIZE];
+  private final int[][] lowerHeights = new int[SIZE + 1][SIZE + 1];
+  private final boolean[] paintsBelow = new boolean[SIZE * SIZE];
   final List<Scenery> scenery = new ArrayList<>();
   private final Map<Integer, Region> regions = new HashMap<>();
   private final Map<Integer, List<Location>> locations = new HashMap<>();
@@ -43,7 +45,7 @@ final class ReplayLand {
     int id, type, rotation, x, y, templateRotation;
     double centerX, centerY, shadow;
     Integer mesh;
-    boolean absent;
+    boolean absent, below;
   }
 
   private Region region(int wx, int wy) {
@@ -89,35 +91,18 @@ final class ReplayLand {
           int[] t = request.tiles[i * (SIZE + 1) + j];
           if (t == null) continue;
           Region region = region(t[0], t[1]);
-          int x = t[0] & 63, y = t[1] & 63, z = t[2];
+          int x = t[0] & 63, y = t[1] & 63, plane = t[2], z = plane;
           if (z < 3 && (region.getTileSetting(1, x, y) & 2) != 0) z++;
           heights[i][j] = -region.getTileHeight(z, x, y);
+          lowerHeights[i][j] = -region.getTileHeight(plane, x, y);
           if (i == SIZE || j == SIZE) continue;
-          int u = region.getUnderlayId(z, x, y), o = region.getOverlayId(z, x, y);
-          floor[i][j] = colour(u, false);
-          top[i][j] = colour(o, true);
-          if (floor[i][j] == -2 || top[i][j] == -2) ready = false;
-          OverlayDefinition overlay = overlays.get(o);
-          if (overlay != null && overlay.getTexture() >= 0) {
-            texture[i][j] = overlay.getTexture();
-            if (!bank.sendTexture(assets, texture[i][j])) ready = false;
-          }
-          shape[i][j] =
-              region.getOverlayPath(z, x, y) << 2 | (region.getOverlayRotation(z, x, y) + t[3] & 3);
-          List<Location> list = locations.get(key(t[0], t[1], z));
-          if (list != null)
-            for (Location l : list) {
-              // Floors, scenery and walls on the actor's plane. Roofs would obscure the replay.
-              if (l.getType() >= 12 && l.getType() <= 17) continue;
-              Scenery p = new Scenery();
-              p.x = i;
-              p.y = j;
-              p.id = l.getId();
-              p.type = l.getType();
-              p.rotation = l.getOrientation();
-              p.templateRotation = t[3];
-              scenery.add(p);
-            }
+          boolean paintReady = paintTile(region, x, y, z, i, j, t[3]);
+          boolean showsBelow = z != plane && floor[i][j] == -1 && top[i][j] == -1 && texture[i][j] == -1;
+          paintsBelow[i * SIZE + j] = showsBelow;
+          if (showsBelow) paintReady = paintTile(region, x, y, plane, i, j, t[3]);
+          if (!paintReady) ready = false;
+          if (showsBelow) collectScenery(t, plane, i, j, true);
+          collectScenery(t, z, i, j, false);
         }
       if (!ready) return false;
       mapped = true;
@@ -168,6 +153,36 @@ final class ReplayLand {
     return ready;
   }
 
+  private void collectScenery(int[] tile, int plane, int x, int y, boolean below) {
+    List<Location> list = locations.get(key(tile[0], tile[1], plane));
+    if (list == null) return;
+    for (Location location : list) {
+      // Roofs would obscure the replay.
+      if (location.getType() >= 12 && location.getType() <= 17) continue;
+      Scenery prop = new Scenery();
+      prop.x = x;
+      prop.y = y;
+      prop.id = location.getId();
+      prop.type = location.getType();
+      prop.rotation = location.getOrientation();
+      prop.templateRotation = tile[3];
+      prop.below = below;
+      scenery.add(prop);
+    }
+  }
+
+  private boolean paintTile(Region region, int x, int y, int plane, int i, int j, int rotation) {
+    int overlayId = region.getOverlayId(plane, x, y);
+    floor[i][j] = colour(region.getUnderlayId(plane, x, y), false);
+    top[i][j] = colour(overlayId, true);
+    OverlayDefinition overlay = overlays.get(overlayId);
+    texture[i][j] = overlay == null ? -1 : overlay.getTexture();
+    shape[i][j] = region.getOverlayPath(plane, x, y) << 2
+        | (region.getOverlayRotation(plane, x, y) + rotation & 3);
+    return floor[i][j] != -2 && top[i][j] != -2
+        && (texture[i][j] < 0 || bank.sendTexture(assets, texture[i][j]));
+  }
+
   private int colour(int id, boolean overlay) {
     if (id <= 0) return -1;
     int key = id | (overlay ? 65536 : 0);
@@ -203,8 +218,24 @@ final class ReplayLand {
 
   static class Terrain {
     int index;
-    int[] heights, floor, top, shape, texture;
-    List<double[]> props = new ArrayList<>();
+    int[] heights, lowerHeights, floor, top, shape, texture;
+    boolean[] paintsBelow;
+    List<TerrainProp> props = new ArrayList<>();
+  }
+
+  static final class TerrainProp {
+    final int mesh, yaw;
+    final float x, y, shadow;
+    final boolean below;
+
+    TerrainProp(Scenery prop) {
+      mesh = prop.mesh;
+      yaw = ((prop.rotation + prop.templateRotation) & 3) * 512;
+      x = (float) prop.centerX;
+      y = (float) prop.centerY;
+      shadow = (float) prop.shadow;
+      below = prop.below;
+    }
   }
 
   private static int[] flatten(int[][] matrix) {
@@ -215,16 +246,13 @@ final class ReplayLand {
     Terrain t = new Terrain();
     t.index = index;
     t.heights = flatten(heights);
+    t.lowerHeights = flatten(lowerHeights);
+    t.paintsBelow = paintsBelow.clone();
     t.floor = flatten(floor);
     t.top = flatten(top);
     t.shape = flatten(shape);
     t.texture = flatten(texture);
-    for (Scenery p : scenery)
-      if (p.mesh != null)
-        t.props.add(
-            new double[] {
-              p.mesh, p.centerX, p.centerY, ((p.rotation + p.templateRotation) & 3) * 512, p.shadow
-            });
+    for (Scenery p : scenery) if (p.mesh != null) t.props.add(new TerrainProp(p));
     return t;
   }
 }

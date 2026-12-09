@@ -3,6 +3,7 @@ package se.sandr.killcam;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.function.IntFunction;
 import se.sandr.killcam.KillCamRuntime.ActorData;
 import se.sandr.killcam.KillCamRuntime.NpcData;
 import se.sandr.killcam.KillCamRuntime.ShotData;
@@ -163,14 +164,32 @@ final class ReplayMotion {
       float[] target = actorAt(clip, shot.outgoing ? opponent : player, location, start, scene,
           shot.outgoing ? targetNpc : -1);
       if (target == null) target = shot.outgoing ? other : local;
+      samples = trajectory(source, target, age -> actorAt(clip, shot.outgoing ? opponent : player, location,
+          start + age, scene, shot.outgoing ? targetNpc : -1), ground, duration);
+    }
+
+    Flight(ReplayClip clip, ReplayCrowd.Shot shot, ReplayGround ground) {
+      scene = clip.sceneAt(shot.time);
+      spot = shot.effect;
+      start = shot.time + shot.delay;
+      duration = shot.duration;
+      ReplayClip.Location location = clip.location(scene);
+      float[] source = {shot.fromX - location.x + ReplayGround.RADIUS + .5f,
+          shot.fromY - location.y + ReplayGround.RADIUS + .5f};
+      float[] target = {shot.toX - location.x + ReplayGround.RADIUS + .5f,
+          shot.toY - location.y + ReplayGround.RADIUS + .5f};
+      samples = trajectory(source, target, null, ground, duration);
+    }
+
+    private static float[][] trajectory(float[] source, float[] target, IntFunction<float[]> targetAt,
+        ReplayGround ground, int duration) {
       float x = source[0], y = source[1], z = height(ground, source);
       float lift = clamp(10.88f * (float) Math.hypot(target[0] - x, target[1] - y), 12, 75);
       float vz = (height(ground, target) - z + 4 * lift) / duration;
-      samples = new float[(duration + EFFECT_STEP - 1) / EFFECT_STEP + 1][];
+      float[][] samples = new float[(duration + EFFECT_STEP - 1) / EFFECT_STEP + 1][];
       float yaw = 0, pitch = 0;
       for (int i = 0, age = 0; age < duration; i++, age += EFFECT_STEP) {
-        float[] moving = actorAt(clip, shot.outgoing ? opponent : player, location, start + age,
-            scene, shot.outgoing ? targetNpc : -1);
+        float[] moving = targetAt == null ? null : targetAt.apply(age);
         if (moving != null) target = moving;
         float remaining = duration - age;
         float dt = Math.min(EFFECT_STEP, remaining);
@@ -185,6 +204,7 @@ final class ReplayMotion {
         vz += acceleration * dt;
       }
       samples[samples.length - 1] = new float[] {x, y, z, yaw, pitch};
+      return samples;
     }
 
     private static float height(ReplayGround ground, float[] point) {

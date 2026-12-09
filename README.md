@@ -26,7 +26,7 @@ To try the interactive demo after installation, log in on any world and type `::
 
 The recorder runs when the plugin is enabled and you play on a Hardcore World. A local `ActorDeath` marks the event and the game's Hardcore Death Choice interface confirms that the death counts. A safe death or a death on an ordinary world produces no replay.
 
-The clip records the local player's appearance, movement, camera, health and combat events with one nearby NPC. RuneLite cache assets provide the scene, equipment, models, movements, hitsplats and overhead icons. The camera and playback controls affect the replay window only.
+The clip records the local player's appearance, movement, camera and health. It can include up to 10 nearby NPCs and 10 other players, with their movements, attack animations and projectiles. RuneLite cache assets provide the scene, equipment, models, hitsplats and overhead icons. The camera and playback controls affect the replay window only.
 
 Replays stay in memory for up to one hour and clear on logout or plugin shutdown. The plugin sends no gameplay data and writes no replay files. It reads total level and highest skill from the local client.
 
@@ -39,7 +39,9 @@ Build and run the automated tests with JDK 17.
 ./gradlew run
 ```
 
-The plugin targets Java 11 and uses the Plugin Hub standard build. The renderer compiles the map and definition readers it uses from [RuneLite cache source](src/main/java/se/sandr/killcam/cache). The tests cover death confirmation, respawn, ordinary-world and safe deaths, the replay codec, and one-hour expiry. The synthetic 14-second clip used in the retention test is 909 bytes in memory.
+Run `./gradlew --continuous publishDevBundle` in a second terminal to rebuild and reload the plugin after source changes. The development launcher watches the last successful build. To share builds between development clients, start them with the same `-PhcwDevBundle` path. `-PhcwDevHome` selects an existing development profile directory when launching a client.
+
+The plugin targets Java 11 and uses the Plugin Hub standard build. The renderer compiles the map and definition readers it uses from [RuneLite cache source](src/main/java/se/sandr/killcam/cache). The tests cover death confirmation, respawn, ordinary-world and safe deaths, the replay codec, layered terrain, crowd playback, and one-hour expiry. The synthetic 14-second clip used in the retention test is 909 bytes in memory.
 
 For dev-client login, follow [Using Jagex Accounts](https://github.com/runelite/runelite/wiki/Using-Jagex-Accounts).
 

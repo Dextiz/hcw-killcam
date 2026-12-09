@@ -1,5 +1,7 @@
 package se.sandr.killcam;
 
+import java.util.HashSet;
+import java.util.Set;
 import java.util.function.BooleanSupplier;
 import net.runelite.api.Client;
 import net.runelite.api.Model;
@@ -40,7 +42,12 @@ final class AssetJob implements BooleanSupplier {
         boolean warm = true;
         for (ReplayLand map : maps) if (!map.prepare()) warm = false;
         for (CacheRequest.Look look : request.looks) if (models.player(look) == null) warm = false;
+        Set<Integer> crowdNpcs = new HashSet<>();
         for (CacheRequest.Pose p : request.poses) {
+          if (p.id >= ReplayScene.CROWD_MESH_START) {
+            if (p.npc >= 0 && crowdNpcs.add(p.npc) && models.npc(p.npc) == null) warm = false;
+            continue;
+          }
           Model base = p.look >= 0 ? models.player(request.looks[p.look]) : models.npc(p.npc);
           if (base == null) {
             warm = false;

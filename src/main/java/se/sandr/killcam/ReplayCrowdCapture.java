@@ -1,0 +1,132 @@
+package se.sandr.killcam;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.Deque;
+import java.util.IdentityHashMap;
+import java.util.List;
+import net.runelite.api.Actor;
+import net.runelite.api.NPC;
+import net.runelite.api.Player;
+import net.runelite.api.Projectile;
+import net.runelite.api.WorldView;
+import net.runelite.api.coords.WorldPoint;
+
+/** Samples only actors near the local player, using short-lived identities within the current scene. */
+final class ReplayCrowdCapture {
+  private static final int RANGE = 12;
+  private static final int PROJECTILE_RANGE = 24;
+  private final IdentityHashMap<Actor, Integer> keys = new IdentityHashMap<>();
+  private final IdentityHashMap<Player, CacheRequest.Look> looks = new IdentityHashMap<>();
+  private final List<Actor> actors = new ArrayList<>();
+  private final Deque<Integer> shotCycles = new ArrayDeque<>();
+  private WorldView view;
+  private WorldPoint center;
+  private int nextKey;
+  private long nextSample, nextRoster;
+  private ReplayCrowd.Observation[] snapshot = new ReplayCrowd.Observation[0];
+
+  void reset() {
+    keys.clear();
+    looks.clear();
+    actors.clear();
+    shotCycles.clear();
+    center = null;
+    view = null;
+    nextSample = nextRoster = 0;
+    snapshot = new ReplayCrowd.Observation[0];
+  }
+
+  boolean needsSample(long now) { return !actors.isEmpty() && now >= nextSample; }
+
+  void rosterChanged() { nextRoster = 0; }
+
+  boolean acceptShot(int cycle) {
+    while (!shotCycles.isEmpty() && cycle - shotCycles.peekFirst() > ReplayClip.LENGTH / 20) shotCycles.removeFirst();
+    if (shotCycles.size() >= ReplayCrowd.MAX_SHOTS) return false;
+    shotCycles.addLast(cycle);
+    return true;
+  }
+
+  ReplayCrowd.Observation[] sample(Player local, NPC primary, long now) {
+    WorldPoint position = local.getWorldLocation();
+    if (view != local.getWorldView() || center == null || center.distanceTo(position) > RANGE) reset();
+    if (now >= nextRoster) {
+      view = local.getWorldView();
+      center = position;
+      updateRoster(local, primary);
+      nextRoster = now + 1200;
+    }
+    if (now < nextSample) return snapshot;
+    nextSample = now + ReplayCrowd.SAMPLE_MS;
+    List<ReplayCrowd.Observation> observed = new ArrayList<>(actors.size());
+    for (Actor actor : actors) {
+      if (!near(actor, position, RANGE) || actor.getWorldView() != view) continue;
+      CacheRequest.Look look = null;
+      int npc = -1;
+      if (actor instanceof NPC) {
+        npc = ((NPC) actor).getId();
+      } else {
+        Player player = (Player) actor;
+        if (player.getPlayerComposition() == null) continue;
+        look = CacheRequest.Look.from(player.getPlayerComposition());
+        CacheRequest.Look previous = looks.get(player);
+        if (previous != null && previous.sameAs(look)) look = previous;
+        else looks.put(player, look);
+      }
+      observed.add(new ReplayCrowd.Observation(keys.get(actor), npc, look, KillCamRuntime.ActorData.from(actor)));
+    }
+    snapshot = observed.toArray(new ReplayCrowd.Observation[0]);
+    return snapshot;
+  }
+
+  private void updateRoster(Player local, NPC primary) {
+    actors.clear();
+    if (view != null) {
+      List<Actor> nearby = new ArrayList<>();
+      for (NPC npc : view.npcs()) if (near(npc, center, RANGE)) nearby.add(npc);
+      if (nearby.remove(primary)) actors.add(primary);
+      addNearest(nearby, ReplayCrowd.NPC_LIMIT - actors.size());
+      nearby.clear();
+      for (Player player : view.players())
+        if (player != local && player.getPlayerComposition() != null && near(player, center, RANGE))
+          nearby.add(player);
+      addNearest(nearby, ReplayCrowd.PLAYER_LIMIT);
+    }
+    IdentityHashMap<Actor, Integer> active = new IdentityHashMap<>();
+    for (Actor actor : actors) {
+      Integer key = keys.get(actor);
+      if (key == null) key = nextKey++ & 65535;
+      active.put(actor, key);
+    }
+    keys.clear();
+    keys.putAll(active);
+    looks.keySet().removeIf(player -> !keys.containsKey(player));
+  }
+
+  private void addNearest(List<Actor> nearby, int limit) {
+    nearby.sort(Comparator.comparingInt(actor -> actor.getWorldLocation().distanceTo(center)));
+    actors.addAll(nearby.subList(0, Math.min(nearby.size(), limit)));
+  }
+
+  private static boolean near(Actor actor, WorldPoint position, int range) {
+    return actor.getLocalLocation() != null && actor.getWorldLocation().distanceTo(position) <= range;
+  }
+
+  ReplayCrowd.Shot shot(Projectile projectile, Player local, int cycle) {
+    Actor source = projectile.getSourceActor(), target = projectile.getTargetActor();
+    if (source != local && target != local && !keys.containsKey(source) && !keys.containsKey(target)) return null;
+    WorldPoint position = local.getWorldLocation();
+    WorldPoint from = projectile.getSourcePoint(), to = projectile.getTargetPoint();
+    if (from == null && source != null) from = source.getWorldLocation();
+    if (to == null && target != null) to = target.getWorldLocation();
+    if (from == null || to == null || from.distanceTo(position) > PROJECTILE_RANGE
+        || to.distanceTo(position) > PROJECTILE_RANGE) return null;
+    int delay = (projectile.getStartCycle() - cycle) * 20;
+    int duration = (projectile.getEndCycle() - projectile.getStartCycle()) * 20;
+    int effect = projectile.getId();
+    if (duration <= 0 || duration > 5000 || Math.abs(delay) > 5000 || effect < 0 || effect > 65535) return null;
+    return new ReplayCrowd.Shot(0, effect, delay, duration, from.getX(), from.getY(), to.getX(), to.getY());
+  }
+}
