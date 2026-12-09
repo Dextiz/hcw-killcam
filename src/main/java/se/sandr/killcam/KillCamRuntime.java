@@ -264,7 +264,7 @@ final class KillCamRuntime {
       return;
     }
     Player player = client.getLocalPlayer();
-    if (player != null && player.getName() != null && "deathtest".equalsIgnoreCase(event.getCommand())) {
+    if (player != null && player.getName() != null && "deathreplay".equalsIgnoreCase(event.getCommand())) {
       worker.playLatestDeath(player.getName(), client.getRevision());
     }
   }
