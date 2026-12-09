@@ -1,0 +1,34 @@
+# HCW Kill Cam
+
+HCW Kill Cam is a standalone RuneLite plugin that reconstructs your own Hardcore Worlds death from recorded gameplay events. It plays seven seconds before and seven seconds after the death, including a change to the respawn scene when those events are available.
+
+[Plugin website and latest demo](https://hcw-kill-cam.comfoo.chatgpt.site)
+
+## Playback
+
+- Hover over the replay to pause, resume or drag the timeline. Close it with the top-right button.
+- Drag inside the replay to rotate its camera, Shift-drag to pan and scroll to zoom. Double-click the middle mouse button to reset the replay camera.
+- Hold Alt and drag to move the replay window. Drag the lower-right corner to resize it. Setting **Replay size** to zero restores automatic sizing.
+- Right-click a matching game death broadcast and choose **Play Kill Cam**. Type `::deathtest` to open your latest replay from the current RuneLite session.
+- Choose a game sound or a local WAV, AIFF or AU file in the settings. The default is Ice Barrage at 20%.
+
+## Recording and privacy
+
+The recorder runs when the plugin is enabled and you play on a Hardcore World. A local `ActorDeath` marks the event and the game's Hardcore Death Choice interface confirms that the death counts. A safe death or a death on an ordinary world produces no replay.
+
+The clip records the local player's appearance, movement, camera, health and combat events with one nearby NPC. RuneLite cache assets provide the scene, equipment, models, movements, hitsplats and overhead icons. The camera and playback controls affect the replay window only.
+
+Replays stay in memory for up to one hour and clear on logout or plugin shutdown. The plugin sends no gameplay data and writes no replay files. The website demo shows development-only features including bank value and boss Hiscores. The plugin reads total level and highest skill from the local client.
+
+## Development
+
+Build and run the automated tests with JDK 17.
+
+```shell
+./gradlew build
+./gradlew run
+```
+
+The plugin targets Java 11. The build pins the RuneLite cache dependency by SHA-256 and includes only the map and definition readers used by the renderer. The tests cover death confirmation, respawn, ordinary-world and safe deaths, the replay codec, and one-hour expiry. The synthetic 14-second clip used in the retention test is 909 bytes in memory.
+
+For dev-client login, follow [Using Jagex Accounts](https://github.com/runelite/runelite/wiki/Using-Jagex-Accounts).

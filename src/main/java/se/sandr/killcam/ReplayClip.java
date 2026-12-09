@@ -1,0 +1,96 @@
+package se.sandr.killcam;
+
+import java.util.ArrayList;
+import java.util.List;
+import se.sandr.killcam.KillCamRuntime.OverheadData;
+import se.sandr.killcam.KillCamRuntime.State;
+
+final class ReplayClip {
+  static final int BEFORE = 7000;
+  static final int AFTER = 7000;
+  static final int LENGTH = BEFORE + AFTER;
+  static final int MAX_FRAMES = 1024;
+  static final int MAX_SCENE_CHANGES = 7;
+
+  String name;
+  boolean test, normalWorld;
+  int revision, duration = LENGTH;
+  ReplayStats stats;
+  Location origin;
+  final List<Location> sceneChanges = new ArrayList<>();
+  final List<CacheRequest.Look> looks = new ArrayList<>();
+  final List<Frame> frames = new ArrayList<>();
+  final List<Overheads> overheads = new ArrayList<>();
+
+  static final class Location {
+    final int time, plane, x, y;
+    final int[] chunks;
+
+    Location(int time, int plane, int x, int y, int[] chunks) {
+      this.time = time;
+      this.plane = plane;
+      this.x = x;
+      this.y = y;
+      this.chunks = chunks;
+    }
+  }
+
+  static final class Frame {
+    final int time, look;
+    final State state;
+
+    Frame(int time, int look, State state) {
+      this.time = time;
+      this.look = look;
+      this.state = state;
+    }
+  }
+
+  static final class Overheads {
+    final int time;
+    final OverheadData icons;
+
+    Overheads(int time, OverheadData icons) {
+      this.time = time;
+      this.icons = icons;
+    }
+  }
+
+  int frameAt(int time) {
+    int lo = 0, hi = frames.size();
+    while (lo < hi) {
+      int mid = (lo + hi) / 2;
+      if (frames.get(mid).time <= time) lo = mid + 1;
+      else hi = mid;
+    }
+    return Math.max(0, lo - 1);
+  }
+
+  int sceneAt(int time) {
+    int index = 0;
+    while (index < sceneChanges.size() && sceneChanges.get(index).time <= time) index++;
+    return index;
+  }
+
+  Location location(int scene) {
+    return scene == 0 ? origin : sceneChanges.get(scene - 1);
+  }
+
+  OverheadData overheadAt(int time) {
+    for (int i = overheads.size() - 1; i >= 0; i--) {
+      Overheads entry = overheads.get(i);
+      if (entry.time <= time) return entry.icons;
+    }
+    return null;
+  }
+
+  static int hitsplatId(int[] hit) {
+    int type = hit[0];
+    if (type == 0 || type == 1) return hit[1] == 0 ? 12 : 16;
+    return type < 0 ? -type - 1 : type - 2;
+  }
+
+  static boolean npcHit(int[] hit) {
+    return hit[0] == 1 || hit[0] < 0;
+  }
+}

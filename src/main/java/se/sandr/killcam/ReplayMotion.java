@@ -1,0 +1,212 @@
+package se.sandr.killcam;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import se.sandr.killcam.KillCamRuntime.ActorData;
+import se.sandr.killcam.KillCamRuntime.NpcData;
+import se.sandr.killcam.KillCamRuntime.ShotData;
+
+final class ReplayMotion {
+  static final int EFFECT_STEP = 20;
+  static final float ANGLE = (float) Math.PI / 1024;
+  private final List<Step> steps = new ArrayList<>();
+
+  private static final class Step {
+    final ActorData from, to;
+    final int crossing, gait;
+    int start, end, phase;
+
+    Step(ActorData from, ActorData to, int crossing, int start, int end, int gait) {
+      this.from = from;
+      this.to = to;
+      this.crossing = crossing;
+      this.start = start;
+      this.end = end;
+      this.gait = gait;
+    }
+  }
+
+  ReplayMotion(ReplayClip clip, boolean npc) {
+    ReplayClip.Frame previous = null;
+    int since = 0;
+    Step last = null;
+    for (int i = 0; i < clip.frames.size(); i++) {
+      ReplayClip.Frame next = clip.frames.get(i);
+      if (i + 1 < clip.frames.size() && clip.frames.get(i + 1).time == next.time) continue;
+      ReplayClip.Frame a = previous;
+      previous = next;
+      if (a == null) continue;
+      ActorData from = null, to = null;
+      boolean alive = false;
+      if (a.state.visible && next.state.visible && clip.sceneAt(a.time) == clip.sceneAt(next.time)) {
+        if (npc) {
+          NpcData first = a.state.npc, second = next.state.npc;
+          if (first != null && second != null && first.id == second.id && first.hp != 0) {
+            from = first.actor;
+            to = second.actor;
+            alive = second.hp != 0;
+          }
+        } else if (a.state.hp > 0) {
+          from = a.state.actor;
+          to = next.state.actor;
+          alive = next.state.hp > 0;
+        }
+      }
+      if (from != null) {
+        int tiles = Math.max(Math.abs(from.x - to.x), Math.abs(from.y - to.y));
+        if (tiles == 0 && alive) continue;
+        if (tiles >= 1 && tiles <= 2 && next.time - a.time <= 700) {
+          int crossing = next.time - Math.min(10, (next.time - a.time) / 2);
+          boolean running = tiles == 2 || (!npc && (from.seq == 824 || to.seq == 824));
+          int half = (running ? 160 : 300) * tiles;
+          Step step = new Step(from, to, crossing, Math.max(since, crossing - half),
+              alive ? Math.min(clip.duration, crossing + half) : next.time, running ? 2 : 1);
+          if (last != null && last.end >= step.start) {
+            int middle = (last.crossing + step.crossing) / 2;
+            last.end = middle;
+            step.start = middle;
+          }
+          steps.add(step);
+          last = step;
+          if (alive) continue;
+        }
+      }
+      if (last != null) last.end = Math.min(last.end, next.time);
+      last = null;
+      since = next.time;
+    }
+    last = null;
+    for (Step step : steps) {
+      step.phase = last != null && last.end == step.start && last.gait == step.gait
+          ? last.phase : step.start;
+      last = step;
+    }
+  }
+
+  void addPoseTimes(Set<Integer> times) {
+    for (Step step : steps) {
+      times.add(step.start);
+      times.add(step.end);
+    }
+  }
+
+  private Step step(int time) {
+    int lo = 0, hi = steps.size();
+    while (lo < hi) {
+      int mid = (lo + hi) / 2;
+      if (steps.get(mid).start <= time) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo == 0) return null;
+    Step step = steps.get(lo - 1);
+    return time < step.end ? step : null;
+  }
+
+  void gait(CacheRequest.Pose pose, int time) {
+    Step step = step(time);
+    if (step != null) {
+      pose.gait = step.gait;
+      pose.gait_elapsed = time - step.phase;
+    }
+  }
+
+  float[] position(int time, ActorData actor, ReplayClip.Location location) {
+    Step step = step(time);
+    float x = actor.x, y = actor.y;
+    if (step != null) {
+      float fraction = time < step.crossing
+          ? .5f * (time - step.start) / (step.crossing - step.start)
+          : .5f + .5f * (time - step.crossing) / (step.end - step.crossing);
+      x = mix(step.from.x, step.to.x, fraction);
+      y = mix(step.from.y, step.to.y, fraction);
+    }
+    return new float[] {x + ReplayGround.RADIUS + .5f - location.x,
+        y + ReplayGround.RADIUS + .5f - location.y};
+  }
+
+  static float clamp(float value, float min, float max) {
+    return Math.max(min, Math.min(max, value));
+  }
+
+  static float mix(float a, float b, float t) { return a + (b - a) * t; }
+
+  static float angle(float a, float b, float t) {
+    float delta = b - a + 1024;
+    return a + (delta - 2048 * (float) Math.floor(delta / 2048) - 1024) * t;
+  }
+
+  static float blend(ReplayClip.Frame a, ReplayClip.Frame b, int time) {
+    return b.time > a.time && b.state.visible ? (float) (time - a.time) / (b.time - a.time) : 0;
+  }
+
+  static final class Flight {
+    final int scene, spot, start, duration;
+    final float[][] samples;
+
+    Flight(ReplayClip clip, ReplayClip.Frame frame, ReplayMotion player, ReplayMotion opponent,
+        ReplayGround ground) {
+      ShotData shot = frame.state.shot;
+      scene = clip.sceneAt(frame.time);
+      spot = shot.id;
+      start = frame.time + shot.delay;
+      duration = shot.duration;
+      ReplayClip.Location location = clip.location(scene);
+      float[] local = player.position(frame.time, frame.state.actor, location);
+      float[] other = {local[0] + shot.dx, local[1] + shot.dy};
+      NpcData npc = frame.state.npc;
+      int targetNpc = npc != null && Math.abs(npc.actor.x - frame.state.actor.x - shot.dx) <= 1
+          && Math.abs(npc.actor.y - frame.state.actor.y - shot.dy) <= 1 ? npc.id : -2;
+      float[] source = actorAt(clip, shot.outgoing ? player : opponent, location, start, scene,
+          shot.outgoing ? -1 : targetNpc);
+      if (source == null) source = shot.outgoing ? local : other;
+      float[] target = actorAt(clip, shot.outgoing ? opponent : player, location, start, scene,
+          shot.outgoing ? targetNpc : -1);
+      if (target == null) target = shot.outgoing ? other : local;
+      float x = source[0], y = source[1], z = height(ground, source);
+      float lift = clamp(10.88f * (float) Math.hypot(target[0] - x, target[1] - y), 12, 75);
+      float vz = (height(ground, target) - z + 4 * lift) / duration;
+      samples = new float[(duration + EFFECT_STEP - 1) / EFFECT_STEP + 1][];
+      float yaw = 0, pitch = 0;
+      for (int i = 0, age = 0; age < duration; i++, age += EFFECT_STEP) {
+        float[] moving = actorAt(clip, shot.outgoing ? opponent : player, location, start + age,
+            scene, shot.outgoing ? targetNpc : -1);
+        if (moving != null) target = moving;
+        float remaining = duration - age;
+        float dt = Math.min(EFFECT_STEP, remaining);
+        float vx = (target[0] - x) / remaining, vy = (target[1] - y) / remaining;
+        float acceleration = 2 * (height(ground, target) - z - vz * remaining) / (remaining * remaining);
+        yaw = (float) Math.atan2(vx, vy) / ANGLE;
+        pitch = (float) Math.atan2(vz, 128 * Math.hypot(vx, vy));
+        samples[i] = new float[] {x, y, z, yaw, pitch};
+        x += vx * dt;
+        y += vy * dt;
+        z += vz * dt + .5f * acceleration * dt * dt;
+        vz += acceleration * dt;
+      }
+      samples[samples.length - 1] = new float[] {x, y, z, yaw, pitch};
+    }
+
+    private static float height(ReplayGround ground, float[] point) {
+      return 90 + (ground == null ? 0 : ground.height(point[0], point[1]));
+    }
+
+    private static float[] actorAt(ReplayClip clip, ReplayMotion path, ReplayClip.Location loc,
+        int time, int scene, int npc) {
+      int at = Math.max(0, Math.min(clip.duration, time));
+      if (clip.sceneAt(at) != scene || npc == -2) return null;
+      KillCamRuntime.State state = clip.frames.get(clip.frameAt(at)).state;
+      if (!state.visible) return null;
+      if (npc == -1) return path.position(at, state.actor, loc);
+      return state.npc != null && state.npc.id == npc ? path.position(at, state.npc.actor, loc) : null;
+    }
+
+    float[] at(int age) {
+      int index = age / EFFECT_STEP;
+      float[] a = samples[index], b = samples[index + 1];
+      float t = (float) (age % EFFECT_STEP) / Math.min(EFFECT_STEP, duration - index * EFFECT_STEP);
+      return new float[] {mix(a[0], b[0], t), mix(a[1], b[1], t), mix(a[2], b[2], t),
+          angle(a[3], b[3], t), mix(a[4], b[4], t)};
+    }
+  }
+}

@@ -1,0 +1,76 @@
+package se.sandr.killcam;
+
+import static org.junit.Assert.*;
+
+import java.util.concurrent.TimeUnit;
+import org.junit.Test;
+
+public class ReplayRecorderTest {
+  @Test public void capturesBothSidesOfAConfirmedDeathAndMovesToTheRespawnScene() throws Exception {
+    ReplayRecorder recorder = new ReplayRecorder();
+    int death = ReplayFixture.DEATH;
+    for (int time = 0; time <= death + ReplayClip.AFTER; time += 100) {
+      KillCamRuntime.Sample sample = ReplayFixture.sample(time, 243);
+      if (time >= death + 2500) {
+        sample.state.actor.x = 3090 + (time - death - 2500) / 1700;
+        sample.state.actor.y = 3246;
+        sample.state.hp = 50;
+      }
+      recorder.sample(time, sample);
+    }
+    assertNull(recorder.finish(death + ReplayClip.AFTER - 1));
+    assertNull(recorder.finish(death + ReplayClip.AFTER));
+    recorder.confirm(death + ReplayClip.AFTER + 500, death);
+    ReplayClip clip = recorder.finish(death + ReplayClip.AFTER + 500);
+    assertNotNull(clip);
+    byte[] data = ReplayCodec.encode(clip);
+    assertTrue(data.length < 1024);
+    clip = ReplayCodec.decode(data);
+    assertEquals(14_000, clip.duration);
+    assertEquals(0, clip.frames.get(0).time);
+    assertEquals(0, clip.frames.get(clip.frameAt(7000)).state.hp);
+    assertEquals(1, clip.sceneChanges.size());
+    assertEquals(9500, clip.sceneChanges.get(0).time);
+    assertEquals(50, clip.frames.get(clip.frameAt(13_900)).state.hp);
+    assertTrue(clip.frames.get(clip.frameAt(13_900)).state.actor.x > 3090);
+    assertNull(recorder.finish(death + ReplayClip.AFTER + 1000));
+  }
+
+  @Test public void doesNotReleaseSafeOrOrdinaryWorldDeaths() {
+    ReplayRecorder safe = new ReplayRecorder();
+    ReplayRecorder ordinary = new ReplayRecorder();
+    int death = ReplayFixture.DEATH;
+    for (int time = 0; time <= death + ReplayClip.AFTER; time += 100) {
+      KillCamRuntime.Sample sample = ReplayFixture.sample(time, 243);
+      safe.sample(time, sample);
+      sample = ReplayFixture.sample(time, 243);
+      sample.hcw = false;
+      ordinary.sample(time, sample);
+    }
+    assertNull(safe.finish(death + ReplayClip.AFTER));
+    assertNull(safe.finish(death + 60_001));
+    safe.confirm(death + 60_001, death);
+    ordinary.confirm(death + ReplayClip.AFTER, death);
+    assertNull(safe.finish(death + 60_002));
+    assertNull(ordinary.finish(death + ReplayClip.AFTER));
+  }
+
+  @Test public void recentReplayIsAvailableForAtMostOneHour() throws Exception {
+    ReplayClip clip = ReplayFixture.clip(243);
+    byte[] data = ReplayCodec.encode(clip);
+    RecentDeaths recent = new RecentDeaths();
+    long expiresAt = 50 + RecentDeaths.RETENTION_MS;
+    assertEquals(TimeUnit.HOURS.toMillis(1), RecentDeaths.RETENTION_MS);
+    recent.remember(clip, data, 5000, expiresAt);
+    RecentDeaths.Death found = recent.latest("HCW Demo", 243, expiresAt - 1);
+    assertNotNull(found);
+    assertArrayEquals(data, found.data);
+    assertNull(recent.latest("Other Player", 243, expiresAt - 1));
+    assertNull(recent.get(found.id, expiresAt));
+    assertFalse(recent.available());
+    recent.remember(clip, data, 5000, expiresAt + 1);
+    recent.clear();
+    assertFalse(recent.available());
+    System.out.printf("Synthetic 14-second replay: %d bytes in memory, zero bytes sent.%n", data.length);
+  }
+}

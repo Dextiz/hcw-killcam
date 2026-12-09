@@ -1,0 +1,57 @@
+package se.sandr.killcam;
+
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import net.runelite.api.ChatLineBuffer;
+import net.runelite.api.MessageNode;
+import net.runelite.client.util.Text;
+
+/** Matches an actual game broadcast to one local replay. */
+final class DeathBroadcast {
+  private static final String NAME = "([a-z0-9 _-]{1,12})";
+  private static final String LEVEL = "\\s*\\(\\d{1,4}\\)";
+  private static final Pattern WILDERNESS = Pattern.compile(
+      "^" + NAME + " killed " + NAME + LEVEL + " with (?:a |an )?\\d+ damage hit in the Wilderness[.!]?$",
+      Pattern.CASE_INSENSITIVE);
+  private static final Pattern KILLED = Pattern.compile(
+      "^" + NAME + LEVEL + " was killed(?:[ .!].*)?$", Pattern.CASE_INSENSITIVE);
+  private static final Pattern CHAT_TIME = Pattern.compile("^\\[?\\d{1,2}:\\d{2}(?::\\d{2})?\\]?\\s+");
+
+  static String plain(String line) {
+    if (line == null) return "";
+    String text = Text.removeTags(line).replace('\u00a0', ' ').strip();
+    return CHAT_TIME.matcher(text).replaceFirst("");
+  }
+
+  static String player(String plainLine) {
+    Matcher wilderness = WILDERNESS.matcher(plainLine);
+    if (wilderness.matches()) return wilderness.group(2).strip();
+    Matcher killed = KILLED.matcher(plainLine);
+    return killed.matches() ? killed.group(1).strip() : null;
+  }
+
+  static RecentDeaths.Death matching(String renderedLine, ChatLineBuffer broadcasts, ReplayEngine engine,
+      int revision) {
+    if (broadcasts == null) return null;
+    String line = plain(renderedLine);
+    String name = player(line);
+    if (name == null) return null;
+    MessageNode selected = null;
+    MessageNode[] messages = broadcasts.getLines();
+    for (MessageNode message : messages) {
+      if (message == null || (!line.equals(plain(message.getValue()))
+          && !line.equals(plain(message.getRuneLiteFormatMessage())))) continue;
+      if (selected != null) return null;
+      selected = message;
+    }
+    if (selected == null || selected.getTimestamp() <= 0) return null;
+    RecentDeaths.Death death = engine.findDeath(name, selected.getTimestamp() * 1000L, revision);
+    if (death == null) return null;
+    for (MessageNode message : messages) {
+      if (message == null || message == selected) continue;
+      String other = player(plain(message.getValue()));
+      if (other != null && death.matches(other, message.getTimestamp() * 1000L)) return null;
+    }
+    return death;
+  }
+}

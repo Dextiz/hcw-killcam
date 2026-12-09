@@ -1,0 +1,439 @@
+package se.sandr.killcam;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.zip.DataFormatException;
+import java.util.zip.Deflater;
+import java.util.zip.Inflater;
+import se.sandr.killcam.KillCamRuntime.ActorData;
+import se.sandr.killcam.KillCamRuntime.NpcData;
+import se.sandr.killcam.KillCamRuntime.OverheadData;
+import se.sandr.killcam.KillCamRuntime.ShotData;
+import se.sandr.killcam.KillCamRuntime.State;
+
+/** The original HCW event format, with Postcard integers and raw DEFLATE. */
+final class ReplayCodec {
+  static final int LIMIT = 8192;
+  private static final int RAW_LIMIT = 65536;
+  private static final int BASE = 5, OVERHEADS = 6, BANK = 7, LONG = 8, SCENES = 9;
+
+  static byte[] encode(ReplayClip clip) throws IOException {
+    validate(clip);
+    int version = clip.duration == ReplayClip.LENGTH
+        ? (clip.normalWorld || !clip.sceneChanges.isEmpty() ? SCENES : LONG)
+        : (clip.overheads.isEmpty() ? BASE : OVERHEADS);
+    Writer w = new Writer();
+    byte[] name = clip.name.getBytes(StandardCharsets.UTF_8);
+    w.uint(name.length);
+    w.out.write(name);
+    w.flag(clip.test);
+    w.uint(clip.revision);
+    w.octet(clip.origin.plane);
+    w.position(clip.origin);
+    w.uint(clip.looks.size());
+    for (CacheRequest.Look look : clip.looks) w.look(look);
+    w.uint(clip.frames.size());
+    for (ReplayClip.Frame frame : clip.frames) {
+      w.uint(frame.time);
+      w.octet(frame.look);
+      w.state(frame.state);
+    }
+    if (version >= OVERHEADS) {
+      w.uint(clip.overheads.size());
+      for (ReplayClip.Overheads entry : clip.overheads) {
+        w.uint(entry.time);
+        w.icons(entry.icons.player);
+        w.icons(entry.icons.npc);
+        w.flag(entry.icons.player_bar);
+      }
+    }
+    if (version >= LONG) w.flag(false); // Reserved for older event captures.
+    if (version == SCENES) {
+      w.flag(clip.normalWorld);
+      w.uint(clip.sceneChanges.size());
+      for (ReplayClip.Location map : clip.sceneChanges) {
+        w.uint(map.time);
+        w.sint(map.x);
+        w.sint(map.y);
+        w.octet(map.plane);
+        w.chunks(map.chunks);
+      }
+    }
+    check(w.out.size() <= RAW_LIMIT, "too many event bytes");
+    Deflater deflater = new Deflater(6, true);
+    try {
+      deflater.setInput(w.out.toByteArray());
+      deflater.finish();
+      byte[] wire = new byte[LIMIT + 1];
+      wire[0] = (byte) version;
+      int count = 1 + deflater.deflate(wire, 1, LIMIT);
+      check(deflater.finished() && count <= LIMIT, "replay exceeds 8192 bytes");
+      return java.util.Arrays.copyOf(wire, count);
+    } finally {
+      deflater.end();
+    }
+  }
+
+  static ReplayClip decode(byte[] wire) throws IOException {
+    check(wire.length > 1 && wire.length <= LIMIT, "invalid event length");
+    int version = wire[0] & 255;
+    check(version >= BASE && version <= SCENES, "invalid event version");
+    byte[] raw = new byte[RAW_LIMIT + 1];
+    int size;
+    Inflater inflater = new Inflater(true);
+    try {
+      inflater.setInput(wire, 1, wire.length - 1);
+      size = inflater.inflate(raw);
+      check(inflater.finished() && inflater.getRemaining() == 0 && size <= RAW_LIMIT,
+          "invalid compressed events");
+    } catch (DataFormatException e) {
+      throw new IOException("invalid compressed events", e);
+    } finally {
+      inflater.end();
+    }
+    Reader r = new Reader(ByteBuffer.wrap(raw, 0, size));
+    ReplayClip clip = new ReplayClip();
+    clip.name = r.name();
+    clip.test = r.flag();
+    clip.revision = r.uint(65535);
+    clip.origin = r.location(0, r.octet());
+    clip.duration = version < LONG ? 7000 : ReplayClip.LENGTH;
+    int maxFrames = version < LONG ? 240 : ReplayClip.MAX_FRAMES;
+    for (int i = r.uint(64); i > 0; i--) clip.looks.add(r.look());
+    for (int i = r.uint(maxFrames); i > 0; i--)
+      clip.frames.add(new ReplayClip.Frame(r.uint(clip.duration), r.octet(), r.state()));
+    if (version >= OVERHEADS) {
+      for (int i = r.uint(maxFrames); i > 0; i--) {
+        int time = r.uint(clip.duration);
+        OverheadData icons = new OverheadData();
+        icons.player = r.icons(2);
+        icons.npc = r.icons(8);
+        icons.player_bar = r.flag();
+        clip.overheads.add(new ReplayClip.Overheads(time, icons));
+      }
+    }
+    if (version == BANK || (version >= LONG && r.flag())) {
+      r.uint();
+      r.flag();
+    }
+    if (version == SCENES) {
+      clip.normalWorld = r.flag();
+      for (int i = r.uint(ReplayClip.MAX_SCENE_CHANGES); i > 0; i--) {
+        int time = r.uint(clip.duration);
+        int x = r.sint16(), y = r.sint16();
+        clip.sceneChanges.add(new ReplayClip.Location(time, r.octet(), x, y, r.chunks()));
+      }
+    }
+    check(!r.in.hasRemaining(), "trailing event data");
+    validate(clip);
+    return clip;
+  }
+
+  private static void validate(ReplayClip clip) throws IOException {
+    check(clip.duration == ReplayClip.LENGTH || clip.duration == 7000, "invalid replay duration");
+    check(clip.name.getBytes(StandardCharsets.UTF_8).length <= 160, "invalid player name");
+    validateLocation(clip.origin);
+    int marker = clip.duration == ReplayClip.LENGTH ? ReplayClip.BEFORE : 5000;
+    int maxFrames = clip.duration == ReplayClip.LENGTH ? ReplayClip.MAX_FRAMES : 240;
+    check(!clip.looks.isEmpty() && clip.looks.size() <= 64, "invalid outfit count");
+    for (CacheRequest.Look look : clip.looks) {
+      check(look.slots.length <= 32 && look.colors.length <= 32
+          && look.dyes.length == look.slots.length && look.textures.length == look.slots.length,
+          "invalid outfit dimensions");
+      validateOverrides(look.dyes);
+      validateOverrides(look.textures);
+    }
+    check(!clip.frames.isEmpty() && clip.frames.get(0).time == 0 && clip.frames.size() <= maxFrames,
+        "invalid event count or start time");
+    int previous = 0;
+    boolean marked = false;
+    for (ReplayClip.Frame frame : clip.frames) {
+      check(frame.time >= previous && frame.time <= clip.duration
+          && frame.look >= 0 && frame.look < clip.looks.size(), "invalid event time or outfit");
+      previous = frame.time;
+      State state = frame.state;
+      validateActor(state.actor);
+      if (state.npc != null) validateActor(state.npc.actor);
+      check(state.camera[0] >= 0 && state.camera[0] < 2048
+          && state.camera[1] >= 0 && state.camera[1] < 2048
+          && state.camera[2] >= 500 && state.camera[2] <= 8192, "invalid camera");
+      check(state.shot == null || (state.shot.duration > 0 && state.shot.duration <= 5000),
+          "invalid projectile duration");
+      if (frame.time == marker && (clip.test || state.hp == 0)) marked = true;
+    }
+    check(marked, "missing death event");
+    check(clip.overheads.size() <= maxFrames, "too many overhead events");
+    previous = -1;
+    for (ReplayClip.Overheads event : clip.overheads) {
+      check(event.time > previous && event.time <= clip.duration, "invalid overhead time");
+      previous = event.time;
+      validateIcons(event.icons.player, 2);
+      validateIcons(event.icons.npc, 8);
+    }
+    check(clip.sceneChanges.size() <= ReplayClip.MAX_SCENE_CHANGES
+        && (clip.duration == ReplayClip.LENGTH || (!clip.normalWorld && clip.sceneChanges.isEmpty())),
+        "invalid scene changes");
+    previous = marker;
+    for (ReplayClip.Location location : clip.sceneChanges) {
+      validateLocation(location);
+      check(location.time > previous && location.time <= clip.duration
+          && clip.frames.stream().anyMatch(frame -> frame.time == location.time && frame.state.visible),
+          "invalid scene change time");
+      previous = location.time;
+    }
+  }
+
+  private static void validateLocation(ReplayClip.Location location) throws IOException {
+    check(location.x >= 0 && location.x < 16384 && location.y >= 0 && location.y < 16384
+        && location.plane >= 0 && location.plane <= 3
+        && (location.chunks == null || location.chunks.length == 25), "invalid replay location");
+  }
+
+  private static void validateActor(ActorData actor) throws IOException {
+    check(actor.x >= 0 && actor.x < 16384 && actor.y >= 0 && actor.y < 16384
+        && actor.yaw >= 0 && actor.yaw < 2048, "actor outside map");
+  }
+
+  private static void validateIcons(int[][] icons, int max) throws IOException {
+    check(icons.length <= max, "too many overhead icons");
+    for (int[] icon : icons)
+      check(icon[0] >= 0 && icon[0] <= 65535 && icon[1] >= 0 && icon[1] <= 255,
+          "invalid overhead icon");
+  }
+
+  private static void validateOverrides(short[][] overrides) throws IOException {
+    for (short[] override : overrides)
+      check(override == null || override.length <= 256, "invalid outfit override");
+  }
+
+  private static void check(boolean valid, String explanation) throws IOException {
+    if (!valid) throw new IOException(explanation);
+  }
+
+  private static final class Writer {
+    final ByteArrayOutputStream out = new ByteArrayOutputStream();
+
+    void octet(int n) { out.write(n); }
+    void flag(boolean value) { octet(value ? 1 : 0); }
+    void sint(int n) { uint(((long) n << 1) ^ (n >> 31)); }
+
+    void uint(long n) {
+      while (n >= 128) {
+        octet((int) n | 128);
+        n >>>= 7;
+      }
+      octet((int) n);
+    }
+
+    void chunks(int[] chunks) {
+      flag(chunks != null);
+      if (chunks == null) return;
+      uint(chunks.length);
+      for (int chunk : chunks) sint(chunk);
+    }
+
+    void position(ReplayClip.Location location) {
+      sint(location.x);
+      sint(location.y);
+      chunks(location.chunks);
+    }
+
+    void look(CacheRequest.Look look) {
+      octet(look.gender);
+      sint(look.morph);
+      uint(look.slots.length);
+      for (int item : look.slots) uint(item);
+      uint(look.colors.length);
+      for (int color : look.colors) octet(color);
+      overrides(look.dyes);
+      overrides(look.textures);
+    }
+
+    void overrides(short[][] colors) {
+      uint(colors.length);
+      for (short[] entry : colors) {
+        flag(entry != null);
+        if (entry == null) continue;
+        uint(entry.length);
+        for (short value : entry) sint(value);
+      }
+    }
+
+    void actor(ActorData actor) {
+      sint(actor.x);
+      sint(actor.y);
+      uint(actor.yaw);
+      sint(actor.seq);
+      uint(actor.frame);
+    }
+
+    void state(State state) {
+      actor(state.actor);
+      flag(state.npc != null);
+      if (state.npc != null) {
+        uint(state.npc.id);
+        actor(state.npc.actor);
+        sint(state.npc.hp);
+        sint(state.npc.scale);
+      }
+      for (int angle : state.camera) uint(angle);
+      uint(state.hp);
+      uint(state.max_hp);
+      flag(state.hit != null);
+      if (state.hit != null) {
+        sint(state.hit[0]);
+        sint(state.hit[1]);
+      }
+      flag(state.shot != null);
+      if (state.shot != null) {
+        sint(state.shot.id);
+        flag(state.shot.outgoing);
+        sint(state.shot.dx);
+        sint(state.shot.dy);
+        sint(state.shot.delay);
+        uint(state.shot.duration);
+      }
+      flag(state.visible);
+    }
+
+    void icons(int[][] icons) {
+      uint(icons.length);
+      for (int[] icon : icons) {
+        uint(icon[0]);
+        uint(icon[1]);
+      }
+    }
+  }
+
+  private static final class Reader {
+    final ByteBuffer in;
+
+    Reader(ByteBuffer in) { this.in = in; }
+
+    int octet() throws IOException {
+      check(in.hasRemaining(), "incomplete event data");
+      return in.get() & 255;
+    }
+
+    boolean flag() throws IOException {
+      int n = octet();
+      check(n <= 1, "invalid event flag");
+      return n != 0;
+    }
+
+    long uint() throws IOException {
+      long result = 0;
+      for (int shift = 0; shift <= 56; shift += 7) {
+        int n = octet();
+        result |= (long) (n & 127) << shift;
+        if (n < 128) return result;
+      }
+      throw new IOException("event integer overflow");
+    }
+
+    int uint(int max) throws IOException {
+      long value = uint();
+      check(value <= max, "event field outside range");
+      return (int) value;
+    }
+
+    int sint(long max) throws IOException {
+      long n = uint();
+      check(n <= max, "event field outside range");
+      return (int) ((n >>> 1) ^ -(n & 1));
+    }
+
+    int sint16() throws IOException { return sint(65535); }
+
+    String name() throws IOException {
+      int size = uint(160);
+      check(in.remaining() >= size, "truncated player name");
+      byte[] bytes = new byte[size];
+      in.get(bytes);
+      return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+    }
+
+    int[] chunks() throws IOException {
+      if (!flag()) return null;
+      check(uint(25) == 25, "invalid instance chunk count");
+      int[] result = new int[25];
+      for (int i = 0; i < result.length; i++) result[i] = sint(0xffffffffL);
+      return result;
+    }
+
+    ReplayClip.Location location(int time, int plane) throws IOException {
+      return new ReplayClip.Location(time, plane, sint16(), sint16(), chunks());
+    }
+
+    CacheRequest.Look look() throws IOException {
+      CacheRequest.Look l = new CacheRequest.Look();
+      l.gender = octet();
+      l.morph = sint(0xffffffffL);
+      l.slots = new int[uint(32)];
+      for (int i = 0; i < l.slots.length; i++) l.slots[i] = uint(65535);
+      l.colors = new int[uint(32)];
+      for (int i = 0; i < l.colors.length; i++) l.colors[i] = octet();
+      l.dyes = overrides();
+      l.textures = overrides();
+      return l;
+    }
+
+    short[][] overrides() throws IOException {
+      short[][] entries = new short[uint(32)][];
+      for (int i = 0; i < entries.length; i++) {
+        if (!flag()) continue;
+        entries[i] = new short[uint(256)];
+        for (int j = 0; j < entries[i].length; j++) entries[i][j] = (short) sint16();
+      }
+      return entries;
+    }
+
+    ActorData actor() throws IOException {
+      ActorData actor = new ActorData();
+      actor.x = sint16();
+      actor.y = sint16();
+      actor.yaw = uint(2047);
+      actor.seq = sint16();
+      actor.frame = uint(65535);
+      return actor;
+    }
+
+    State state() throws IOException {
+      State state = new State();
+      state.actor = actor();
+      if (flag()) {
+        state.npc = new NpcData();
+        state.npc.id = uint(65535);
+        state.npc.actor = actor();
+        state.npc.hp = sint16();
+        state.npc.scale = sint16();
+      }
+      state.camera = new int[] {uint(2047), uint(2047), uint(8192)};
+      state.hp = uint(65535);
+      state.max_hp = uint(65535);
+      if (flag()) state.hit = new int[] {sint16(), sint16()};
+      if (flag()) {
+        state.shot = new ShotData();
+        state.shot.id = sint16();
+        state.shot.outgoing = flag();
+        state.shot.dx = sint16();
+        state.shot.dy = sint16();
+        state.shot.delay = sint16();
+        state.shot.duration = uint(5000);
+      }
+      state.visible = flag();
+      return state;
+    }
+
+    int[][] icons(int max) throws IOException {
+      int[][] icons = new int[uint(max)][2];
+      for (int[] icon : icons) {
+        icon[0] = uint(65535);
+        icon[1] = uint(255);
+      }
+      return icons;
+    }
+  }
+}
