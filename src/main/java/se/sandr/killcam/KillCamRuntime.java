@@ -36,7 +36,8 @@ import okhttp3.OkHttpClient;
 final class KillCamRuntime {
   static final String CONFIG_GROUP = "hcwkillcam";
   private static final boolean DEVELOPMENT_CAPTURE = KillCamRuntime.class.getResource("/hcw-dev-bundle") != null;
-  private static final HttpUrl LIVE_RELAY = KillCamRuntime.class.getResource("/hcw-live-relay") == null
+  private static final HttpUrl LIVE_RELAY = DEVELOPMENT_CAPTURE
+      || KillCamRuntime.class.getResource("/hcw-live-relay") == null
       ? null : HttpUrl.get("https://hcw.sandr.se/api/killcam/events");
   private static final String MODE_PROMPT_SEEN_KEY = "replayModePromptSeen";
   private static final String BANK_SHARING_ACCEPTED_KEY = "bankValueSharingAccepted";
