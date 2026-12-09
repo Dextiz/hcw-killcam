@@ -36,6 +36,8 @@ The relay connection is disabled in this build. **Death Replay Sharing** and **V
 
 The client's estimate comes from the last bank it saw in that session. In sharing mode, the client can download a common price list from the VPS without sending item IDs or quantities. The replay contains only the estimated total and a flag for missing prices. Everyone who receives it sees the same amount beside the coins icon. If the player hasn't opened their bank or the client can't estimate a value, the card displays `null`.
 
+When playing a shared Hardcore Worlds death, clients look up the replay subject's public HCW Hiscores on the VPS. The response supplies total level, highest skill and best-ranked boss with kill count and rank. The lookup sends the replay subject's name. It excludes the viewer's own character in **Viewer only** and is disabled for local playback, demos and ordinary-world tests.
+
 **Viewer only** lets RuneLite open incoming clips without recording your gameplay or sending your character name. Both online modes connect to our VPS over HTTPS, so it can see the connection's IP address. Viewers connect through the VPS and do not receive each other's addresses. The relay holds a replay in memory for 30 seconds for connected clients to retrieve.
 
 ## Development

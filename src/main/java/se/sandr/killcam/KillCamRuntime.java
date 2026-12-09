@@ -56,6 +56,7 @@ final class KillCamRuntime {
   @Inject private SpriteManager sprites;
   @Inject private ItemManager items;
   @Inject private LocalBankValue bankValue;
+  @Inject private ReplayHiscores hiscores;
   private volatile ReplayEngine engine;
   private volatile ReplayWindow window;
   private volatile CustomReplaySound customSound;
@@ -115,9 +116,10 @@ final class KillCamRuntime {
         viewer.open(id, clip, cached);
         game.invokeLater(() -> {
           if (window != viewer) return;
-          if (clip.stats != null) viewer.setSkillIcon(id, clip.stats.icon(sprites));
+          if (clip.stats != null) showReplayStats(viewer, id, clip.stats);
           var coins = items.getImage(ItemID.COINS, 10_000, false);
           coins.onLoaded(() -> viewer.setCoinIcon(id, coins));
+          loadReplayHiscores(viewer, id, clip);
         });
       }
 
@@ -142,6 +144,26 @@ final class KillCamRuntime {
     restoreReplayMode();
     if (DEVELOPMENT_CAPTURE)
       org.slf4j.LoggerFactory.getLogger(KillCamRuntime.class).info("HCW Kill Cam development capture ready");
+  }
+
+  private synchronized void loadReplayHiscores(ReplayWindow viewer, int id, ReplayClip clip) {
+    ReplayMode mode = replayMode;
+    if (window != viewer) return;
+    String viewerName = null;
+    if (mode == ReplayMode.VIEWER_ONLY) {
+      Player local = client.getLocalPlayer();
+      if (client.getGameState() != GameState.LOGGED_IN || local == null || local.getName() == null) return;
+      viewerName = local.getName();
+    }
+    hiscores.lookup(clip, LIVE_RELAY != null && mode != ReplayMode.LOCAL, viewerName).thenAccept(stats -> {
+      if (stats != null) game.invokeLater(() -> {
+        if (window == viewer && replayMode == mode) showReplayStats(viewer, id, stats);
+      });
+    });
+  }
+
+  private void showReplayStats(ReplayWindow viewer, int id, ReplayStats stats) {
+    viewer.setProfile(id, stats, ReplayStats.icon(sprites, stats.skill), ReplayStats.icon(sprites, stats.boss));
   }
 
   private synchronized void restoreReplayMode() {
@@ -199,6 +221,7 @@ final class KillCamRuntime {
     boolean share = mode == ReplayMode.SHARE;
     boolean watch = mode == ReplayMode.VIEWER_ONLY;
     replayMode = mode;
+    hiscores.cancel();
     ReplayEngine worker = engine;
     if (worker != null) {
       worker.setRelayMode(http, mode == ReplayMode.LOCAL ? null : LIVE_RELAY, share, !watch);
@@ -260,6 +283,7 @@ final class KillCamRuntime {
   synchronized void stop() {
     ReplayWindow viewer = window;
     window = null;
+    hiscores.cancel();
     ReplayEngine previous = engine;
     engine = null;
     if (previous != null) previous.close();

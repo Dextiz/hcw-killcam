@@ -34,7 +34,7 @@ final class ReplayWindow extends JPanel {
   private final JPanel viewport, overlay;
   private String playerName = "Player";
   private ReplayStats displayedProfile;
-  private BufferedImage displayedSkill, displayedCoins;
+  private BufferedImage displayedSkill, displayedBoss, displayedCoins;
   private String bankValue = LocalBankValue.label(null);
   private final JButton play = new ReplayButton();
   private final JButton closeButton = new ReplayButton();
@@ -366,16 +366,35 @@ final class ReplayWindow extends JPanel {
     if (scale < .55) return;
     Graphics2D g = (Graphics2D) graphics.create(x, y, (int) (ReplayProfileCard.WIDTH * scale),
         (int) (ReplayProfileCard.HEIGHT * scale));
-    ReplayProfileCard.paint(g, viewport, playerName, displayedProfile, displayedSkill, displayedCoins, bankValue, scale);
+    ReplayProfileCard.paint(g, viewport, playerName, displayedProfile, displayedSkill, displayedBoss, displayedCoins,
+        bankValue, scale);
     g.dispose();
   }
 
-  void setSkillIcon(int id, BufferedImage skill) {
+  void setProfile(int id, ReplayStats stats, BufferedImage skill, BufferedImage boss) {
     SwingUtilities.invokeLater(() -> {
       if (popup == null || sceneId != id) return;
+      displayedProfile = stats;
       displayedSkill = skill;
+      displayedBoss = boss;
+      describeProfile();
       viewport.repaint();
     });
+  }
+
+  private void describeProfile() {
+    String profile = playerName;
+    if (displayedProfile != null) {
+      profile += ", total level " + displayedProfile.total;
+      if (displayedProfile.skill != null) {
+        profile += ", highest skill " + displayedProfile.skill.getName() + " " + displayedProfile.level;
+      }
+      if (displayedProfile.boss != null) {
+        profile += ", " + displayedProfile.boss.getName() + " " + displayedProfile.kc
+            + " KC, rank " + displayedProfile.rank;
+      }
+    }
+    viewport.getAccessibleContext().setAccessibleDescription(profile + ", bank value " + bankValue);
   }
 
   void setCoinIcon(int id, BufferedImage coins) {
@@ -412,11 +431,9 @@ final class ReplayWindow extends JPanel {
           playerName = name.isEmpty() ? "Player" : name;
           displayedProfile = clip.stats;
           displayedSkill = null;
+          displayedBoss = null;
           bankValue = LocalBankValue.label(clip.bank);
-          String profile = clip.stats == null ? playerName :
-              playerName + ", total level " + clip.stats.total + ", highest skill "
-                  + (clip.stats.skill == null ? "unknown" : clip.stats.skill.getName() + " " + clip.stats.level);
-          viewport.getAccessibleContext().setAccessibleDescription(profile + ", bank value " + bankValue);
+          describeProfile();
           cached = fromCache;
           testReplay = clip.test;
           time = 0;
@@ -662,9 +679,10 @@ final class ReplayWindow extends JPanel {
       playerName = "Player";
       displayedProfile = null;
       displayedSkill = null;
+      displayedBoss = null;
       displayedCoins = null;
       bankValue = LocalBankValue.label(null);
-      getAccessibleContext().setAccessibleDescription(null);
+      viewport.getAccessibleContext().setAccessibleDescription(null);
     }
   }
 

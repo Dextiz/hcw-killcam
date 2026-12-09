@@ -7,16 +7,18 @@ import net.runelite.client.game.SpriteManager;
 import net.runelite.client.hiscore.HiscoreSkill;
 import net.runelite.client.hiscore.HiscoreSkillType;
 
-/** Snapshot of the local player's skill levels at the death event. */
+/** Skill and boss details for the replay's subject. */
 final class ReplayStats {
-  final int total;
-  final int level;
-  final HiscoreSkill skill;
+  final int total, level, kc, rank;
+  final HiscoreSkill skill, boss;
 
-  private ReplayStats(int total, int level, HiscoreSkill skill) {
+  ReplayStats(int total, int level, HiscoreSkill skill, HiscoreSkill boss, int kc, int rank) {
     this.total = total;
     this.level = level;
     this.skill = skill;
+    this.boss = boss;
+    this.kc = kc;
+    this.rank = rank;
   }
 
   static ReplayStats capture(Client client) {
@@ -33,10 +35,10 @@ final class ReplayStats {
         bestXp = xp;
       }
     }
-    return new ReplayStats(client.getTotalLevel(), bestLevel, best);
+    return new ReplayStats(client.getTotalLevel(), bestLevel, best, null, 0, 0);
   }
 
-  BufferedImage icon(SpriteManager sprites) {
-    return skill == null || skill.getSpriteId() < 0 ? null : sprites.getSprite(skill.getSpriteId(), 0);
+  static BufferedImage icon(SpriteManager sprites, HiscoreSkill entry) {
+    return entry == null || entry.getSpriteId() < 0 ? null : sprites.getSprite(entry.getSpriteId(), 0);
   }
 }
