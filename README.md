@@ -2,7 +2,15 @@
 
 HCW Kill Cam is a standalone RuneLite plugin that reconstructs your own Hardcore Worlds death from recorded gameplay events. It plays seven seconds before and seven seconds after the death, including a change to the respawn scene when those events are available.
 
-[Plugin website and latest demo](https://hcw-kill-cam.comfoo.chatgpt.site)
+**Plugin Hub status** · [Submitted to RuneLite for review](https://github.com/runelite/plugin-hub/pull/22118).
+
+## Obor demo
+
+[![The Obor death replay in RuneLite with the playback controls visible. Click to open the video.](docs/media/latest-replay.webp)](docs/media/obor-demo.mp4)
+
+[Open the 26-second MP4](docs/media/obor-demo.mp4) for a look at the camera and timeline in RuneLite. This recording shows the development build, including the experimental boss and bank stats.
+
+To try the interactive demo after installation, log in on any world and type `::killcamdemo` in RuneLite chat. `::deathtest` also opens the demo if you have no recent replay. The built-in 639-byte clip contains fourteen seconds of genuine event data from the same fight. It uses a generic player label and contains no bank value.
 
 ## Playback
 
@@ -12,17 +20,13 @@ HCW Kill Cam is a standalone RuneLite plugin that reconstructs your own Hardcore
 - Right-click a matching game death broadcast and choose **Play Kill Cam**. Type `::deathtest` to open your latest replay from the current RuneLite session.
 - Choose a game sound or a local WAV, AIFF or AU file up to 2 MB in the settings. The default is Ice Barrage at 20%.
 
-### Try the Obor demo
-
-Install the plugin, log in on any world and type `::killcamdemo` in RuneLite chat. `::deathtest` also opens the demo if you have no recent replay. The built-in 639-byte clip contains fourteen seconds of genuine event data from the fight. The demo uses a generic player label and contains no bank value.
-
 ## Recording and privacy
 
 The recorder runs when the plugin is enabled and you play on a Hardcore World. A local `ActorDeath` marks the event and the game's Hardcore Death Choice interface confirms that the death counts. A safe death or a death on an ordinary world produces no replay.
 
 The clip records the local player's appearance, movement, camera, health and combat events with one nearby NPC. RuneLite cache assets provide the scene, equipment, models, movements, hitsplats and overhead icons. The camera and playback controls affect the replay window only.
 
-Replays stay in memory for up to one hour and clear on logout or plugin shutdown. The plugin sends no gameplay data and writes no replay files. The website demo shows development-only features including bank value and boss Hiscores. The plugin reads total level and highest skill from the local client.
+Replays stay in memory for up to one hour and clear on logout or plugin shutdown. The plugin sends no gameplay data and writes no replay files. It reads total level and highest skill from the local client.
 
 ## Development
 
