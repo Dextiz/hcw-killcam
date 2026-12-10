@@ -2,7 +2,7 @@
 
 HCW Kill Cam is a standalone RuneLite plugin that reconstructs your own Hardcore Worlds death from recorded gameplay events. It plays seven seconds before and seven seconds after the death, including a change to the respawn scene when those events are available.
 
-**Plugin Hub status** · [Submitted to RuneLite for review](https://github.com/runelite/plugin-hub/pull/22118).
+**Install** · [HCW Kill Cam on the RuneLite Plugin Hub](https://runelite.net/plugin-hub/show/hcw-killcam).
 
 ## Obor demo
 
@@ -13,6 +13,12 @@ https://github.com/user-attachments/assets/cbd9e27e-0387-4878-8d7f-b6c16e8cd544
 [Download the 26-second MP4](docs/media/obor-demo.mp4). This recording shows the development build, including the experimental boss and bank stats.
 
 To try the interactive demos after installation, log in on any world and type `::killcamdemo` in RuneLite chat. Repeat the command to cycle through Dextiz's recorded deaths at Obor, Doom, and the dragons. Add `obor`, `doom`, or `dragon` to play a specific clip. `::deathreplay` opens the Obor demo if you have no recent replay. The clips use generic names and stay local.
+
+## Doom and Dragons replays
+
+![Doom replay in RuneLite showing a projectile mid-flight.](docs/media/doom-replay.png)
+
+![Dragons replay in RuneLite showing two dragons and hitsplats in a purple cave.](docs/media/dragons-replay.png)
 
 ## Playback
 
