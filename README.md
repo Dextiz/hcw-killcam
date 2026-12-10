@@ -2,7 +2,7 @@
 
 HCW Kill Cam is a standalone RuneLite plugin that reconstructs your own Hardcore Worlds death from recorded gameplay events. It plays seven seconds before and seven seconds after the death, including a change to the respawn scene when those events are available.
 
-**Plugin Hub status** · [Submitted to RuneLite for review](https://github.com/runelite/plugin-hub/pull/22118).
+**Install** · [HCW Kill Cam on the RuneLite Plugin Hub](https://runelite.net/plugin-hub/show/hcw-killcam).
 
 ## Obor demo
 
