@@ -28,6 +28,24 @@ To try the interactive demo after installation, log in on any world and type `::
 - Right-click a matching game death broadcast and choose **Play Kill Cam**. Type `::deathreplay` to open your latest replay from the current RuneLite session.
 - Choose a game sound or a local WAV, AIFF or AU file up to 2 MB in the settings. The default is Ice Barrage at 20%.
 
+## How it works
+
+### Capture and playback
+
+HCW Kill Cam samples game state in a rolling in-memory buffer. A confirmed Hardcore Worlds death anchors a 14-second replay with seven seconds on either side. The replay stores positions, equipment, animation states, projectiles and other gameplay events as compact binary data compressed with raw DEFLATE.
+
+The plugin redraws the scene inside RuneLite using terrain, models, sprites and animation sequences from the local game cache. The event data supplies what happened and when. The cache supplies what it looks like. The replay timeline controls playback and the viewer can move the camera.
+
+### Sharing and privacy
+
+In sharing-enabled builds, **Accept sharing** allows uploads after a confirmed loss of Hardcore status or a PK announced by the game on a Hardcore World. Uploads go through our HTTPS relay and have an 8 KiB payload limit. In local relay tests, a synthetic death replay used 911 bytes and a synthetic PK replay used 956 bytes before HTTP overhead.
+
+The server sees the connecting IP and receives a randomly generated session ID. **Viewer only** requests shared replays. A shared upload can include character names, gear and location. The author's own death replay can include their estimated bank value. Live autoplay uses a matching in-game death announcement on the viewer's client.
+
+### Recent deaths
+
+When the 24-hour archive is enabled, the relay keeps opted-in uploads for up to 24 hours. **Recent deaths** loads up to 40 entries of metadata per page and sorts them on the server. The plugin downloads the replay payload when you press **Play** or the star. The star saves a copy on your device.
+
 ## Recording and privacy
 
 The recorder runs when the plugin is enabled and you play on a Hardcore World. A local `ActorDeath` marks the event and the game's Hardcore Death Choice interface confirms that the death counts. A safe death or a death on an ordinary world produces no replay.
