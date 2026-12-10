@@ -14,6 +14,12 @@ https://github.com/user-attachments/assets/cbd9e27e-0387-4878-8d7f-b6c16e8cd544
 
 To try the interactive demo after installation, log in on any world and type `::killcamdemo` in RuneLite chat. `::deathreplay` also opens the demo if you have no recent replay. The built-in 639-byte clip contains fourteen seconds of genuine event data from the same fight. It uses a generic player label and contains no bank value.
 
+## Doom and Dragons replays
+
+![Doom replay in RuneLite showing a projectile mid-flight.](docs/media/doom-replay.png)
+
+![Dragons replay in RuneLite showing two dragons and hitsplats in a purple cave.](docs/media/dragons-replay.png)
+
 ## Playback
 
 - Hover over the replay to pause, resume or drag the timeline. Close it with the top-right button.
