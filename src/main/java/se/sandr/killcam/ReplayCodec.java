@@ -4,8 +4,10 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.zip.DataFormatException;
@@ -31,7 +33,43 @@ final class ReplayCodec {
   }
 
   static byte[] encodeForRelay(ReplayClip clip) throws IOException {
+    return encodeForRelay(clip, false);
+  }
+
+  static byte[] encodeForRelay(ReplayClip clip, boolean includePvp) throws IOException {
     check(eligibleForRelay(clip), "only confirmed HCW deaths can be shared");
+    Map<String, Integer> fighters = includePvp ? pvpFighters(clip) : Map.of();
+    for (int count = fighters.size(); count > 0; count--) {
+      try {
+        byte[] withFighters = encode(relayClip(clip, fighters, count));
+        if (withFighters.length <= LIMIT) return withFighters;
+      } catch (IOException cannotEncode) {
+        // Keep the most relevant tracks if including more would exceed the replay budget.
+      }
+    }
+    return encode(relayClip(clip, Map.of(), 0));
+  }
+
+  private static Map<String, Integer> pvpFighters(ReplayClip clip) {
+    if (clip.killer == null || !clip.combatants.containsValue(clip.killer)) return Map.of();
+    Map<String, Integer> fighters = new HashMap<>();
+    fighters.put(clip.killer, 0);
+    boolean killerObserved = false;
+    for (int i = clip.crowd.frames.size() - 1; i >= 0; i--) {
+      ReplayCrowd.Frame frame = clip.crowd.frames.get(i);
+      if (frame.time > ReplayClip.BEFORE) continue;
+      for (ReplayCrowd.Member member : frame.members) {
+        if (member.model >= 0) continue;
+        String fighter = clip.combatants.get(member.key);
+        if (fighter == null) continue;
+        if (clip.killer.equals(fighter)) killerObserved = true;
+        if (fighters.size() < ReplayCrowd.PLAYER_LIMIT) fighters.putIfAbsent(fighter, fighters.size());
+      }
+    }
+    return killerObserved ? fighters : Map.of();
+  }
+
+  private static ReplayClip relayClip(ReplayClip clip, Map<String, Integer> fighters, int count) {
     ReplayClip shared = new ReplayClip();
     shared.name = clip.name;
     shared.revision = clip.revision;
@@ -40,15 +78,58 @@ final class ReplayCodec {
     shared.sceneChanges.addAll(clip.sceneChanges);
     shared.overheads.addAll(clip.overheads);
     Map<Integer, Integer> lookIndices = new HashMap<>();
-    for (ReplayClip.Frame frame : clip.frames) {
-      int look = lookIndices.computeIfAbsent(frame.look, original -> {
-        int index = shared.looks.size();
-        shared.looks.add(clip.looks.get(original));
-        return index;
-      });
-      shared.frames.add(new ReplayClip.Frame(frame.time, look, frame.state));
+    for (ReplayClip.Frame frame : clip.frames)
+      shared.frames.add(new ReplayClip.Frame(frame.time, shareLook(clip, shared, lookIndices, frame.look), frame.state));
+    if (count > 0) shareFighters(clip, shared, lookIndices, fighters, count);
+    return shared;
+  }
+
+  private static int shareLook(ReplayClip clip, ReplayClip shared, Map<Integer, Integer> indices, int index) {
+    return indices.computeIfAbsent(index, original -> {
+      int next = shared.looks.size();
+      shared.looks.add(clip.looks.get(original));
+      return next;
+    });
+  }
+
+  private static void shareFighters(ReplayClip clip, ReplayClip shared, Map<Integer, Integer> looks,
+      Map<String, Integer> fighters, int count) {
+    boolean visible = false;
+    for (ReplayCrowd.Frame frame : clip.crowd.frames) {
+      List<ReplayCrowd.Member> members = new ArrayList<>();
+      boolean[] included = new boolean[count];
+      for (ReplayCrowd.Member member : frame.members) {
+        Integer index = fighters.get(clip.combatants.get(member.key));
+        if (member.model >= 0 || index == null || index >= count || included[index]) continue;
+        int look = shareLook(clip, shared, looks, ~member.model);
+        members.add(new ReplayCrowd.Member(index, ~look, member.actor));
+        included[index] = true;
+      }
+      if (!members.isEmpty() || visible)
+        shared.crowd.frames.add(new ReplayCrowd.Frame(frame.time, members.toArray(new ReplayCrowd.Member[0])));
+      visible = !members.isEmpty();
     }
-    return encode(shared);
+    if (!shared.crowd.frames.isEmpty()) {
+      for (ReplayCrowd.Shot shot : clip.crowd.shots) {
+        Integer index = shot.combatant == null ? null : fighters.get(RecentDeaths.playerKey(shot.combatant));
+        if (index != null && index < count)
+          shared.crowd.shots.add(new ReplayCrowd.Shot(shot.time, shot.effect, shot.delay, shot.duration,
+              shot.fromX, shot.fromY, shot.toX, shot.toY));
+      }
+    }
+  }
+
+  static boolean validRelayPayload(ReplayClip clip) {
+    if (!eligibleForRelay(clip)) return false;
+    if (clip.crowd.empty()) return true;
+    boolean fighters = false;
+    for (ReplayCrowd.Frame frame : clip.crowd.frames) {
+      for (ReplayCrowd.Member member : frame.members) {
+        if (member.model >= 0 || member.key >= ReplayCrowd.PLAYER_LIMIT) return false;
+        fighters = true;
+      }
+    }
+    return fighters;
   }
 
   static byte[] encode(ReplayClip clip) throws IOException {

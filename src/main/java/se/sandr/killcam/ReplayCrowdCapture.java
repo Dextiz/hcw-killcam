@@ -64,6 +64,7 @@ final class ReplayCrowdCapture {
     for (Actor actor : actors) {
       if (!near(actor, position, RANGE) || actor.getWorldView() != view) continue;
       CacheRequest.Look look = null;
+      String combatant = null;
       int npc = -1;
       if (actor instanceof NPC) {
         npc = ((NPC) actor).getId();
@@ -74,8 +75,9 @@ final class ReplayCrowdCapture {
         CacheRequest.Look previous = looks.get(player);
         if (previous != null && previous.sameAs(look)) look = previous;
         else looks.put(player, look);
+        if (player.getInteracting() == local || local.getInteracting() == player) combatant = player.getName();
       }
-      observed.add(new ReplayCrowd.Observation(keys.get(actor), npc, look, KillCamRuntime.ActorData.from(actor)));
+      observed.add(new ReplayCrowd.Observation(keys.get(actor), npc, look, KillCamRuntime.ActorData.from(actor), combatant));
     }
     snapshot = observed.toArray(new ReplayCrowd.Observation[0]);
     return snapshot;
@@ -92,7 +94,9 @@ final class ReplayCrowdCapture {
       for (Player player : view.players())
         if (player != local && player.getPlayerComposition() != null && near(player, center, RANGE))
           nearby.add(player);
-      addNearest(nearby, ReplayCrowd.PLAYER_LIMIT);
+      nearby.sort(Comparator.comparing((Actor actor) -> actor != local.getInteracting() && actor.getInteracting() != local)
+          .thenComparingInt(actor -> actor.getWorldLocation().distanceTo(center)));
+      actors.addAll(nearby.subList(0, Math.min(nearby.size(), ReplayCrowd.PLAYER_LIMIT)));
     }
     IdentityHashMap<Actor, Integer> active = new IdentityHashMap<>();
     for (Actor actor : actors) {
@@ -127,6 +131,8 @@ final class ReplayCrowdCapture {
     int duration = (projectile.getEndCycle() - projectile.getStartCycle()) * 20;
     int effect = projectile.getId();
     if (duration <= 0 || duration > 5000 || Math.abs(delay) > 5000 || effect < 0 || effect > 65535) return null;
-    return new ReplayCrowd.Shot(0, effect, delay, duration, from.getX(), from.getY(), to.getX(), to.getY());
+    Actor other = source == local ? target : target == local ? source : null;
+    String combatant = other instanceof Player ? ((Player) other).getName() : null;
+    return new ReplayCrowd.Shot(0, effect, delay, duration, from.getX(), from.getY(), to.getX(), to.getY(), combatant);
   }
 }

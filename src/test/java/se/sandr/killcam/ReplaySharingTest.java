@@ -3,6 +3,7 @@ package se.sandr.killcam;
 import static org.junit.Assert.*;
 
 import java.io.IOException;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -55,6 +56,76 @@ public class ReplaySharingTest {
     clip.test = false;
     clip.normalWorld = true;
     assertThrows(IOException.class, () -> ReplayCodec.encodeForRelay(clip));
+  }
+
+  @Test public void sharesOneAnnouncedOpponentAndOnlyTheirProjectiles() throws IOException {
+    ReplayRecorder recorder = new ReplayRecorder();
+    long death = ReplayFixture.DEATH;
+    for (int time = 0; time <= death + ReplayClip.AFTER; time += 100) {
+      KillCamRuntime.Sample sample = ReplayFixture.sample(time, 243);
+      CacheRequest.Look gear = ReplayFixture.sample(0, 243).look;
+      gear.slots[3] = 2048 + ItemID.ABYSSAL_WHIP;
+      if (time <= death) {
+        sample.crowd = new ReplayCrowd.Observation[] {
+            new ReplayCrowd.Observation(12, -1, sample.look, sample.state.actor),
+            new ReplayCrowd.Observation(25, -1, gear, sample.state.npc.actor, "PK Fighter"),
+            new ReplayCrowd.Observation(33, 260, null, sample.state.npc.actor)
+        };
+        if (time == death - 300)
+          sample.crowdShot = new ReplayCrowd.Shot(0, 50, 0, 600, 3225, 3220, 3223, 3218, "PK Fighter");
+        if (time == death - 200)
+          sample.crowdShot = new ReplayCrowd.Shot(0, 51, 0, 600, 3224, 3220, 3223, 3218, "AnotherFoe");
+      } else {
+        sample.crowd = new ReplayCrowd.Observation[0];
+      }
+      recorder.sample(time, sample);
+    }
+    assertNull(recorder.finish(death + ReplayClip.AFTER));
+    String message = "PK Fighter killed HCW Demo(1k) with a 53 damage hit in the Wilderness.";
+    recorder.nameKiller(death + ReplayClip.AFTER + 100, DeathBroadcast.player(message), DeathBroadcast.killer(message));
+    recorder.confirm(death + ReplayClip.AFTER + 500, death);
+    ReplayClip local = recorder.finish(death + ReplayClip.AFTER + 500);
+    assertNotNull(local);
+    byte[] legacy = ReplayCodec.encodeForRelay(local);
+    byte[] extended = ReplayCodec.encodeForRelay(local, true);
+    ReplayClip received = ReplayCodec.decode(extended);
+    assertTrue(ReplayCodec.validRelayPayload(received));
+    assertFalse(ReplayCodec.validRelayPayload(local));
+    assertTrue(ReplayCodec.decode(legacy).crowd.empty());
+    assertTrue(received.combatants.isEmpty());
+    assertNull(received.killer);
+    ReplayCrowd.Member opponent = received.crowd.frames.get(0).members[0];
+    assertEquals(2048 + ItemID.ABYSSAL_WHIP, received.looks.get(~opponent.model).slots[3]);
+    assertEquals(90, opponent.actor.seq);
+    assertEquals(1, received.crowd.shots.size());
+    assertEquals(50, received.crowd.shots.get(0).effect);
+    assertNull(received.crowd.shots.get(0).combatant);
+    assertTrue(extended.length <= ReplayCodec.LIMIT);
+    System.out.printf("PvP payload: %d bytes without opponent, %d bytes with opponent%n", legacy.length, extended.length);
+  }
+
+  @Test public void sharesAtMostTenFightersIncludingTheKiller() throws IOException {
+    ReplayClip clip = ReplayFixture.multiPvpClip(243);
+    byte[] legacy = ReplayCodec.encodeForRelay(clip);
+    byte[] payload = ReplayCodec.encodeForRelay(clip, true);
+    ReplayClip shared = ReplayCodec.decode(payload);
+    assertTrue(ReplayCodec.validRelayPayload(shared));
+    assertFalse(ReplayCodec.validRelayPayload(clip));
+    assertTrue(ReplayCodec.decode(legacy).crowd.empty());
+    assertTrue(payload.length <= ReplayCodec.LIMIT);
+    assertTrue(shared.combatants.isEmpty());
+    assertNull(shared.killer);
+    var actors = new HashSet<Integer>();
+    for (ReplayCrowd.Frame frame : shared.crowd.frames)
+      for (ReplayCrowd.Member member : frame.members) actors.add(member.key);
+    assertEquals(10, actors.size());
+    assertEquals(10, shared.crowd.frames.get(0).members.length);
+    ReplayCrowd.Member killer = shared.crowd.frames.get(0).members[0];
+    assertEquals(2048 + ItemID.ABYSSAL_WHIP, shared.looks.get(~killer.model).slots[3]);
+    assertEquals(10, shared.crowd.shots.size());
+    assertEquals(59, shared.crowd.shots.get(9).effect);
+    System.out.printf("Ten-fighter payload: %d bytes without opponents, %d bytes with opponents%n",
+        legacy.length, payload.length);
   }
 
   @Test public void sharesTheSameBankValueWithBothViewersAndKeepsTestsLocal() throws Exception {

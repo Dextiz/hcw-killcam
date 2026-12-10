@@ -40,10 +40,11 @@ final class KillCamRuntime {
       || KillCamRuntime.class.getResource("/hcw-live-relay") == null
       ? null : HttpUrl.get("https://hcw.sandr.se/api/killcam/events");
   private static final String MODE_PROMPT_SEEN_KEY = "replayModePromptSeen";
-  private static final String BANK_SHARING_ACCEPTED_KEY = "bankValueSharingAccepted";
+  private static final String SHARING_ACCEPTED_KEY = "pvpReplaySharingAccepted";
   private static final String SHARING_DETAILS =
       "Death Replay Sharing sends seven seconds before and after a confirmed HCW death.<br>"
           + "The replay includes your character name, gear, location and estimated bank value when available.<br>"
+          + "PvP replays can also show gear, movement, animations and projectiles for up to ten combatants.<br>"
           + "It <b>ONLY</b> shares this when you die. But since you never die, this won't matter. Right?";
   private static final String POSITION_KEY = "replayLocation";
   private static final String CUSTOM_SOUND_FILE_KEY = "customReplaySoundFile";
@@ -172,7 +173,7 @@ final class KillCamRuntime {
     long change = ++modeChange;
     ReplayMode saved = config.viewerOnly() ? ReplayMode.VIEWER_ONLY
         : config.shareDeathReplays() ? ReplayMode.SHARE : ReplayMode.LOCAL;
-    boolean renewConsent = LIVE_RELAY != null && saved == ReplayMode.SHARE && !bankSharingAccepted();
+    boolean renewConsent = LIVE_RELAY != null && saved == ReplayMode.SHARE && !sharingAccepted();
     if (renewConsent) saved = ReplayMode.LOCAL;
     applyReplayMode(saved);
     if (LIVE_RELAY != null && saved == ReplayMode.LOCAL
@@ -209,13 +210,13 @@ final class KillCamRuntime {
   private synchronized void completeModeChange(ReplayWindow viewer, long change, ReplayMode mode) {
     if (!currentModeChange(viewer, change)) return;
     ++modeChange;
-    if (mode == ReplayMode.SHARE) settings.setConfiguration(CONFIG_GROUP, BANK_SHARING_ACCEPTED_KEY, true);
+    if (mode == ReplayMode.SHARE) settings.setConfiguration(CONFIG_GROUP, SHARING_ACCEPTED_KEY, true);
     settings.setConfiguration(CONFIG_GROUP, MODE_PROMPT_SEEN_KEY, true);
     applyReplayMode(mode);
   }
 
-  private boolean bankSharingAccepted() {
-    return Boolean.parseBoolean(settings.getConfiguration(CONFIG_GROUP, BANK_SHARING_ACCEPTED_KEY));
+  private boolean sharingAccepted() {
+    return Boolean.parseBoolean(settings.getConfiguration(CONFIG_GROUP, SHARING_ACCEPTED_KEY));
   }
 
   private void applyReplayMode(ReplayMode mode) {
@@ -260,7 +261,7 @@ final class KillCamRuntime {
     boolean enabled = Boolean.parseBoolean(value);
     if (!enabled && changed != replayMode) return;
     long change = ++modeChange;
-    if (enabled && changed == ReplayMode.SHARE && !bankSharingAccepted()) {
+    if (enabled && changed == ReplayMode.SHARE && !sharingAccepted()) {
       ReplayWindow viewer = window;
       applyReplayMode(replayMode);
       SwingUtilities.invokeLater(() -> askSharingConsent(viewer, change));
@@ -708,6 +709,16 @@ final class KillCamRuntime {
   }
 
   @Subscribe
+  public void onInteractingChanged(InteractingChanged e) {
+    Player local = client.getLocalPlayer();
+    if (local != null && ((e.getSource() == local && e.getTarget() instanceof Player)
+        || (e.getTarget() == local && e.getSource() instanceof Player))) {
+      crowd.rosterChanged();
+      observe(null, null, false);
+    }
+  }
+
+  @Subscribe
   public void onHitsplatApplied(HitsplatApplied e) {
     if (!eligible()) return;
     Actor a = e.getActor();
@@ -796,7 +807,10 @@ final class KillCamRuntime {
   @Subscribe
   public void onChatMessage(ChatMessage event) {
     ReplayEngine worker = engine;
-    if (worker != null && client.getGameState() == GameState.LOGGED_IN) worker.onBroadcast(event);
+    if (worker != null && client.getGameState() == GameState.LOGGED_IN) {
+      Player player = replayMode == ReplayMode.SHARE ? client.getLocalPlayer() : null;
+      worker.onBroadcast(event, player == null ? null : player.getName());
+    }
   }
 
   @Subscribe

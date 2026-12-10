@@ -199,13 +199,23 @@ final class ReplayEngine implements AutoCloseable {
   void clearAnnouncements() { submit(announcements::clear); }
 
   void onBroadcast(ChatMessage event) {
+    onBroadcast(event, null);
+  }
+
+  void onBroadcast(ChatMessage event, String localPlayer) {
     if (relay == null) return;
-    String player = DeathBroadcast.announcedPlayer(event);
+    String line = DeathBroadcast.announcement(event);
+    String player = line == null ? null : DeathBroadcast.player(line);
     if (player == null) return;
     int timestamp = event.getTimestamp();
+    long now = KillCamRuntime.now();
+    String killer = localPlayer != null
+        && RecentDeaths.playerKey(localPlayer).equals(RecentDeaths.playerKey(player)) ? DeathBroadcast.killer(line) : null;
     long version = modeVersion;
     submit(() -> {
-      if (version == modeVersion) showVerified(announcements.announce(player, timestamp, KillCamRuntime.now()));
+      if (version != modeVersion) return;
+      if (killer != null) recorder.nameKiller(now, player, killer);
+      showVerified(announcements.announce(player, timestamp, now));
     });
   }
 
@@ -268,7 +278,7 @@ final class ReplayEngine implements AutoCloseable {
   private synchronized void publish(ReplayClip clip, long version) {
     if (closed || version != modeVersion || relay == null || !sending || !ReplayCodec.eligibleForRelay(clip)) return;
     try {
-      byte[] data = ReplayCodec.encodeForRelay(clip);
+      byte[] data = ReplayCodec.encodeForRelay(clip, relay.supportsPvp());
       if (!relay.publish(data, sent -> {
         if (sent) LOG.debug("HCW replay uploaded: {} event bytes", data.length);
         else LOG.debug("HCW replay upload was rejected or failed");
@@ -282,7 +292,7 @@ final class ReplayEngine implements AutoCloseable {
     if (version != modeVersion) return;
     try {
       ReplayClip clip = ReplayCodec.decode(data);
-      if (!ReplayCodec.eligibleForRelay(clip) || !clip.crowd.empty()) return;
+      if (!ReplayCodec.validRelayPayload(clip)) return;
       listener.incoming(clip, () -> submit(() -> {
         if (version != modeVersion) return;
         long now = KillCamRuntime.now();

@@ -23,6 +23,7 @@ final class ReplayRelay implements AutoCloseable {
   private static final Logger LOG = LoggerFactory.getLogger(ReplayRelay.class);
   private static final MediaType EVENTS = MediaType.parse("application/octet-stream");
   private static final String CURSOR = "HCW-Cursor";
+  private static final String PVP = "HCW-PvP";
   private static final long TEMPORARY_ERROR_DELAY_MS = 5_000;
   private final OkHttpClient http;
   private final HttpUrl endpoint;
@@ -36,6 +37,7 @@ final class ReplayRelay implements AutoCloseable {
   private boolean closed;
   private boolean reportedFailure;
   private boolean connected;
+  private volatile boolean pvp;
 
   ReplayRelay(OkHttpClient http, HttpUrl endpoint, Consumer<byte[]> receive) {
     this.http = http.newBuilder().cookieJar(CookieJar.NO_COOKIES).followRedirects(false).followSslRedirects(false)
@@ -52,11 +54,13 @@ final class ReplayRelay implements AutoCloseable {
     return request;
   }
 
+  boolean supportsPvp() { return pvp; }
+
   synchronized void poll(long now) {
     if (closed || listening != null || now < retryAt) return;
     HttpUrl url = endpoint.newBuilder().addQueryParameter("session", session)
         .addQueryParameter("after", Long.toString(cursor)).build();
-    listening = http.newCall(request(url).build());
+    listening = http.newCall(request(url).header(PVP, "1").build());
     listening.enqueue(new Callback() {
       @Override public void onFailure(Call call, IOException e) {
         reportFailure(call, e.getClass().getSimpleName() + ": " + e.getMessage());
@@ -90,7 +94,10 @@ final class ReplayRelay implements AutoCloseable {
           } else if (status != 204) {
             throw new IOException("Unexpected replay response");
           }
-          complete(call, next, bytes, false);
+          synchronized (ReplayRelay.this) {
+            if (!closed && listening == call) pvp = "1".equals(value.header(PVP));
+            complete(call, next, bytes, false);
+          }
         } catch (IOException | NumberFormatException e) {
           reportFailure(call, e instanceof NumberFormatException ? "Invalid replay cursor" : e.getMessage());
           complete(call, -1, null, false);

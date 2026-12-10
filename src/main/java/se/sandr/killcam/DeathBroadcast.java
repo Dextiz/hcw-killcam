@@ -11,9 +11,10 @@ import net.runelite.client.util.Text;
 /** Matches an actual game broadcast to one local replay. */
 final class DeathBroadcast {
   private static final String NAME = "([a-z0-9 _-]{1,12})";
+  private static final Pattern PLAYER_NAME = Pattern.compile(NAME, Pattern.CASE_INSENSITIVE);
   private static final String LEVEL = "\\s*\\((?:\\d{1,4}|\\d(?:\\.\\d{1,2})?k)\\)";
   private static final Pattern NAMED_KILLER = Pattern.compile(
-      "^.{1,80}? killed " + NAME + LEVEL + " with (?:a |an )?\\d+ damage hit in \\S[^\\r\\n]*$",
+      "^(.{1,80}?) killed " + NAME + LEVEL + " with (?:a |an )?\\d+ damage hit in \\S[^\\r\\n]*$",
       Pattern.CASE_INSENSITIVE);
   private static final Pattern KILLED = Pattern.compile(
       "^" + NAME + LEVEL + " was killed(?:[ .!].*)?$", Pattern.CASE_INSENSITIVE);
@@ -27,19 +28,31 @@ final class DeathBroadcast {
 
   static String player(String plainLine) {
     Matcher namedKiller = NAMED_KILLER.matcher(plainLine);
-    if (namedKiller.matches()) return namedKiller.group(1).strip();
+    if (namedKiller.matches()) return namedKiller.group(2).strip();
     Matcher killed = KILLED.matcher(plainLine);
     return killed.matches() ? killed.group(1).strip() : null;
   }
 
-  static String announcedPlayer(ChatMessage event) {
+  static String killer(String plainLine) {
+    Matcher match = NAMED_KILLER.matcher(plainLine);
+    if (!match.matches()) return null;
+    String killer = match.group(1).strip();
+    return PLAYER_NAME.matcher(killer).matches() ? killer : null;
+  }
+
+  static String announcement(ChatMessage event) {
     if (event.getTimestamp() <= 0) return null;
     ChatMessageType type = event.getType();
-    if (type == ChatMessageType.BROADCAST) return player(plain(event.getMessage()));
+    if (type == ChatMessageType.BROADCAST) return plain(event.getMessage());
     if (type != ChatMessageType.GAMEMESSAGE
         || (event.getName() != null && !event.getName().isBlank())
         || (event.getSender() != null && !event.getSender().isBlank())) return null;
-    return player(plain(event.getMessage()));
+    return plain(event.getMessage());
+  }
+
+  static String announcedPlayer(ChatMessage event) {
+    String line = announcement(event);
+    return line == null ? null : player(line);
   }
 
   static RecentDeaths.Death matching(String renderedLine, ChatLineBuffer broadcasts, ReplayEngine engine,

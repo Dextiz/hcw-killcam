@@ -16,7 +16,8 @@ public interface KillCamConfig extends Config {
   @ConfigItem(
       keyName = SHARING_KEY,
       name = "Death Replay Sharing",
-      description = "Automatically share your confirmed HCW death replay, name, gear, location and estimated bank value.",
+      description = "Share your confirmed HCW death replay, name, gear, location and estimated bank value. "
+          + "PvP replays can also show gear, movement, animations and projectiles for up to ten combatants.",
       warning = RELAY_WARNING,
       position = 2)
   default boolean shareDeathReplays() {

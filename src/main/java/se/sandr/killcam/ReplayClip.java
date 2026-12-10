@@ -1,7 +1,9 @@
 package se.sandr.killcam;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import se.sandr.killcam.KillCamRuntime.OverheadData;
 import se.sandr.killcam.KillCamRuntime.State;
 
@@ -25,6 +27,9 @@ final class ReplayClip {
   final List<Frame> frames = new ArrayList<>();
   final List<Overheads> overheads = new ArrayList<>();
   final ReplayCrowd crowd = new ReplayCrowd();
+  // Used to select the PvP track before encoding. Neither field is written to a replay.
+  final Map<Integer, String> combatants = new HashMap<>();
+  String killer;
 
   static final class Location {
     final int time, plane, x, y;

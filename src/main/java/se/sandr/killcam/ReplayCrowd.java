@@ -22,12 +22,18 @@ final class ReplayCrowd {
     final int key, npc;
     final CacheRequest.Look look;
     final ActorData actor;
+    final String combatant;
 
     Observation(int key, int npc, CacheRequest.Look look, ActorData actor) {
+      this(key, npc, look, actor, null);
+    }
+
+    Observation(int key, int npc, CacheRequest.Look look, ActorData actor, String combatant) {
       this.key = key;
       this.npc = npc;
       this.look = look;
       this.actor = actor;
+      this.combatant = combatant;
     }
   }
 
@@ -60,8 +66,13 @@ final class ReplayCrowd {
 
   static final class Shot {
     final int time, effect, delay, duration, fromX, fromY, toX, toY;
+    final String combatant;
 
     Shot(int time, int effect, int delay, int duration, int fromX, int fromY, int toX, int toY) {
+      this(time, effect, delay, duration, fromX, fromY, toX, toY, null);
+    }
+
+    Shot(int time, int effect, int delay, int duration, int fromX, int fromY, int toX, int toY, String combatant) {
       this.time = time;
       this.effect = effect;
       this.delay = delay;
@@ -70,9 +81,10 @@ final class ReplayCrowd {
       this.fromY = fromY;
       this.toX = toX;
       this.toY = toY;
+      this.combatant = combatant;
     }
 
-    Shot at(int time) { return new Shot(time, effect, delay, duration, fromX, fromY, toX, toY); }
+    Shot at(int time) { return new Shot(time, effect, delay, duration, fromX, fromY, toX, toY, combatant); }
   }
 
   int frameAt(int time) {

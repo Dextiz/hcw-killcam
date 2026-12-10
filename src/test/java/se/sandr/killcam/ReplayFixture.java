@@ -16,6 +16,43 @@ final class ReplayFixture {
     return clip;
   }
 
+  static ReplayClip multiPvpClip(int revision) {
+    ReplayClip clip = clip(revision);
+    clip.killer = "fighter 0";
+    int[] weapons = {4151, 4587, 1333, 1215, 1305, 1319, 4675, 861, 1399, 5698};
+    int firstOutfit = clip.looks.size();
+    int firstActor = 25;
+    for (int i = 0; i < weapons.length; i++) {
+      CacheRequest.Look gear = sample(0, revision).look;
+      gear.slots[3] = 2048 + weapons[i];
+      clip.looks.add(gear);
+      clip.combatants.put(firstActor + i, "fighter " + i);
+      clip.crowd.shots.add(new ReplayCrowd.Shot(3000 + 300 * i, 50 + i, 0, 600, 3225 + i, 3220,
+          3223, 3218, "Fighter " + i));
+    }
+    clip.combatants.put(100, "early fighter");
+    clip.crowd.frames.add(new ReplayCrowd.Frame(0, new ReplayCrowd.Member[] {
+        new ReplayCrowd.Member(100, ~firstOutfit, actor(3224, 3217, 1210, 390, 0)),
+        new ReplayCrowd.Member(101, ~firstOutfit, actor(3220, 3216, 1210, 819, 0)),
+        new ReplayCrowd.Member(102, 260, actor(3225, 3220, 256, 90, 0))
+    }));
+    for (int time = 100; time <= 9600; time += ReplayCrowd.SAMPLE_MS) {
+      ReplayCrowd.Member[] current = new ReplayCrowd.Member[weapons.length];
+      for (int i = 0; i < current.length; i++) {
+        int x = 3221 + i % 4 + (time / (600 + 100 * i)) % 3;
+        int y = 3216 + i / 3 + (time / (900 + 100 * i)) % 2;
+        int sequence = (time / 600 + i) % 4 == 0 ? 390 : 819;
+        current[i] = new ReplayCrowd.Member(firstActor + i, ~(firstOutfit + i),
+            actor(x, y, (1210 + 43 * i) % 2048, sequence, (time / 100 + i) % 5));
+      }
+      clip.crowd.frames.add(new ReplayCrowd.Frame(time, current));
+    }
+    clip.crowd.frames.add(new ReplayCrowd.Frame(9700, new ReplayCrowd.Member[0]));
+    clip.crowd.shots.add(new ReplayCrowd.Shot(6000, 88, 0, 600, 3224, 3217, 3223, 3218, "Early fighter"));
+    clip.crowd.shots.add(new ReplayCrowd.Shot(6200, 89, 0, 600, 3220, 3216, 3223, 3218, null));
+    return clip;
+  }
+
   static KillCamRuntime.Sample sample(int time, int revision) {
     KillCamRuntime.Sample sample = new KillCamRuntime.Sample();
     sample.world = 300;

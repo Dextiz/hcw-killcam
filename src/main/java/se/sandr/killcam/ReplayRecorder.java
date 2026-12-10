@@ -19,6 +19,8 @@ final class ReplayRecorder {
   private boolean left;
   private long confirmedAt = -1, pendingAt = -1;
   private ReplayClip pendingDeath;
+  private String announcedVictim, announcedKiller;
+  private long announcementAt;
 
   private static final class Observation {
     final long time;
@@ -42,6 +44,21 @@ final class ReplayRecorder {
             || (pendingDeath != null && pendingAt == death))) confirmedAt = death;
   }
 
+  void nameKiller(long now, String victim, String killer) {
+    announcedVictim = RecentDeaths.playerKey(victim);
+    announcedKiller = RecentDeaths.playerKey(killer);
+    announcementAt = now;
+  }
+
+  private ReplayClip withKiller(ReplayClip clip, long death) {
+    if (announcedVictim != null && announcedVictim.equals(RecentDeaths.playerKey(clip.name))
+        && announcementAt >= death - 3000 && announcementAt <= death + CONFIRM_WINDOW) {
+      clip.killer = announcedKiller;
+      announcedVictim = announcedKiller = null;
+    }
+    return clip;
+  }
+
   private void resetCapture() {
     history.clear();
     marker = null;
@@ -53,6 +70,7 @@ final class ReplayRecorder {
     resetCapture();
     pendingDeath = null;
     pendingAt = confirmedAt = -1;
+    announcedVictim = announcedKiller = null;
   }
 
   void leave(long now) {
@@ -124,7 +142,7 @@ final class ReplayRecorder {
         ReplayClip result = pendingDeath;
         pendingDeath = null;
         confirmedAt = -1;
-        return result;
+        return withKiller(result, pendingAt);
       }
       if (now - pendingAt > CONFIRM_WINDOW) pendingDeath = null;
     }
@@ -163,7 +181,7 @@ final class ReplayRecorder {
     resetCapture();
     if (clip.test || confirmedAt == death) {
       confirmedAt = -1;
-      return clip;
+      return withKiller(clip, death);
     }
     if (now - death <= CONFIRM_WINDOW) {
       pendingDeath = clip;
@@ -212,6 +230,8 @@ final class ReplayRecorder {
           int index = outfit(clip, observation.look, ReplayClip.MAX_LOOKS - ReplayClip.LEGACY_MAX_LOOKS);
           if (index < 0) continue;
           model = ~index;
+          if (observation.combatant != null)
+            clip.combatants.put(observation.key, RecentDeaths.playerKey(observation.combatant));
         }
         members.add(new ReplayCrowd.Member(observation.key, model, observation.actor));
       }
