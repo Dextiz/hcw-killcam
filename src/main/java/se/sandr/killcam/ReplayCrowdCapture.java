@@ -23,6 +23,7 @@ final class ReplayCrowdCapture {
   private final Deque<Integer> shotCycles = new ArrayDeque<>();
   private WorldView view;
   private WorldPoint center;
+  private NPC pinned;
   private int nextKey;
   private long nextSample, nextRoster;
   private ReplayCrowd.Observation[] snapshot = new ReplayCrowd.Observation[0];
@@ -34,6 +35,7 @@ final class ReplayCrowdCapture {
     shotCycles.clear();
     center = null;
     view = null;
+    pinned = null;
     nextSample = nextRoster = 0;
     snapshot = new ReplayCrowd.Observation[0];
   }
@@ -41,6 +43,10 @@ final class ReplayCrowdCapture {
   boolean needsSample(long now) { return !actors.isEmpty() && now >= nextSample; }
 
   void rosterChanged() { nextRoster = 0; }
+
+  void sampleChanged() { nextSample = 0; }
+
+  int key(Actor actor) { return keys.getOrDefault(actor, -1); }
 
   boolean acceptShot(int cycle) {
     while (!shotCycles.isEmpty() && cycle - shotCycles.peekFirst() > ReplayClip.LENGTH / 20) shotCycles.removeFirst();
@@ -52,6 +58,10 @@ final class ReplayCrowdCapture {
   ReplayCrowd.Observation[] sample(Player local, NPC primary, long now) {
     WorldPoint position = local.getWorldLocation();
     if (view != local.getWorldView() || center == null || center.distanceTo(position) > RANGE) reset();
+    if (primary != pinned) {
+      pinned = primary;
+      nextRoster = nextSample = 0;
+    }
     if (now >= nextRoster) {
       view = local.getWorldView();
       center = position;
@@ -67,7 +77,8 @@ final class ReplayCrowdCapture {
       String combatant = null;
       int npc = -1;
       if (actor instanceof NPC) {
-        npc = ((NPC) actor).getId();
+        npc = KillCamRuntime.observedNpcModel((NPC) actor);
+        if (npc < 0) continue;
       } else {
         Player player = (Player) actor;
         if (player.getPlayerComposition() == null) continue;

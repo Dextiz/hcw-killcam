@@ -14,6 +14,7 @@ import java.util.zip.DataFormatException;
 import java.util.zip.Deflater;
 import java.util.zip.Inflater;
 import se.sandr.killcam.KillCamRuntime.ActorData;
+import se.sandr.killcam.KillCamRuntime.MotionData;
 import se.sandr.killcam.KillCamRuntime.NpcData;
 import se.sandr.killcam.KillCamRuntime.OverheadData;
 import se.sandr.killcam.KillCamRuntime.ShotData;
@@ -25,12 +26,17 @@ final class ReplayCodec {
   private static final int RAW_LIMIT = 65536;
   static final int CROWD_LIMIT = 32768;
   private static final int CROWD_RAW_LIMIT = 262144;
-  private static final int BASE = 5, OVERHEADS = 6, BANK = 7, LONG = 8, SCENES = 9, CROWD = 10, PK = 11;
+  static final int LOCAL_LIMIT = 131072;
+  private static final int LOCAL_RAW_LIMIT = 524288;
+  private static final int BASE = 5, OVERHEADS = 6, BANK = 7, LONG = 8, SCENES = 9, CROWD = 10, PK = 11,
+      LOCAL_MOTION = 12, LOCAL_ARENA = 13, LOCAL_OBJECTS = 14;
+  private static final int MAX_OBJECT_ID = (1 << 24) - 1;
   private static final int MODEL = 1, POSITION = 2, YAW = 4, SEQUENCE = 8, FRAME = 16;
   private static final int ALL_FIELDS = MODEL | POSITION | YAW | SEQUENCE | FRAME;
 
   static boolean eligibleForRelay(ReplayClip clip) {
-    return !clip.test && !clip.normalWorld && clip.duration == ReplayClip.LENGTH && clip.revision > 0;
+    return !clip.test && !clip.normalWorld && !clip.localMotion && clip.duration == ReplayClip.LENGTH
+        && clip.revision > 0;
   }
 
   static byte[] encodeForRelay(ReplayClip clip) throws IOException {
@@ -139,7 +145,10 @@ final class ReplayCodec {
 
   static byte[] encode(ReplayClip clip) throws IOException {
     validate(clip);
-    int version = clip.pkVictim != null ? PK : !clip.crowd.empty() ? CROWD : clip.duration == ReplayClip.LENGTH
+    boolean objects = clip.arena.frames.stream().anyMatch(frame -> !frame.snapshot.props.isEmpty());
+    int version = objects ? LOCAL_OBJECTS : !clip.arena.frames.isEmpty() ? LOCAL_ARENA : clip.localMotion ? LOCAL_MOTION
+        : clip.pkVictim != null ? PK
+        : !clip.crowd.empty() ? CROWD : clip.duration == ReplayClip.LENGTH
         ? (clip.normalWorld || !clip.sceneChanges.isEmpty() ? SCENES : LONG)
         : (clip.bank != null ? BANK : clip.overheads.isEmpty() ? BASE : OVERHEADS);
     Writer w = new Writer();
@@ -161,7 +170,7 @@ final class ReplayCodec {
     for (ReplayClip.Frame frame : clip.frames) {
       w.uint(frame.time);
       w.octet(frame.look);
-      w.state(frame.state);
+      w.state(frame.state, clip.localMotion);
     }
     if (version >= OVERHEADS) {
       w.uint(clip.overheads.size());
@@ -189,8 +198,9 @@ final class ReplayCodec {
       }
     }
     if (version >= CROWD) w.crowd(clip.crowd);
-    int limit = version >= CROWD ? CROWD_LIMIT : LIMIT;
-    check(w.out.size() <= (version >= CROWD ? CROWD_RAW_LIMIT : RAW_LIMIT), "too many event bytes");
+    if (version >= LOCAL_ARENA) w.arena(clip.arena, objects);
+    int limit = version >= LOCAL_ARENA ? LOCAL_LIMIT : version >= CROWD ? CROWD_LIMIT : LIMIT;
+    check(w.out.size() <= rawLimit(version), "too many event bytes");
     Deflater deflater = new Deflater(6, true);
     try {
       deflater.setInput(w.out.toByteArray());
@@ -206,11 +216,12 @@ final class ReplayCodec {
   }
 
   static ReplayClip decode(byte[] wire) throws IOException {
-    check(wire.length > 1 && wire.length <= CROWD_LIMIT, "invalid event length");
+    check(wire.length > 1 && wire.length <= LOCAL_LIMIT, "invalid event length");
     int version = wire[0] & 255;
-    check(version >= BASE && version <= PK, "invalid event version");
+    check(version >= BASE && version <= LOCAL_OBJECTS, "invalid event version");
+    check(version >= LOCAL_ARENA || wire.length <= CROWD_LIMIT, "invalid crowd event length");
     check(version >= CROWD || wire.length <= LIMIT, "invalid legacy event length");
-    int rawLimit = version >= CROWD ? CROWD_RAW_LIMIT : RAW_LIMIT;
+    int rawLimit = rawLimit(version);
     byte[] raw = new byte[rawLimit + 1];
     int size;
     Inflater inflater = new Inflater(true);
@@ -226,6 +237,7 @@ final class ReplayCodec {
     }
     Reader r = new Reader(ByteBuffer.wrap(raw, 0, size));
     ReplayClip clip = new ReplayClip();
+    clip.localMotion = version >= LOCAL_MOTION;
     clip.name = r.name();
     if (version == PK) clip.pkVictim = r.name();
     clip.test = r.flag();
@@ -236,7 +248,7 @@ final class ReplayCodec {
     for (int i = r.uint(version >= CROWD ? ReplayClip.MAX_LOOKS : ReplayClip.LEGACY_MAX_LOOKS); i > 0; i--)
       clip.looks.add(r.look());
     for (int i = r.uint(maxFrames); i > 0; i--)
-      clip.frames.add(new ReplayClip.Frame(r.uint(clip.duration), r.octet(), r.state()));
+      clip.frames.add(new ReplayClip.Frame(r.uint(clip.duration), r.octet(), r.state(clip.localMotion)));
     if (version >= OVERHEADS) {
       for (int i = r.uint(maxFrames); i > 0; i--) {
         int time = r.uint(clip.duration);
@@ -259,13 +271,21 @@ final class ReplayCodec {
       }
     }
     if (version >= CROWD) r.crowd(clip);
+    if (version >= LOCAL_ARENA) r.arena(clip.arena, clip.duration, version >= LOCAL_OBJECTS);
     check(!r.in.hasRemaining(), "trailing event data");
     validate(clip);
     return clip;
   }
 
+  private static int rawLimit(int version) {
+    return version >= LOCAL_ARENA ? LOCAL_RAW_LIMIT : version >= CROWD ? CROWD_RAW_LIMIT : RAW_LIMIT;
+  }
+
   private static void validate(ReplayClip clip) throws IOException {
     check(clip.duration == ReplayClip.LENGTH || clip.duration == 7000, "invalid replay duration");
+    check(!clip.localMotion || (clip.duration == ReplayClip.LENGTH && clip.pkVictim == null),
+        "invalid local motion replay");
+    validateArena(clip);
     check(clip.name.getBytes(StandardCharsets.UTF_8).length <= 160, "invalid player name");
     check(clip.pkVictim == null || (eligibleForRelay(clip) && clip.bank == null
         && clip.pkVictim.matches("[A-Za-z0-9 _-]{1,12}") && !clip.pkVictim.isBlank()
@@ -294,7 +314,11 @@ final class ReplayCodec {
       previous = frame.time;
       State state = frame.state;
       validateActor(state.actor);
-      if (state.npc != null) validateActor(state.npc.actor);
+      if (state.npc != null) {
+        validateActor(state.npc.actor);
+        check(state.npc.index >= -1 && state.npc.index <= 65535 && state.npc.crowdKey >= -1
+            && state.npc.crowdKey <= 65535, "invalid local NPC identity");
+      }
       check(state.camera[0] >= 0 && state.camera[0] < 2048
           && state.camera[1] >= 0 && state.camera[1] < 2048
           && state.camera[2] >= 500 && state.camera[2] <= 8192, "invalid camera");
@@ -367,6 +391,52 @@ final class ReplayCodec {
   private static void validateActor(ActorData actor) throws IOException {
     check(actor.x >= 0 && actor.x < 16384 && actor.y >= 0 && actor.y < 16384
         && actor.yaw >= 0 && actor.yaw < 2048, "actor outside map");
+    MotionData motion = actor.motion;
+    check(motion == null || (motion.x >= 0 && motion.x < 128 && motion.y >= 0 && motion.y < 128
+        && motion.movement >= -1 && motion.movement <= 65535 && motion.frame >= 0 && motion.frame <= 65535),
+        "invalid local motion sample");
+  }
+
+  private static void validateArena(ReplayClip clip) throws IOException {
+    List<ReplayArena.Frame> frames = clip.arena.frames;
+    check(frames.isEmpty() || (clip.localMotion && frames.size() <= ReplayClip.MAX_FRAMES), "invalid arena size");
+    int last = -1;
+    for (ReplayArena.Frame frame : frames) {
+      check(frame.time > last && frame.time <= clip.duration, "invalid arena time");
+      last = frame.time;
+      ReplayArena.Snapshot state = frame.snapshot;
+      check(state.floor.size() <= ReplayArena.MAX_FLOORS && state.tornadoes.size() <= ReplayArena.MAX_TORNADOES
+          && state.impacts.size() <= ReplayArena.MAX_IMPACTS && state.props.size() <= ReplayArena.MAX_PROPS,
+          "too many visible hazards or scene objects");
+      for (ReplayArena.Floor floor : state.floor) {
+        check(ReplayArena.dangerFloor(floor.id) && floor.x >= 0 && floor.x < 16384 && floor.y >= 0 && floor.y < 16384
+            && floor.type >= 0 && floor.type <= 31 && floor.yaw >= 0 && floor.yaw <= 2047, "invalid arena tile");
+      }
+      for (ReplayArena.Tornado tornado : state.tornadoes) {
+        check(ReplayArena.tornado(tornado.id) && tornado.index >= 0 && tornado.index <= 65535
+            && validLocalPoint(tornado.x, tornado.y) && tornado.yaw >= 0 && tornado.yaw < 2048
+            && tornado.sequence >= -1 && tornado.sequence <= 65535 && tornado.frame >= 0 && tornado.frame <= 65535,
+            "invalid tornado");
+      }
+      for (ReplayArena.Impact impact : state.impacts) {
+        check(validLocalPoint(impact.x, impact.y) && impact.id >= 0 && impact.id <= 65535
+            && impact.frame >= 0 && impact.frame <= 65535 && impact.height >= -4096 && impact.height <= 4096,
+            "invalid impact");
+      }
+      for (ReplayArena.Prop prop : state.props) {
+        ReplayArena.PropKey key = prop.key;
+        check(key.x >= 0 && key.x < 16384 && key.y >= 0 && key.y < 16384 && key.id >= 0
+            && key.id <= MAX_OBJECT_ID && key.type >= 0 && key.type <= 31, "invalid scene object key");
+        check(prop.model >= -1 && prop.model <= MAX_OBJECT_ID && validLocalPoint(prop.x, prop.y)
+            && prop.height >= -16384 && prop.height < 16384 && prop.yaw >= 0 && prop.yaw < 2048
+            && prop.sequence >= -1 && prop.sequence <= 65535 && prop.frame >= 0 && prop.frame <= 65535,
+            "invalid scene object");
+      }
+    }
+  }
+
+  private static boolean validLocalPoint(int x, int y) {
+    return x >= 0 && x < (16384 << 7) && y >= 0 && y < (16384 << 7);
   }
 
   private static void validateIcons(int[][] icons, int max) throws IOException {
@@ -501,7 +571,7 @@ final class ReplayCodec {
       if ((fields & FRAME) != 0) uint(actor.frame);
     }
 
-    void state(State state) {
+    void state(State state, boolean localMotion) {
       actor(state.actor);
       flag(state.npc != null);
       if (state.npc != null) {
@@ -528,6 +598,93 @@ final class ReplayCodec {
         uint(state.shot.duration);
       }
       flag(state.visible);
+      if (localMotion) {
+        motion(state.actor.motion);
+        if (state.npc != null) {
+          motion(state.npc.actor.motion);
+          uint(state.npc.index + 1);
+          uint(state.npc.crowdKey + 1);
+        }
+      }
+    }
+
+    void motion(MotionData motion) {
+      flag(motion != null);
+      if (motion == null) return;
+      octet(motion.x);
+      octet(motion.y);
+      uint(motion.movement + 1);
+      if (motion.movement >= 0) uint(motion.frame);
+      flag(motion.action);
+    }
+
+    void arena(ReplayArena arena, boolean objects) {
+      uint(arena.frames.size());
+      List<ReplayArena.Floor> previous = List.of();
+      List<ReplayArena.Prop> previousProps = List.of();
+      for (ReplayArena.Frame frame : arena.frames) {
+        uint(frame.time);
+        ReplayArena.Snapshot state = frame.snapshot;
+        boolean floorChanged = !state.floor.equals(previous);
+        flag(floorChanged);
+        if (floorChanged) {
+          uint(state.floor.size());
+          for (ReplayArena.Floor floor : state.floor) {
+            uint(floor.x);
+            uint(floor.y);
+            uint(floor.id);
+            octet(floor.type);
+            uint(floor.yaw);
+          }
+          previous = state.floor;
+        }
+        uint(state.tornadoes.size());
+        for (ReplayArena.Tornado tornado : state.tornadoes) {
+          uint(tornado.index);
+          uint(tornado.id);
+          uint(tornado.x);
+          uint(tornado.y);
+          uint(tornado.yaw);
+          uint(tornado.sequence + 1);
+          uint(tornado.frame);
+        }
+        uint(state.impacts.size());
+        for (ReplayArena.Impact impact : state.impacts) {
+          uint(impact.id);
+          uint(impact.x);
+          uint(impact.y);
+          sint(impact.height);
+          uint(impact.frame);
+        }
+        if (objects) {
+          boolean changed = !state.props.equals(previousProps);
+          flag(changed);
+          if (changed) {
+            uint(state.props.size());
+            for (ReplayArena.Prop prop : state.props) {
+              int index = previousProps.indexOf(prop);
+              uint(index + 1);
+              if (index < 0) prop(prop);
+            }
+            previousProps = state.props;
+          }
+        }
+      }
+    }
+
+    void prop(ReplayArena.Prop prop) {
+      uint(prop.key.x);
+      uint(prop.key.y);
+      uint(prop.key.id);
+      octet(prop.key.type);
+      uint(prop.model + 1);
+      if (prop.model < 0) return;
+      uint(prop.x);
+      uint(prop.y);
+      sint(prop.height);
+      uint(prop.yaw);
+      uint(prop.sequence + 1);
+      uint(prop.frame);
     }
 
     void icons(int[][] icons) {
@@ -672,7 +829,7 @@ final class ReplayCodec {
       return new ReplayCrowd.Member(key, model, actor);
     }
 
-    State state() throws IOException {
+    State state(boolean localMotion) throws IOException {
       State state = new State();
       state.actor = actor();
       if (flag()) {
@@ -696,7 +853,65 @@ final class ReplayCodec {
         state.shot.duration = uint(5000);
       }
       state.visible = flag();
+      if (localMotion) {
+        state.actor.motion = motion();
+        if (state.npc != null) {
+          state.npc.actor.motion = motion();
+          state.npc.index = uint(65536) - 1;
+          state.npc.crowdKey = uint(65536) - 1;
+        }
+      }
       return state;
+    }
+
+    MotionData motion() throws IOException {
+      if (!flag()) return null;
+      int x = octet(), y = octet(), movement = uint(65536) - 1;
+      int frame = movement >= 0 ? uint(65535) : 0;
+      return new MotionData(x, y, movement, frame, flag());
+    }
+
+    void arena(ReplayArena arena, int duration, boolean objects) throws IOException {
+      List<ReplayArena.Floor> floor = List.of();
+      List<ReplayArena.Prop> props = List.of();
+      for (int count = uint(ReplayClip.MAX_FRAMES); count > 0; count--) {
+        int time = uint(duration);
+        if (flag()) {
+          List<ReplayArena.Floor> next = new ArrayList<>();
+          for (int n = uint(ReplayArena.MAX_FLOORS); n > 0; n--) {
+            next.add(new ReplayArena.Floor(uint(16383), uint(16383), uint(65535), octet(), uint(2047)));
+          }
+          floor = List.copyOf(next);
+        }
+        List<ReplayArena.Tornado> tornadoes = new ArrayList<>();
+        for (int n = uint(ReplayArena.MAX_TORNADOES); n > 0; n--) {
+          tornadoes.add(new ReplayArena.Tornado(uint(65535), uint(65535), uint((16384 << 7) - 1),
+              uint((16384 << 7) - 1), uint(2047), uint(65536) - 1, uint(65535)));
+        }
+        List<ReplayArena.Impact> impacts = new ArrayList<>();
+        for (int n = uint(ReplayArena.MAX_IMPACTS); n > 0; n--) {
+          impacts.add(new ReplayArena.Impact(uint(65535), uint((16384 << 7) - 1), uint((16384 << 7) - 1),
+              sint16(), uint(65535)));
+        }
+        if (objects && flag()) {
+          List<ReplayArena.Prop> next = new ArrayList<>();
+          for (int n = uint(ReplayArena.MAX_PROPS); n > 0; n--) {
+            int reuse = uint(props.size());
+            next.add(reuse == 0 ? prop() : props.get(reuse - 1));
+          }
+          props = List.copyOf(next);
+        }
+        arena.frames.add(new ReplayArena.Frame(time, new ReplayArena.Snapshot(floor, List.copyOf(tornadoes),
+            List.copyOf(impacts), props)));
+      }
+    }
+
+    ReplayArena.Prop prop() throws IOException {
+      ReplayArena.PropKey key = new ReplayArena.PropKey(uint(16383), uint(16383), uint(MAX_OBJECT_ID), octet());
+      int model = uint(MAX_OBJECT_ID + 1) - 1;
+      if (model < 0) return ReplayArena.Prop.absent(key);
+      return new ReplayArena.Prop(key, model, uint((16384 << 7) - 1), uint((16384 << 7) - 1),
+          sint16(), uint(2047), uint(65536) - 1, uint(65535));
     }
 
     int[][] icons(int max) throws IOException {

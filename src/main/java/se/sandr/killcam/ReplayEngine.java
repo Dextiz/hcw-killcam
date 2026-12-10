@@ -348,6 +348,14 @@ final class ReplayEngine implements AutoCloseable {
       if (reportSize || (!clip.test && !clip.normalWorld))
         recent.remember(clip, data, System.currentTimeMillis(), expiresAt);
       LOG.debug("HCW replay captured in {} event bytes", data.length);
+      if (clip.localMotion && !clip.arena.frames.isEmpty()) {
+        long floor = clip.arena.frames.stream().filter(frame -> !frame.snapshot.floor.isEmpty()).count();
+        long tornadoes = clip.arena.frames.stream().filter(frame -> !frame.snapshot.tornadoes.isEmpty()).count();
+        long impacts = clip.arena.frames.stream().filter(frame -> !frame.snapshot.impacts.isEmpty()).count();
+        long objects = clip.arena.frames.stream().filter(frame -> !frame.snapshot.props.isEmpty()).count();
+        LOG.info("Local arena replay: floor={}, tornado={}, impact={}, object={} snapshots",
+            floor, tornadoes, impacts, objects);
+      }
       if (reportSize) listener.notice(String.format(Locale.ROOT,
           "HCW Kill Cam replay: %,d bytes (%.2f kB).", data.length, data.length / 1000.0));
     } catch (IOException e) {
@@ -526,6 +534,10 @@ final class ReplayEngine implements AutoCloseable {
     }
 
     boolean model(int id, Model model) {
+      return model(id, model, 128, 128, 0);
+    }
+
+    boolean model(int id, Model model, int scaleXZ, int scaleY, int rotationDegrees) {
       if (!active() || model == null) return true;
       int n = model.getVerticesCount(), f = model.getFaceCount();
       if (n > 65536 || f > 100000) return true;
@@ -535,10 +547,13 @@ final class ReplayEngine implements AutoCloseable {
         out.writeInt(n);
         out.writeInt(f);
         float[] x = model.getVerticesX(), y = model.getVerticesY(), z = model.getVerticesZ();
+        float factorXZ = scaleXZ / 128f, factorY = scaleY / 128f;
+        double radians = Math.toRadians(rotationDegrees);
+        float sin = (float) Math.sin(radians), cos = (float) Math.cos(radians);
         for (int i = 0; i < n; i++) {
-          out.writeFloat(x[i]);
-          out.writeFloat(y[i]);
-          out.writeFloat(z[i]);
+          out.writeFloat((x[i] * cos + z[i] * sin) * factorXZ);
+          out.writeFloat(y[i] * factorY);
+          out.writeFloat((z[i] * cos - x[i] * sin) * factorXZ);
         }
         int[] a = model.getFaceIndices1(), b = model.getFaceIndices2(), c = model.getFaceIndices3();
         int[] p = model.getFaceColors1(), q = model.getFaceColors2(), r = model.getFaceColors3();

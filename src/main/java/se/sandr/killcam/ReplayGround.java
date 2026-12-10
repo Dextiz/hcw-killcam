@@ -189,6 +189,17 @@ final class ReplayGround {
     return sw * (1 - v) + heights[corner + 1] * (v - u) + ne * u;
   }
 
+  float contourHeight(float x, float y, boolean below) {
+    x = clamp(x, 0, SIDE - .001f);
+    y = clamp(y, 0, SIDE - .001f);
+    int i = (int) x, j = (int) y;
+    int corner = i * GRID + j;
+    int[] heights = below ? map.lowerHeights : map.heights;
+    float south = mix(heights[corner], heights[corner + GRID], x - i);
+    float north = mix(heights[corner + 1], heights[corner + GRID + 1], x - i);
+    return mix(south, north, y - j);
+  }
+
   static int rgb(float r, float g, float b) {
     return (int) clamp(r, 0, 255) << 16 | (int) clamp(g, 0, 255) << 8 | (int) clamp(b, 0, 255);
   }

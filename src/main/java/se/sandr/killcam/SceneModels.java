@@ -12,13 +12,17 @@ final class SceneModels {
 
   boolean sendMesh(ReplayEngine.Assets assets, int id, Model model) {
     if (model == null) return true;
+    return sendTextures(assets, model) && assets.model(id, model);
+  }
+
+  private boolean sendTextures(ReplayEngine.Assets assets, Model model) {
     short[] faces = model.getFaceTextures();
     if (faces != null) {
       for (short material : faces) {
         if (material != -1 && !sendTexture(assets, material & 65535)) return false;
       }
     }
-    return assets.model(id, model);
+    return true;
   }
 
   boolean sendTexture(ReplayEngine.Assets assets, int texture) {
@@ -42,6 +46,7 @@ final class SceneModels {
   private final Map<Integer, KitDefinition> kits = new HashMap<>();
   private final Map<Integer, ObjectDefinition> objects = new HashMap<>();
   private final Map<CacheRequest.Look, Model> players = new HashMap<>();
+  private final Map<CacheRequest.Look, Map<Long, CacheRequest.Look>> actionLooks = new IdentityHashMap<>();
   private final Map<Integer, Model> npcs = new HashMap<>();
   private final Map<Long, Model> props = new HashMap<>();
   private final Map<Integer, Animation> sequences = new HashMap<>();
@@ -155,6 +160,18 @@ final class SceneModels {
     return model;
   }
 
+  Model player(CacheRequest.Look look, CacheRequest.Pose pose) {
+    if (!pose.action || pose.seq < 0 || look.morph >= 0) return player(look);
+    Animation action = sequences.computeIfAbsent(pose.seq, client::loadAnimation);
+    if (action == null) return player(look);
+    int left = action.getLeftHandItem(), right = action.getRightHandItem();
+    if (left == -1 && right == -1) return player(look);
+    long hands = (long) left << 32 | (right & 0xFFFFFFFFL);
+    CacheRequest.Look animated = actionLooks.computeIfAbsent(look, key -> new HashMap<>())
+        .computeIfAbsent(hands, key -> look.withHandItems(left, right));
+    return player(animated);
+  }
+
   Model npc(int id) {
     if (id < 0) return null;
     if (npcs.containsKey(id)) return npcs.get(id);
@@ -201,6 +218,17 @@ final class SceneModels {
     return m;
   }
 
+  boolean sendProp(ReplayEngine.Assets assets, CacheRequest.Prop prop, boolean waitForCache) {
+    ObjectDefinition definition = object(prop.object);
+    if (definition == null) return !waitForCache;
+    if (objectParts(definition, prop.type) == null) return true;
+    Model model = prop(definition, prop.type);
+    if (model == null) return !waitForCache;
+    AnimationController animation = observedFrame(prop.sequence, prop.frame);
+    if (animation == null && prop.sequence >= 0 && waitForCache) return false;
+    return sendMesh(assets, prop.mesh, animation == null ? model : animation.animate(model));
+  }
+
   Model animate(Model base, int id, int frame, int elapsedMs) {
     if (id < 0) return base;
     Animation anim = sequences.computeIfAbsent(id, client::loadAnimation);
@@ -212,6 +240,12 @@ final class SceneModels {
   }
 
   Model pose(Model base, CacheRequest.Pose pose) {
+    if (pose.observed) {
+      AnimationController primary = observedFrame(pose.seq, pose.frame);
+      AnimationController movement = observedFrame(pose.movement, pose.movementFrame);
+      if (primary != null) return primary.animate(base, movement);
+      return movement == null ? base : movement.animate(base);
+    }
     int step = walkWhenMoving(pose);
     if (step >= 0) {
       if (reportedWalks.add(step))
@@ -236,6 +270,13 @@ final class SceneModels {
     return action.animate(base);
   }
 
+  private AnimationController observedFrame(int id, int frame) {
+    if (id < 0) return null;
+    Animation anim = sequences.computeIfAbsent(id, client::loadAnimation);
+    if (anim == null || anim.getNumFrames() <= 0) return null;
+    return new AnimationController(client, anim).setFrame(Math.min(frame, anim.getNumFrames() - 1));
+  }
+
   private int walkWhenMoving(CacheRequest.Pose pose) {
     if (pose.gait == 0) return -1;
     if (pose.npc < 0) {
@@ -257,7 +298,8 @@ final class SceneModels {
         : def.getWalkingAnimation();
   }
 
-  Model effect(int spot, int elapsedMs) {
+  boolean sendEffect(ReplayEngine.Assets assets, CacheRequest.Effect effect, boolean waitForCache) {
+    int spot = effect.spot;
     SpotAnimDefinition def =
         effectDefinitions.computeIfAbsent(
             spot,
@@ -265,7 +307,7 @@ final class SceneModels {
               byte[] data = config(se.sandr.killcam.cache.ConfigType.SPOTANIM.getId(), id);
               return data == null ? null : new SpotAnimLoader().load(id, data);
             });
-    if (def == null) return null;
+    if (def == null) return !waitForCache;
     Model base =
         effects.computeIfAbsent(
             spot,
@@ -274,10 +316,17 @@ final class SceneModels {
               if (data == null) return null;
               color(data, def.getRecolorToFind(), def.getRecolorToReplace(), false);
               color(data, def.getTextureToFind(), def.getTextureToReplace(), true);
-              data.scale(def.getResizeX(), def.getResizeY(), def.getResizeX());
               return data.light(64 + def.getAmbient(), 850 + def.getContrast(), -30, -50, -30);
             });
-    if (base == null) return null;
-    return animate(base, def.getAnimationId(), 0, elapsedMs);
+    if (base == null) return !waitForCache;
+    Model pose;
+    if (effect.frame >= 0) {
+      AnimationController frame = observedFrame(def.getAnimationId(), effect.frame);
+      pose = frame == null ? base : frame.animate(base);
+    } else {
+      pose = animate(base, def.getAnimationId(), 0, effect.elapsed);
+    }
+    return sendTextures(assets, pose)
+        && assets.model(effect.id, pose, def.getResizeX(), def.getResizeY(), def.getRotaton());
   }
 }

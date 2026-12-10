@@ -1,8 +1,10 @@
 package se.sandr.killcam;
 
 import java.util.Arrays;
+import lombok.AllArgsConstructor;
 import net.runelite.api.ColorTextureOverride;
 import net.runelite.api.PlayerComposition;
+import net.runelite.api.kit.KitType;
 
 /** Local-only description of the assets to resolve on RuneLite's client thread. */
 final class CacheRequest {
@@ -13,6 +15,14 @@ final class CacheRequest {
   int[] hitsplats;
   int[][] overhead_sprites;
   Effect[] effects;
+  Prop[] props = new Prop[0];
+
+  @AllArgsConstructor
+  static final class Prop {
+    final int mesh, object, type, sequence, frame;
+
+    Prop(int mesh, int object, int type) { this(mesh, object, type, -1, 0); }
+  }
 
   static final class TerrainMap {
     int x, y;
@@ -21,11 +31,13 @@ final class CacheRequest {
 
   static final class Effect {
     int id, spot, elapsed;
+    int frame = -1;
   }
 
   static final class Pose {
     int id, look, npc, seq, frame, elapsed, confirmed, gait, gait_elapsed;
-    boolean hold;
+    int movement = -1, movementFrame;
+    boolean hold, observed, action;
   }
 
   static final class Look {
@@ -57,6 +69,36 @@ final class CacheRequest {
       return gender == other.gender && morph == other.morph
           && Arrays.equals(slots, other.slots) && Arrays.equals(colors, other.colors)
           && Arrays.deepEquals(dyes, other.dyes) && Arrays.deepEquals(textures, other.textures);
+    }
+
+    Look withHandItems(int left, int right) {
+      int shield = KitType.SHIELD.getIndex(), weapon = KitType.WEAPON.getIndex();
+      int shieldValue = handEquipment(left), weaponValue = handEquipment(right);
+      boolean replaceShield = shield < slots.length && shieldValue >= 0 && slots[shield] != shieldValue;
+      boolean replaceWeapon = weapon < slots.length && weaponValue >= 0 && slots[weapon] != weaponValue;
+      if (!replaceShield && !replaceWeapon) return this;
+      Look look = new Look();
+      look.gender = gender;
+      look.morph = morph;
+      look.colors = colors;
+      look.slots = slots.clone();
+      look.dyes = dyes.clone();
+      look.textures = textures.clone();
+      if (replaceShield) look.replaceHand(shield, shieldValue);
+      if (replaceWeapon) look.replaceHand(weapon, weaponValue);
+      return look;
+    }
+
+    private static int handEquipment(int itemId) {
+      // Animation exposes item IDs. The cache's empty-slot override is exposed as -512.
+      if (itemId == -1) return -1;
+      return itemId < 0 ? 0 : PlayerComposition.ITEM_OFFSET + itemId;
+    }
+
+    private void replaceHand(int slot, int encodedItem) {
+      slots[slot] = encodedItem;
+      dyes[slot] = null;
+      textures[slot] = null;
     }
   }
 }

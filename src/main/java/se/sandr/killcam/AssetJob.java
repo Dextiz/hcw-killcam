@@ -18,10 +18,10 @@ final class AssetJob implements BooleanSupplier {
   private final long deadline = System.nanoTime() + 18_000_000_000L;
   private boolean ready;
   private int index, mapIndex;
-  private int hitsplatIndex, overheadIndex, effectIndex;
+  private int hitsplatIndex, overheadIndex, effectIndex, propIndex;
   private long next;
   private long spriteDeadline;
-  private long effectDeadline;
+  private long effectDeadline, propDeadline;
 
   AssetJob(Client client, ReplayEngine.Assets assets, CacheRequest r) {
     this.client = client;
@@ -49,7 +49,7 @@ final class AssetJob implements BooleanSupplier {
             if (p.npc >= 0 && crowdNpcs.add(p.npc) && models.npc(p.npc) == null) warm = false;
             continue;
           }
-          Model base = p.look >= 0 ? models.player(request.looks[p.look]) : models.npc(p.npc);
+          Model base = p.look >= 0 ? models.player(request.looks[p.look], p) : models.npc(p.npc);
           if (base == null) {
             warm = false;
             continue;
@@ -82,9 +82,15 @@ final class AssetJob implements BooleanSupplier {
         overheadIndex++;
         if (System.nanoTime() >= slice) return false;
       }
+      while (propIndex < request.props.length) {
+        if (propDeadline == 0) propDeadline = System.nanoTime() + 2_000_000_000L;
+        if (!models.sendProp(assets, request.props[propIndex], System.nanoTime() < propDeadline)) return false;
+        propIndex++;
+        if (System.nanoTime() >= slice) return false;
+      }
       while (index < request.poses.length) {
         CacheRequest.Pose p = request.poses[index];
-        Model base = p.look >= 0 ? models.player(request.looks[p.look]) : models.npc(p.npc);
+        Model base = p.look >= 0 ? models.player(request.looks[p.look], p) : models.npc(p.npc);
         if (!models.sendMesh(assets, p.id, models.pose(base, p))) return false;
         index++;
         if (System.nanoTime() >= slice) return false;
@@ -92,9 +98,7 @@ final class AssetJob implements BooleanSupplier {
       while (effectIndex < request.effects.length) {
         if (effectDeadline == 0) effectDeadline = System.nanoTime() + 2_000_000_000L;
         CacheRequest.Effect effect = request.effects[effectIndex];
-        Model pose = models.effect(effect.spot, effect.elapsed);
-        if (pose == null && System.nanoTime() < effectDeadline) return false;
-        if (pose != null && !models.sendMesh(assets, effect.id, pose)) return false;
+        if (!models.sendEffect(assets, effect, System.nanoTime() < effectDeadline)) return false;
         effectIndex++;
         if (System.nanoTime() >= slice) return false;
       }

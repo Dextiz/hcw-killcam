@@ -17,15 +17,16 @@ final class ReplayMesh {
   private final int topology;
 
   static final class Face {
-    final int a, b, c, material;
+    final int a, b, c, material, transparency;
     final float[][] uv;
     final int[] colors;
 
-    Face(int a, int b, int c, int material, float[][] uv, int[] colors) {
+    Face(int a, int b, int c, int material, int transparency, float[][] uv, int[] colors) {
       this.a = a;
       this.b = b;
       this.c = c;
       this.material = material;
+      this.transparency = transparency;
       this.uv = uv;
       this.colors = colors;
     }
@@ -66,16 +67,17 @@ final class ReplayMesh {
       int a = buffer.getInt(), b = buffer.getInt(), c = buffer.getInt();
       int red = buffer.getInt(), green = buffer.getInt(), blue = buffer.getInt();
       int flags = buffer.getInt(), material = (flags >>> 8) - 1;
+      int transparency = flags & 255;
       float[][] uv = null;
       if (material >= 0) {
         float[] p = vertices[buffer.getInt()], q = vertices[buffer.getInt()], s = vertices[buffer.getInt()];
         uv = textureUv(vertices[a], vertices[b], vertices[c], p, q, s);
       }
-      if (blue == -2 || (flags & 255) > 210) continue;
+      if (blue == -2 || transparency == 255) continue;
       hash = 31 * (31 * (31 * hash + a) + b) + c;
       int first = color(red, material), second = blue < 0 ? first : color(green, material);
       int third = blue < 0 ? first : color(blue, material);
-      visible.add(new Face(a, b, c, material, uv, new int[] {first, second, third}));
+      visible.add(new Face(a, b, c, material, transparency, uv, new int[] {first, second, third}));
     }
     if (buffer.hasRemaining()) throw new IllegalArgumentException("Trailing mesh data");
     faces = visible.toArray(new Face[0]);

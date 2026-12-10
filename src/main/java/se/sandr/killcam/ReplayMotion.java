@@ -12,6 +12,8 @@ final class ReplayMotion {
   static final int EFFECT_STEP = 20;
   static final float ANGLE = (float) Math.PI / 1024;
   private final List<Step> steps = new ArrayList<>();
+  private final ReplayClip clip;
+  private final boolean npc;
 
   private static final class Step {
     final ActorData from, to;
@@ -29,6 +31,8 @@ final class ReplayMotion {
   }
 
   ReplayMotion(ReplayClip clip, boolean npc) {
+    this.clip = clip;
+    this.npc = npc;
     ReplayClip.Frame previous = null;
     int since = 0;
     Step last = null;
@@ -54,7 +58,7 @@ final class ReplayMotion {
           alive = next.state.hp > 0;
         }
       }
-      if (from != null) {
+      if (from != null && from.motion == null && to.motion == null) {
         int tiles = Math.max(Math.abs(from.x - to.x), Math.abs(from.y - to.y));
         if (tiles == 0 && alive) continue;
         if (tiles >= 1 && tiles <= 2 && next.time - a.time <= 700) {
@@ -113,6 +117,17 @@ final class ReplayMotion {
   }
 
   float[] position(int time, ActorData actor, ReplayClip.Location location) {
+    if (actor.motion != null) {
+      int index = clip.frameAt(time);
+      ActorData next = nextObserved(index, actor);
+      float x = actor.preciseX(), y = actor.preciseY();
+      if (next != null) {
+        float t = observedBlend(time, index);
+        x = mix(x, next.preciseX(), t);
+        y = mix(y, next.preciseY(), t);
+      }
+      return new float[] {x - location.x + ReplayGround.RADIUS, y - location.y + ReplayGround.RADIUS};
+    }
     Step step = step(time);
     float x = actor.x, y = actor.y;
     if (step != null) {
@@ -124,6 +139,37 @@ final class ReplayMotion {
     }
     return new float[] {x + ReplayGround.RADIUS + .5f - location.x,
         y + ReplayGround.RADIUS + .5f - location.y};
+  }
+
+  float observedYaw(int time, ActorData actor) {
+    int index = clip.frameAt(time);
+    ActorData next = nextObserved(index, actor);
+    return next == null ? actor.yaw : angle(actor.yaw, next.yaw, observedBlend(time, index));
+  }
+
+  private float observedBlend(int time, int index) {
+    ReplayClip.Frame current = clip.frames.get(index), next = clip.frames.get(index + 1);
+    return (float) (time - current.time) / (next.time - current.time);
+  }
+
+  private ActorData nextObserved(int index, ActorData actor) {
+    if (index + 1 >= clip.frames.size()) return null;
+    ReplayClip.Frame current = clip.frames.get(index), next = clip.frames.get(index + 1);
+    int gap = next.time - current.time;
+    if (gap <= 0 || gap > 620 || !current.state.visible || !next.state.visible
+        || clip.sceneAt(current.time) != clip.sceneAt(next.time)) return null;
+    ActorData other = next.state.actor;
+    if (npc) {
+      NpcData a = current.state.npc, b = next.state.npc;
+      if (a == null || b == null || a.actor != actor || a.index != b.index || a.index < 0 && a.id != b.id)
+        return null;
+      other = b.actor;
+    } else if (current.state.actor != actor) return null;
+    if (other.motion == null) return null;
+    float dx = Math.abs(actor.preciseX() - other.preciseX()), dy = Math.abs(actor.preciseY() - other.preciseY());
+    // A real step can travel up to 16 local units per client cycle.
+    float maximumStep = Math.min(2, Math.max(16, gap * (16f / 20)) / 128);
+    return Math.max(dx, dy) <= maximumStep ? other : null;
   }
 
   static float clamp(float value, float min, float max) {

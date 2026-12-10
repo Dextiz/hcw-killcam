@@ -32,7 +32,7 @@ final class FavoriteReplays {
         var name = FILE.matcher(path.getFileName());
         if (!name.matches() || !path.isFile()) continue;
         try (var input = path.openInputStream()) {
-          byte[] bytes = input.readNBytes(ReplayCodec.CROWD_LIMIT + 1);
+          byte[] bytes = input.readNBytes(ReplayCodec.LOCAL_LIMIT + 1);
           ReplayClip clip = ReplayCodec.decode(bytes);
           result.add(new RecentDeaths.Death(UUID.fromString(name.group(2)), clip, bytes,
               Long.parseLong(name.group(1)), Long.MAX_VALUE, true));

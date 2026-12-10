@@ -18,7 +18,7 @@ final class ReplayClip {
 
   String name;
   String pkVictim;
-  boolean test, normalWorld;
+  boolean test, normalWorld, localMotion;
   int revision, duration = LENGTH;
   ReplayStats stats;
   LocalBankValue.Report bank;
@@ -28,6 +28,7 @@ final class ReplayClip {
   final List<Frame> frames = new ArrayList<>();
   final List<Overheads> overheads = new ArrayList<>();
   final ReplayCrowd crowd = new ReplayCrowd();
+  final ReplayArena arena = new ReplayArena();
   // Used to select the PvP track before encoding. Neither field is written to a replay.
   final Map<Integer, String> combatants = new HashMap<>();
   String killer;

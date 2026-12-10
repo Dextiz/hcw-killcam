@@ -201,6 +201,9 @@ final class ReplayRecorder {
       icons = add(clip, event, start, icons);
       if (expanded) previousCrowd = addCrowd(clip, event, start, previousCrowd);
     }
+    clip.localMotion = marker.sample.devCapture && clip.pkVictim == null && (!clip.arena.frames.isEmpty()
+        || clip.frames.stream().anyMatch(frame -> frame.state.actor.motion != null
+            || frame.state.npc != null && frame.state.npc.actor.motion != null));
     resetCapture();
     if (clip.test || clip.pkVictim != null || confirmedAt == death) {
       confirmedAt = -1;
@@ -219,6 +222,9 @@ final class ReplayRecorder {
     State state = event.state;
     if (event.time < start) state = snapshot(state, state.hp, state.visible, true);
     clip.frames.add(new ReplayClip.Frame(time, outfit, state));
+    if (event.sample.devCapture && clip.pkVictim == null) {
+      clip.arena.observe(time, state.visible ? event.sample.arena : ReplayArena.Snapshot.EMPTY);
+    }
     if (event.sample.overheads.changedFrom(icons)) {
       icons = event.sample.overheads;
       int last = clip.overheads.size() - 1;

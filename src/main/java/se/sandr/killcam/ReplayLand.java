@@ -42,7 +42,7 @@ final class ReplayLand {
   }
 
   static final class Scenery {
-    int id, type, rotation, x, y, templateRotation;
+    int id, type, rotation, x, y, templateRotation, contour = -1;
     double centerX, centerY, shadow;
     Integer mesh;
     boolean absent, below;
@@ -158,6 +158,7 @@ final class ReplayLand {
       }
       p.centerX = startX + p.x + .5 + dx;
       p.centerY = startY + p.y + .5 + dy;
+      p.contour = def.getContouredGround();
       if (def.isShadow() && p.type != 22) {
         float height = 0;
         for (int v = 0; v < model.getVerticesCount(); v++)
@@ -239,13 +240,16 @@ final class ReplayLand {
   }
 
   static final class TerrainProp {
-    final int mesh, yaw;
+    final int mesh, yaw, contour;
+    final ReplayArena.PropKey key;
     final float x, y, shadow;
     final boolean below;
 
-    TerrainProp(Scenery prop) {
+    TerrainProp(Scenery prop, int startX, int startY) {
       mesh = prop.mesh;
+      key = new ReplayArena.PropKey(startX + prop.x, startY + prop.y, prop.id, prop.type);
       yaw = ((prop.rotation + prop.templateRotation) & 3) * 512;
+      contour = prop.contour;
       x = (float) prop.centerX;
       y = (float) prop.centerY;
       shadow = (float) prop.shadow;
@@ -267,7 +271,7 @@ final class ReplayLand {
     t.top = flatten(top);
     t.shape = flatten(shape);
     t.texture = flatten(texture);
-    for (Scenery p : scenery) if (p.mesh != null) t.props.add(new TerrainProp(p));
+    for (Scenery p : scenery) if (p.mesh != null) t.props.add(new TerrainProp(p, startX, startY));
     return t;
   }
 }
