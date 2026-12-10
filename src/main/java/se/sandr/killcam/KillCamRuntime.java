@@ -582,7 +582,7 @@ final class KillCamRuntime {
       ReplayDemo demo = args.length == 1 ? ReplayDemo.named(args[0]) : null;
       if (args.length == 0 || demo != null) worker.playDemo(demo, client.getRevision());
       else client.addChatMessage(ChatMessageType.GAMEMESSAGE, "",
-          "Usage: ::killcamdemo [obor|doom|dragon]", null);
+          "Usage: ::killcamdemo [cg|doom|obor]", null);
       return;
     }
     Player player = client.getLocalPlayer();

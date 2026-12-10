@@ -56,7 +56,7 @@ final class ReplayEngine implements AutoCloseable {
   private long preparing, sceneExpiresAt, nextExpirySweep;
   private boolean dirty;
   private boolean announcePlayback;
-  private ReplayDemo nextDemo = ReplayDemo.OBOR;
+  private ReplayDemo nextDemo = ReplayDemo.first();
 
   private static final class PendingReplay {
     final ReplayClip clip;
@@ -166,7 +166,7 @@ final class ReplayEngine implements AutoCloseable {
   void playLatestDeath(String player, int revision) {
     submit(() -> {
       RecentDeaths.Death death = recent.latest(player, revision, KillCamRuntime.now());
-      if (death == null) openDemo(ReplayDemo.OBOR, revision);
+      if (death == null) openDemo(ReplayDemo.first(), revision);
       else playAgain(death);
     });
   }

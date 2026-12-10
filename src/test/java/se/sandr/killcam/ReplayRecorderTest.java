@@ -25,34 +25,45 @@ public class ReplayRecorderTest {
       engine.playLatestDeath("Fresh account", cacheRevision);
       ReplayClip clip = clips.poll(5, TimeUnit.SECONDS);
       assertNotNull(clip);
-      assertEquals("Obor demo", clip.name);
-      assertEquals(cacheRevision, clip.revision);
-      assertEquals(14_000, clip.duration);
-      assertEquals(50, clip.frames.size());
-      assertEquals(7416, clip.frames.stream().filter(f -> f.state.npc != null).findFirst().get().state.npc.id);
-      assertTrue(clip.frames.stream().anyMatch(frame -> frame.time == 7000 && frame.state.hp == 0));
-      assertEquals(0, clip.frames.get(clip.frameAt(7020)).state.hp);
-      assertEquals(1, clip.sceneChanges.size());
-      assertTrue(clip.test);
-      assertNull(clip.stats);
+      assertEquals("Demo CG", clip.name);
       assertNotNull(frames.poll(5, TimeUnit.SECONDS));
 
-      for (String name : new String[] {"Obor demo", "Doom demo", "Dragon demo", "Obor demo"}) {
+      for (String name : new String[] {"Demo CG", "Demo Doom", "Demo Obor", "Demo CG"}) {
         engine.playDemo(null, cacheRevision);
         clip = clips.poll(5, TimeUnit.SECONDS);
         assertNotNull(clip);
         assertEquals(name, clip.name);
         assertEquals(cacheRevision, clip.revision);
+        assertTrue(clip.test);
         assertNull(clip.bank);
+        assertNull(clip.stats);
         assertFalse(ReplayCodec.eligibleForRelay(clip));
         assertNull(clip.pkVictim);
-        if (!"Obor demo".equals(name)) {
-          assertEquals(14_000, clip.duration);
-          assertTrue(clip.frames.stream().anyMatch(frame -> frame.state.hp == 0));
-          assertFalse(clip.sceneChanges.isEmpty());
-        }
-        if (name.startsWith("Doom")) {
-          assertNotNull(clip.origin.chunks);
+        assertEquals(14_000, clip.duration);
+        assertTrue(clip.frames.stream().anyMatch(frame -> frame.state.hp == 0));
+        assertEquals(1, clip.sceneChanges.size());
+        switch (name) {
+          case "Demo CG":
+            assertTrue(clip.localMotion);
+            assertTrue(clip.frames.stream().anyMatch(frame -> frame.state.npc != null && frame.state.npc.id == 9036));
+            assertTrue(clip.arena.frames.stream().anyMatch(frame -> !frame.snapshot.floor.isEmpty()));
+            assertTrue(clip.arena.frames.stream().anyMatch(frame -> !frame.snapshot.tornadoes.isEmpty()));
+            assertTrue(clip.arena.frames.stream().anyMatch(frame -> !frame.snapshot.props.isEmpty()));
+            break;
+          case "Demo Doom":
+            assertNotNull(clip.origin.chunks);
+            assertTrue(clip.localMotion);
+            assertTrue(clip.frames.stream().anyMatch(frame -> frame.state.npc != null && frame.state.npc.id == 14707));
+            assertTrue(clip.arena.frames.stream().anyMatch(frame -> !frame.snapshot.impacts.isEmpty()));
+            assertTrue(clip.arena.frames.stream().anyMatch(frame -> !frame.snapshot.props.isEmpty()));
+            break;
+          case "Demo Obor":
+            assertEquals(50, clip.frames.size());
+            assertEquals(7416, clip.frames.stream().filter(f -> f.state.npc != null).findFirst().get().state.npc.id);
+            assertEquals(0, clip.frames.get(clip.frameAt(7020)).state.hp);
+            break;
+          default:
+            fail("Unexpected demo " + name);
         }
         frames.clear();
         assertNotNull(frames.poll(5, TimeUnit.SECONDS));
@@ -60,11 +71,14 @@ public class ReplayRecorderTest {
 
       assertNull(ReplayDemo.named("goblin"));
       assertNull(ReplayDemo.named("pk"));
+      assertNull(ReplayDemo.named("dragon"));
+      assertSame(ReplayDemo.GAUNTLET, ReplayDemo.named("cg"));
+      assertSame(ReplayDemo.GAUNTLET, ReplayDemo.named("gauntlet"));
       engine.playDemo(ReplayDemo.named("DOOM"), cacheRevision);
       clip = clips.poll(5, TimeUnit.SECONDS);
       assertNotNull(clip);
-      assertEquals("Doom demo", clip.name);
-      assertTrue(clip.frames.stream().anyMatch(frame -> frame.time == 7000 && frame.state.hp == 0));
+      assertEquals("Demo Doom", clip.name);
+      assertEquals(0, clip.frames.get(clip.frameAt(7020)).state.hp);
       assertFalse(engine.hasRecentDeaths());
     }
   }
