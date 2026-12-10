@@ -12,7 +12,7 @@ import net.runelite.client.util.Text;
 final class DeathBroadcast {
   private static final String NAME = "([a-z0-9 _-]{1,12})";
   private static final Pattern PLAYER_NAME = Pattern.compile(NAME, Pattern.CASE_INSENSITIVE);
-  private static final String LEVEL = "\\s*\\((?:\\d{1,4}|\\d(?:\\.\\d{1,2})?k)\\)";
+  private static final String LEVEL = "\\s*\\((\\d{1,4}|\\d(?:\\.\\d{1,2})?k)\\)";
   private static final Pattern NAMED_KILLER = Pattern.compile(
       "^(.{1,80}?) killed " + NAME + LEVEL + " with (?:a |an )?\\d+ damage hit in \\S[^\\r\\n]*$",
       Pattern.CASE_INSENSITIVE);
@@ -27,17 +27,39 @@ final class DeathBroadcast {
   }
 
   static String player(String plainLine) {
-    Matcher namedKiller = NAMED_KILLER.matcher(plainLine);
-    if (namedKiller.matches()) return namedKiller.group(2).strip();
-    Matcher killed = KILLED.matcher(plainLine);
-    return killed.matches() ? killed.group(1).strip() : null;
+    Death death = parse(plainLine);
+    return death == null ? null : death.player;
   }
 
   static String killer(String plainLine) {
-    Matcher match = NAMED_KILLER.matcher(plainLine);
-    if (!match.matches()) return null;
-    String killer = match.group(1).strip();
-    return PLAYER_NAME.matcher(killer).matches() ? killer : null;
+    Death death = parse(plainLine);
+    return death == null ? null : death.killer;
+  }
+
+  static Death parse(String plainLine) {
+    Matcher named = NAMED_KILLER.matcher(plainLine);
+    if (named.matches()) {
+      String killer = named.group(1).strip();
+      return new Death(named.group(2).strip(), PLAYER_NAME.matcher(killer).matches() ? killer : null, named.group(3));
+    }
+    Matcher killed = KILLED.matcher(plainLine);
+    return killed.matches() ? new Death(killed.group(1).strip(), null, killed.group(2)) : null;
+  }
+
+  static final class Death {
+    final String player, killer;
+    final int totalLevel;
+
+    Death(String player, String killer, String total) {
+      this.player = player;
+      this.killer = killer;
+      totalLevel = total.matches("[0-9]+") ? Integer.parseInt(total) : 0;
+    }
+
+    boolean killedBy(String playerName) {
+      return killer != null && playerName != null
+          && RecentDeaths.playerKey(killer).equals(RecentDeaths.playerKey(playerName));
+    }
   }
 
   static String announcement(ChatMessage event) {

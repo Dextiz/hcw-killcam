@@ -55,9 +55,13 @@ final class ReplayHiscores {
   }
 
   synchronized CompletableFuture<ReplayStats> lookup(ReplayClip clip, boolean online, String viewerName) {
-    if (!online || !ReplayCodec.eligibleForRelay(clip))
+    return lookupPlayer(clip.name, online && ReplayCodec.eligibleForRelay(clip), viewerName);
+  }
+
+  synchronized CompletableFuture<ReplayStats> lookupPlayer(String name, boolean online, String viewerName) {
+    if (!online)
       return CompletableFuture.completedFuture(null);
-    String player = clip.name.replace('\u00a0', ' ').strip();
+    String player = name.replace('\u00a0', ' ').strip();
     String key = RecentDeaths.playerKey(player);
     if (!USERNAME.matcher(player).matches() || viewerName != null && key.equals(RecentDeaths.playerKey(viewerName)))
       return CompletableFuture.completedFuture(null);

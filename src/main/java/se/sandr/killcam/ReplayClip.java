@@ -17,6 +17,7 @@ final class ReplayClip {
   static final int MAX_SCENE_CHANGES = 7;
 
   String name;
+  String pkVictim;
   boolean test, normalWorld;
   int revision, duration = LENGTH;
   ReplayStats stats;
@@ -30,6 +31,8 @@ final class ReplayClip {
   // Used to select the PvP track before encoding. Neither field is written to a replay.
   final Map<Integer, String> combatants = new HashMap<>();
   String killer;
+
+  String deceased() { return pkVictim == null ? name : pkVictim; }
 
   static final class Location {
     final int time, plane, x, y;

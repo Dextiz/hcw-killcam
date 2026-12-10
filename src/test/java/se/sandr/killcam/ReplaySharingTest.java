@@ -128,6 +128,92 @@ public class ReplaySharingTest {
         legacy.length, payload.length);
   }
 
+  @Test public void recordsPkFromTheKillerWithoutSharingTheirBank() throws IOException {
+    ReplayClip local = ReplayFixture.pkClip(243);
+    byte[] data = ReplayCodec.encodeForRelay(local, true);
+    ReplayClip clip = ReplayCodec.decode(data);
+    assertTrue(ReplayCodec.validRelayPayload(clip));
+    assertEquals("HCW Demo", clip.name);
+    assertEquals("Mega Hard", clip.deceased());
+    assertEquals(14_000, clip.duration);
+    assertNull(clip.bank);
+    assertTrue(clip.frames.stream().allMatch(frame -> frame.state.hp == 42));
+    var opponent = clip.crowd.frames.get(0).members[0];
+    assertEquals(2048 + ItemID.ABYSSAL_WHIP, clip.looks.get(~opponent.model).slots[3]);
+    var ordinaryWorld = ReplayFixture.pkSample(ReplayFixture.DEATH, 243);
+    ordinaryWorld.hcw = false;
+    ReplayRecorder recorder = new ReplayRecorder();
+    for (int t = 0; t < ReplayFixture.DEATH; t += 100) recorder.sample(t, ReplayFixture.pkSample(t, 243));
+    assertNull(recorder.forkForPk(ReplayFixture.DEATH, ordinaryWorld, "Mega Hard"));
+    assertNull(recorder.forkForPk(ReplayFixture.DEATH, ReplayFixture.pkSample(ReplayFixture.DEATH, 243), "Other Player"));
+    System.out.printf("PK payload: %d bytes%n", data.length);
+  }
+
+  @Test public void viewerQueuesVerifiedPkWhilePausedAndOpensItOnResume() throws Exception {
+    var stored = new AtomicReference<>(ReplayCodec.encodeForRelay(ReplayFixture.pkClip(243), true));
+    var uploads = new AtomicInteger();
+    var watchedClips = new LinkedBlockingQueue<ReplayClip>();
+    var endpoint = HttpUrl.get("https://relay.example.test/events");
+    try (ReplayEngine viewer = engine(watchedClips)) {
+      viewer.setAutomaticPaused(true);
+      viewer.setRelayMode(client(stored, uploads, true), endpoint, false, false);
+      assertNull(watchedClips.poll(250, TimeUnit.MILLISECONDS));
+      assertFalse(viewer.hasRecentDeaths());
+      viewer.onBroadcast(new ChatMessage(null, ChatMessageType.BROADCAST, "",
+          "HCW Demo killed Mega Hard(1712) with a 4 damage hit in the Wilderness.", "", 101));
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+      while (!viewer.hasRecentDeaths() && System.nanoTime() < deadline) Thread.sleep(10);
+      assertTrue(viewer.hasRecentDeaths());
+      assertNull(watchedClips.poll(250, TimeUnit.MILLISECONDS));
+      viewer.setAutomaticPaused(false);
+      ReplayClip incoming = watchedClips.poll(5, TimeUnit.SECONDS);
+      assertNotNull(incoming);
+      assertEquals("Mega Hard", incoming.deceased());
+      assertEquals(0, uploads.get());
+    }
+  }
+
+  @Test public void deathChatMenuStillFindsTheVictimsClipWhenBothPerspectivesArrive() throws IOException {
+    ReplayClip pk = ReplayFixture.pkClip(243);
+    ReplayClip victim = ReplayFixture.clip(243);
+    victim.name = pk.deceased();
+    var recent = new RecentDeaths();
+    recent.remember(pk, ReplayCodec.encodeForRelay(pk, true), 10_000, RecentDeaths.RETENTION_MS);
+    assertTrue(recent.find(victim.name, 2_000, 243, 15_000).pk);
+    recent.remember(victim, ReplayCodec.encodeForRelay(victim), 11_000, RecentDeaths.RETENTION_MS);
+    var found = recent.find(victim.name, 2_000, 243, 15_000);
+    assertNotNull(found);
+    assertFalse(found.pk);
+    assertEquals(victim.name, ReplayCodec.decode(found.data).name);
+  }
+
+  @Test public void automaticQueueResumesAfterTwoHoursAndDropsClipsOlderThanThreeHours() throws Exception {
+    var clips = new LinkedBlockingQueue<ReplayClip>();
+    try (ReplayEngine viewer = engine(clips)) {
+      viewer.setAutomaticPaused(true);
+      long now = KillCamRuntime.now();
+      recordDeathEndingAt(viewer, "Expired", now - TimeUnit.HOURS.toMillis(4));
+      recordDeathEndingAt(viewer, "Still queued", now - TimeUnit.HOURS.toMillis(2));
+      assertNull(clips.poll(250, TimeUnit.MILLISECONDS));
+      viewer.setAutomaticPaused(false);
+      ReplayClip replay = clips.poll(5, TimeUnit.SECONDS);
+      assertNotNull(replay);
+      assertEquals("Still queued", replay.name);
+      assertNull(viewer.findDeath(replay.name, System.currentTimeMillis(), replay.revision));
+    }
+  }
+
+  private static void recordDeathEndingAt(ReplayEngine engine, String player, long finishedAt) {
+    long deathAt = finishedAt - ReplayClip.AFTER;
+    long start = deathAt - ReplayFixture.DEATH;
+    for (int time = 0; time <= ReplayFixture.DEATH + ReplayClip.AFTER; time += 100) {
+      KillCamRuntime.Sample sample = ReplayFixture.sample(time, 243);
+      sample.name = player;
+      assertTrue(engine.observe(start + time, sample));
+    }
+    assertTrue(engine.confirm(finishedAt, deathAt));
+  }
+
   @Test public void sharesTheSameBankValueWithBothViewersAndKeepsTestsLocal() throws Exception {
     HttpUrl endpoint = HttpUrl.get("https://relay.example.test/events");
     AtomicReference<byte[]> stored = new AtomicReference<>();

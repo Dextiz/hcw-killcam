@@ -5,9 +5,12 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Deque;
+import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -22,7 +25,9 @@ import org.slf4j.LoggerFactory;
 /** Owns capture, playback and rendering on a single JVM worker thread. */
 final class ReplayEngine implements AutoCloseable {
   private static final Logger LOG = LoggerFactory.getLogger(ReplayEngine.class);
-  private static final int MAX_PENDING = 8;
+  private static final int MAX_PENDING = 64;
+  private static final long QUEUE_RETENTION_MS = TimeUnit.HOURS.toMillis(3);
+  private static final int MAX_PK_RECORDINGS = 8;
   private final ScheduledThreadPoolExecutor worker = new ScheduledThreadPoolExecutor(1, task -> {
     Thread t = new Thread(task, "hcw-kill-cam");
     t.setDaemon(true);
@@ -30,14 +35,16 @@ final class ReplayEngine implements AutoCloseable {
   });
   private final AtomicInteger tasks = new AtomicInteger();
   private final ReplayRecorder recorder = new ReplayRecorder();
+  private final List<ReplayRecorder> pkRecorders = new ArrayList<>();
   private final ReplayRaster raster = new ReplayRaster();
   private final RecentDeaths recent = new RecentDeaths();
   private final Deque<PendingReplay> pending = new ArrayDeque<>();
-  private final ReplayAnnouncements<PendingReplay> announcements = new ReplayAnnouncements<>();
+  private final ReplayAnnouncements<IncomingReplay> announcements = new ReplayAnnouncements<>();
   private final Listener listener;
   private final boolean reportSize;
   private volatile ReplayRelay relay;
   private volatile boolean recording = true;
+  private volatile boolean automaticPaused;
   private boolean sending;
   private volatile long modeVersion;
   private volatile boolean closed;
@@ -46,13 +53,32 @@ final class ReplayEngine implements AutoCloseable {
   private int sceneId;
   private long preparing, sceneExpiresAt, nextExpirySweep;
   private boolean dirty;
+  private boolean announcePlayback;
 
   private static final class PendingReplay {
     final ReplayClip clip;
     final long expiresAt;
-    PendingReplay(ReplayClip clip, long expiresAt) {
+    final boolean manual;
+    final CompletableFuture<Boolean> allowed;
+
+    PendingReplay(ReplayClip clip, long expiresAt, boolean manual, CompletableFuture<Boolean> allowed) {
       this.clip = clip;
       this.expiresAt = expiresAt;
+      this.manual = manual;
+      this.allowed = allowed;
+    }
+  }
+
+  private static final class IncomingReplay {
+    final ReplayClip clip;
+    final byte[] data;
+    final long receivedAt, receivedAtMonotonic;
+
+    IncomingReplay(ReplayClip clip, byte[] data, long receivedAt, long receivedAtMonotonic) {
+      this.clip = clip;
+      this.data = data;
+      this.receivedAt = receivedAt;
+      this.receivedAtMonotonic = receivedAtMonotonic;
     }
   }
 
@@ -64,6 +90,9 @@ final class ReplayEngine implements AutoCloseable {
     void death();
     void notice(String message);
     default void incoming(ReplayClip clip, Runnable accept) { accept.run(); }
+    default CompletableFuture<Boolean> acceptsDeath(DeathBroadcast.Death death) {
+      return CompletableFuture.completedFuture(true);
+    }
   }
 
   ReplayEngine(Listener listener) {
@@ -88,6 +117,8 @@ final class ReplayEngine implements AutoCloseable {
     try {
       worker.execute(() -> {
         recorder.reset();
+        pkRecorders.clear();
+        pending.clear();
         announcements.clear();
       });
     } catch (RejectedExecutionException stopped) {
@@ -98,6 +129,8 @@ final class ReplayEngine implements AutoCloseable {
       relay = new ReplayRelay(http, endpoint, data -> submit(() -> receive(data, version)));
     }
   }
+
+  void setAutomaticPaused(boolean paused) { automaticPaused = paused; }
 
   boolean hasRecentDeaths() { return !closed && recent.available(); }
 
@@ -144,14 +177,23 @@ final class ReplayEngine implements AutoCloseable {
   private void prioritize(ReplayClip clip, long expiresAt) {
     if (scene != null) end();
     if (pending.size() >= MAX_PENDING) pending.removeLast();
-    pending.addFirst(new PendingReplay(clip, expiresAt));
+    pending.addFirst(new PendingReplay(clip, expiresAt, true, CompletableFuture.completedFuture(true)));
   }
 
   boolean observe(long now, KillCamRuntime.Sample sample) {
+    return observe(now, sample, null);
+  }
+
+  boolean observe(long now, KillCamRuntime.Sample sample, String pkVictim) {
     long version = modeVersion;
     if (!recording) return false;
     return submit(() -> {
       if (version != modeVersion || !recording) return;
+      for (ReplayRecorder pk : pkRecorders) pk.sample(now, sample);
+      if (pkVictim != null && sending && pkRecorders.size() < MAX_PK_RECORDINGS) {
+        ReplayRecorder pk = recorder.forkForPk(now, sample, pkVictim);
+        if (pk != null) pkRecorders.add(pk);
+      }
       boolean marked = recorder.sample(now, sample);
       if (sample.test && reportSize) {
         listener.notice(marked ? "HCW Kill Cam test marked. Keep fighting for 7 seconds."
@@ -182,6 +224,7 @@ final class ReplayEngine implements AutoCloseable {
     submit(() -> {
       if (version != modeVersion || !recording) return;
       recorder.leave(now);
+      for (ReplayRecorder pk : pkRecorders) pk.leave(now);
       finish(now, version);
     });
   }
@@ -189,6 +232,7 @@ final class ReplayEngine implements AutoCloseable {
   void clear() {
     submit(() -> {
       recorder.reset();
+      pkRecorders.clear();
       recent.clear();
       pending.clear();
       announcements.clear();
@@ -205,17 +249,17 @@ final class ReplayEngine implements AutoCloseable {
   void onBroadcast(ChatMessage event, String localPlayer) {
     if (relay == null) return;
     String line = DeathBroadcast.announcement(event);
-    String player = line == null ? null : DeathBroadcast.player(line);
-    if (player == null) return;
+    DeathBroadcast.Death death = line == null ? null : DeathBroadcast.parse(line);
+    if (death == null) return;
     int timestamp = event.getTimestamp();
     long now = KillCamRuntime.now();
-    String killer = localPlayer != null
-        && RecentDeaths.playerKey(localPlayer).equals(RecentDeaths.playerKey(player)) ? DeathBroadcast.killer(line) : null;
+    boolean ownDeath = localPlayer != null
+        && RecentDeaths.playerKey(localPlayer).equals(RecentDeaths.playerKey(death.player));
     long version = modeVersion;
     submit(() -> {
       if (version != modeVersion) return;
-      if (killer != null) recorder.nameKiller(now, player, killer);
-      showVerified(announcements.announce(player, timestamp, now));
+      if (ownDeath && death.killer != null) recorder.nameKiller(now, death.player, death.killer);
+      showVerified(announcements.announce(death, timestamp, now));
     });
   }
 
@@ -257,7 +301,17 @@ final class ReplayEngine implements AutoCloseable {
   private void finish(long now, long version) {
     if (version != modeVersion || !recording) return;
     ReplayClip clip = recorder.finish(now);
-    if (clip == null) return;
+    if (clip != null) finishClip(clip, now, version);
+    var pendingPk = pkRecorders.iterator();
+    while (pendingPk.hasNext()) {
+      ReplayRecorder recorder = pendingPk.next();
+      ReplayClip pk = recorder.finish(now);
+      if (pk != null) finishClip(pk, now, version);
+      if (!recorder.recordingEvent()) pendingPk.remove();
+    }
+  }
+
+  private void finishClip(ReplayClip clip, long now, long version) {
     long expiresAt = now + RecentDeaths.RETENTION_MS;
     try {
       byte[] data = ReplayCodec.encode(clip);
@@ -271,12 +325,12 @@ final class ReplayEngine implements AutoCloseable {
       if (reportSize) listener.notice("HCW Kill Cam could not measure this replay: " + e.getMessage());
     }
     publish(clip, version);
-    enqueue(clip, expiresAt);
-    if (!clip.test) listener.death();
+    enqueue(clip, now, CompletableFuture.completedFuture(true));
   }
 
   private synchronized void publish(ReplayClip clip, long version) {
     if (closed || version != modeVersion || relay == null || !sending || !ReplayCodec.eligibleForRelay(clip)) return;
+    if (clip.pkVictim != null && !relay.supportsPk()) return;
     try {
       byte[] data = ReplayCodec.encodeForRelay(clip, relay.supportsPvp());
       if (!relay.publish(data, sent -> {
@@ -296,24 +350,28 @@ final class ReplayEngine implements AutoCloseable {
       listener.incoming(clip, () -> submit(() -> {
         if (version != modeVersion) return;
         long now = KillCamRuntime.now();
-        long expiresAt = now + RecentDeaths.RETENTION_MS;
-        recent.remember(clip, data, System.currentTimeMillis(), expiresAt);
-        showVerified(announcements.receive(clip.name, now, new PendingReplay(clip, expiresAt)));
+        long received = System.currentTimeMillis();
+        if (clip.pkVictim == null) recent.remember(clip, data, received, now + RecentDeaths.RETENTION_MS);
+        showVerified(announcements.receive(clip.deceased(), clip.pkVictim == null ? null : clip.name,
+            now, new IncomingReplay(clip, data, received, now)));
       }));
     } catch (IOException e) {
       LOG.debug("Discarded invalid HCW relay replay", e);
     }
   }
 
-  private void showVerified(PendingReplay replay) {
-    if (replay == null) return;
-    enqueue(replay.clip, replay.expiresAt);
-    listener.death();
+  private void showVerified(ReplayAnnouncements.Match<IncomingReplay> match) {
+    if (match == null) return;
+    IncomingReplay replay = match.replay;
+    if (replay.clip.pkVictim != null)
+      recent.remember(replay.clip, replay.data, replay.receivedAt, replay.receivedAtMonotonic + RecentDeaths.RETENTION_MS);
+    enqueue(replay.clip, replay.receivedAtMonotonic, listener.acceptsDeath(match.death).handle((allowed, failure) ->
+        failure == null && Boolean.TRUE.equals(allowed)));
   }
 
-  private void enqueue(ReplayClip clip, long expiresAt) {
+  private void enqueue(ReplayClip clip, long queuedSince, CompletableFuture<Boolean> allowed) {
     if (pending.size() >= MAX_PENDING) pending.removeFirst();
-    pending.addLast(new PendingReplay(clip, expiresAt));
+    pending.addLast(new PendingReplay(clip, queuedSince + QUEUE_RETENTION_MS, false, allowed));
   }
 
   private void tick() {
@@ -328,14 +386,16 @@ final class ReplayEngine implements AutoCloseable {
         nextExpirySweep = now + 1000;
       }
       if (scene != null && sceneExpiresAt <= now) end();
-      pending.removeIf(replay -> replay.expiresAt <= now);
+      pending.removeIf(replay -> replay.expiresAt <= now || Boolean.FALSE.equals(replay.allowed.getNow(null)));
       PendingReplay ready = pending.peekFirst();
+      if (ready != null && (!ready.allowed.isDone() || (automaticPaused && !ready.manual))) ready = null;
       if (playback != null && playback.finished && ready != null) end();
       if (scene == null && ready != null) {
         pending.removeFirst();
         ReplayScene next = new ReplayScene(ready.clip);
         scene = next;
         sceneExpiresAt = ready.expiresAt;
+        announcePlayback = !ready.manual && !ready.clip.test;
         sceneId++;
         preparing = now;
         listener.loadAssets(new Assets(next), next.assets(), next.clip);
@@ -368,6 +428,7 @@ final class ReplayEngine implements AutoCloseable {
     playback = new ReplayPlayback(scene.clip, now);
     dirty = true;
     listener.open(sceneId, scene.clip, cached);
+    if (announcePlayback) listener.death();
   }
 
   private void end() {

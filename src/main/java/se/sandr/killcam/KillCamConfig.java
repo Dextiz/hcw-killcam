@@ -10,16 +10,21 @@ public interface KillCamConfig extends Config {
   String SOUND_VOLUME_KEY = "soundVolume";
   String SHARING_KEY = "automaticDeathSharingAccepted";
   String VIEWER_ONLY_KEY = "viewerOnly";
+  String MINIMUM_TOTAL_LEVEL_KEY = "minimumTotalLevel";
+  String ALL_DEATHS_KEY = "allDeaths";
+  String FRIENDS_DEATHS_KEY = "friendsDeaths";
+  String CLAN_DEATHS_KEY = "clanDeaths";
+  String PAUSE_REPLAYS_KEY = "pauseAutomaticReplays";
   String RELAY_WARNING =
       "This feature submits your IP address to a 3rd-party server not controlled or verified by RuneLite developers";
 
   @ConfigItem(
       keyName = SHARING_KEY,
       name = "Death Replay Sharing",
-      description = "Share your confirmed HCW death replay, name, gear, location and estimated bank value. "
-          + "PvP replays can also show gear, movement, animations and projectiles for up to ten combatants.",
+      description = "Share confirmed HCW deaths and your announced PKs. "
+          + "Replays include names from the announcement, gear, location and gameplay. Your death can include a bank estimate.",
       warning = RELAY_WARNING,
-      position = 2)
+      position = 3)
   default boolean shareDeathReplays() {
     return false;
   }
@@ -29,7 +34,7 @@ public interface KillCamConfig extends Config {
       name = "Viewer only",
       description = "Watch other players’ replays from the relay without capturing or sharing your own gameplay.",
       warning = RELAY_WARNING,
-      position = 3)
+      position = 4)
   default boolean viewerOnly() {
     return false;
   }
@@ -38,7 +43,7 @@ public interface KillCamConfig extends Config {
   @ConfigItem(
       keyName = REPLAY_AREA_KEY,
       name = "Replay size (% of game area)",
-      position = 4,
+      position = 9,
       description =
           "0 uses automatic sizing, capped at 20% of the visible game canvas. Set 1–100 to choose"
               + " your own size.")
@@ -50,7 +55,7 @@ public interface KillCamConfig extends Config {
       keyName = REPLAY_SOUND_KEY,
       name = "Replay sound",
       description = "Choose a game sound or a local WAV, AIFF or AU file to play when your death replay is ready.",
-      position = 0)
+      position = 1)
   default ReplaySound replaySound() {
     return ReplaySound.ICE_BARRAGE;
   }
@@ -60,10 +65,31 @@ public interface KillCamConfig extends Config {
       keyName = SOUND_VOLUME_KEY,
       name = "Sound volume",
       description = "Volume for game sounds and custom replay audio. Set 0 to mute.",
-      position = 1)
+      position = 2)
   default int soundVolume() {
     return 20;
   }
+
+  @Range(min = 0, max = 3000)
+  @ConfigItem(keyName = MINIMUM_TOTAL_LEVEL_KEY, name = "Min Total level",
+      description = "Minimum total level of the player who died. 0 shows every level.", position = 0)
+  default int minimumTotalLevel() { return 0; }
+
+  @ConfigItem(keyName = ALL_DEATHS_KEY, name = "All deaths",
+      description = "Show deaths regardless of friends or clan membership.", position = 5)
+  default boolean allDeaths() { return true; }
+
+  @ConfigItem(keyName = CLAN_DEATHS_KEY, name = "Clan deaths",
+      description = "Show deaths of members of your clan.", position = 6)
+  default boolean clanDeaths() { return false; }
+
+  @ConfigItem(keyName = FRIENDS_DEATHS_KEY, name = "Friend deaths",
+      description = "Show deaths of players on your friends list.", position = 7)
+  default boolean friendsDeaths() { return false; }
+
+  @ConfigItem(keyName = PAUSE_REPLAYS_KEY, name = "Pause automatic replays",
+      description = "Queue new killcams for up to three hours while automatic playback is paused.", position = 8)
+  default boolean pauseAutomaticReplays() { return false; }
 
   enum ReplaySound {
     ICE_BARRAGE("Ice Barrage", SoundEffectID.ICE_BARRAGE_IMPACT),

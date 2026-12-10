@@ -2,6 +2,7 @@ package se.sandr.killcam;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import net.runelite.api.ChatMessageType;
 import net.runelite.api.events.ChatMessage;
@@ -21,15 +22,39 @@ public class DeathBroadcastTest {
 
   @Test public void expiresUnmatchedEventsAndUsesEachAnnouncementOnce() {
     var pending = new ReplayAnnouncements<String>();
-    assertNull(pending.receive("Example", 100, "expired replay"));
-    assertNull(pending.announce("Example", 100, 15_100));
-    assertEquals("fresh replay", pending.receive("Example", 15_101, "fresh replay"));
-    assertNull(pending.receive("Example", 15_102, "duplicate replay"));
-    assertNull(pending.announce("Example", 100, 15_103));
-    assertNull(pending.announce("Other", 101, 15_103));
-    assertNull(pending.receive("Other", 105_103, "expired announcement"));
+    var example = new DeathBroadcast.Death("Example", null, "1000");
+    var other = new DeathBroadcast.Death("Other", null, "1000");
+    assertNull(pending.receive("Example", null, 100, "expired replay"));
+    assertNull(pending.announce(example, 100, 15_100));
+    assertEquals("fresh replay", pending.receive("Example", null, 15_101, "fresh replay").replay);
+    assertNull(pending.receive("Example", null, 15_102, "duplicate replay"));
+    assertNull(pending.announce(example, 100, 15_103));
+    assertNull(pending.announce(other, 101, 15_103));
+    assertNull(pending.receive("Other", null, 105_103, "expired announcement"));
     pending.clear();
-    assertNull(pending.announce("Other", 102, 105_104));
+    assertNull(pending.announce(other, 102, 105_104));
+  }
+
+  @Test public void requiresBothPlayerNamesForAPkReplayAndUsesOnePerspective() {
+    String text = "Dextiz killed Mega Hard(1.7k) with a 4 damage hit in the Wilderness.";
+    var death = DeathBroadcast.parse(DeathBroadcast.announcement(
+        new ChatMessage(null, ChatMessageType.GAMEMESSAGE, "", text, "", 100)));
+    assertEquals("Mega Hard", death.player);
+    assertTrue(death.killedBy("dextiz"));
+    assertEquals(0, death.totalLevel);
+    var exact = DeathBroadcast.parse(DeathBroadcast.announcement(
+        new ChatMessage(null, ChatMessageType.GAMEMESSAGE, "", text.replace("1.7k", "1712"), "", 100)));
+    assertEquals(1712, exact.totalLevel);
+    var pending = new ReplayAnnouncements<String>();
+    assertNull(pending.receive("Mega Hard", "Other Player", 100, "wrong killer"));
+    assertNull(pending.receive("Mega Hard", null, 101, "victim perspective"));
+    assertNull(pending.receive("Mega Hard", "Dextiz", 102, "killer perspective"));
+    assertEquals("killer perspective", pending.announce(death, 100, 103).replay);
+    assertNull(pending.receive("Mega Hard", null, 104, "duplicate"));
+    pending.clear();
+    assertNull(pending.announce(death, 100, 200));
+    assertNull(pending.receive("Mega Hard", "Other Player", 201, "wrong killer"));
+    assertEquals("killer perspective", pending.receive("Mega Hard", "Dextiz", 202, "killer perspective").replay);
   }
 
   @Test public void acceptsTheKaramjaSystemMessageInsteadOfPlayerChat() {

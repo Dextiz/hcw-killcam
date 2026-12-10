@@ -24,7 +24,7 @@ final class ReplayCodec {
   static final int LIMIT = 8192;
   private static final int RAW_LIMIT = 65536;
   private static final int CROWD_LIMIT = 32768, CROWD_RAW_LIMIT = 262144;
-  private static final int BASE = 5, OVERHEADS = 6, BANK = 7, LONG = 8, SCENES = 9, CROWD = 10;
+  private static final int BASE = 5, OVERHEADS = 6, BANK = 7, LONG = 8, SCENES = 9, CROWD = 10, PK = 11;
   private static final int MODEL = 1, POSITION = 2, YAW = 4, SEQUENCE = 8, FRAME = 16;
   private static final int ALL_FIELDS = MODEL | POSITION | YAW | SEQUENCE | FRAME;
 
@@ -47,14 +47,17 @@ final class ReplayCodec {
         // Keep the most relevant tracks if including more would exceed the replay budget.
       }
     }
-    return encode(relayClip(clip, Map.of(), 0));
+    byte[] compact = encode(relayClip(clip, Map.of(), 0));
+    check(compact.length <= LIMIT, "replay exceeds the relay budget");
+    return compact;
   }
 
   private static Map<String, Integer> pvpFighters(ReplayClip clip) {
-    if (clip.killer == null || !clip.combatants.containsValue(clip.killer)) return Map.of();
+    String opponent = clip.pkVictim == null ? clip.killer : RecentDeaths.playerKey(clip.pkVictim);
+    if (opponent == null || !clip.combatants.containsValue(opponent)) return Map.of();
     Map<String, Integer> fighters = new HashMap<>();
-    fighters.put(clip.killer, 0);
-    boolean killerObserved = false;
+    fighters.put(opponent, 0);
+    boolean opponentObserved = false;
     for (int i = clip.crowd.frames.size() - 1; i >= 0; i--) {
       ReplayCrowd.Frame frame = clip.crowd.frames.get(i);
       if (frame.time > ReplayClip.BEFORE) continue;
@@ -62,16 +65,17 @@ final class ReplayCodec {
         if (member.model >= 0) continue;
         String fighter = clip.combatants.get(member.key);
         if (fighter == null) continue;
-        if (clip.killer.equals(fighter)) killerObserved = true;
+        if (opponent.equals(fighter)) opponentObserved = true;
         if (fighters.size() < ReplayCrowd.PLAYER_LIMIT) fighters.putIfAbsent(fighter, fighters.size());
       }
     }
-    return killerObserved ? fighters : Map.of();
+    return opponentObserved ? fighters : Map.of();
   }
 
   private static ReplayClip relayClip(ReplayClip clip, Map<String, Integer> fighters, int count) {
     ReplayClip shared = new ReplayClip();
     shared.name = clip.name;
+    shared.pkVictim = clip.pkVictim;
     shared.revision = clip.revision;
     shared.origin = clip.origin;
     shared.bank = clip.bank;
@@ -134,13 +138,18 @@ final class ReplayCodec {
 
   static byte[] encode(ReplayClip clip) throws IOException {
     validate(clip);
-    int version = !clip.crowd.empty() ? CROWD : clip.duration == ReplayClip.LENGTH
+    int version = clip.pkVictim != null ? PK : !clip.crowd.empty() ? CROWD : clip.duration == ReplayClip.LENGTH
         ? (clip.normalWorld || !clip.sceneChanges.isEmpty() ? SCENES : LONG)
         : (clip.bank != null ? BANK : clip.overheads.isEmpty() ? BASE : OVERHEADS);
     Writer w = new Writer();
     byte[] name = clip.name.getBytes(StandardCharsets.UTF_8);
     w.uint(name.length);
     w.out.write(name);
+    if (version == PK) {
+      byte[] victim = clip.pkVictim.getBytes(StandardCharsets.UTF_8);
+      w.uint(victim.length);
+      w.out.write(victim);
+    }
     w.flag(clip.test);
     w.uint(clip.revision);
     w.octet(clip.origin.plane);
@@ -178,9 +187,9 @@ final class ReplayCodec {
         w.chunks(map.chunks);
       }
     }
-    if (version == CROWD) w.crowd(clip.crowd);
-    int limit = version == CROWD ? CROWD_LIMIT : LIMIT;
-    check(w.out.size() <= (version == CROWD ? CROWD_RAW_LIMIT : RAW_LIMIT), "too many event bytes");
+    if (version >= CROWD) w.crowd(clip.crowd);
+    int limit = version >= CROWD ? CROWD_LIMIT : LIMIT;
+    check(w.out.size() <= (version >= CROWD ? CROWD_RAW_LIMIT : RAW_LIMIT), "too many event bytes");
     Deflater deflater = new Deflater(6, true);
     try {
       deflater.setInput(w.out.toByteArray());
@@ -198,9 +207,9 @@ final class ReplayCodec {
   static ReplayClip decode(byte[] wire) throws IOException {
     check(wire.length > 1 && wire.length <= CROWD_LIMIT, "invalid event length");
     int version = wire[0] & 255;
-    check(version >= BASE && version <= CROWD, "invalid event version");
-    check(version == CROWD || wire.length <= LIMIT, "invalid legacy event length");
-    int rawLimit = version == CROWD ? CROWD_RAW_LIMIT : RAW_LIMIT;
+    check(version >= BASE && version <= PK, "invalid event version");
+    check(version >= CROWD || wire.length <= LIMIT, "invalid legacy event length");
+    int rawLimit = version >= CROWD ? CROWD_RAW_LIMIT : RAW_LIMIT;
     byte[] raw = new byte[rawLimit + 1];
     int size;
     Inflater inflater = new Inflater(true);
@@ -217,12 +226,13 @@ final class ReplayCodec {
     Reader r = new Reader(ByteBuffer.wrap(raw, 0, size));
     ReplayClip clip = new ReplayClip();
     clip.name = r.name();
+    if (version == PK) clip.pkVictim = r.name();
     clip.test = r.flag();
     clip.revision = r.uint(65535);
     clip.origin = r.location(0, r.octet());
     clip.duration = version < LONG ? 7000 : ReplayClip.LENGTH;
     int maxFrames = version < LONG ? 240 : ReplayClip.MAX_FRAMES;
-    for (int i = r.uint(version == CROWD ? ReplayClip.MAX_LOOKS : ReplayClip.LEGACY_MAX_LOOKS); i > 0; i--)
+    for (int i = r.uint(version >= CROWD ? ReplayClip.MAX_LOOKS : ReplayClip.LEGACY_MAX_LOOKS); i > 0; i--)
       clip.looks.add(r.look());
     for (int i = r.uint(maxFrames); i > 0; i--)
       clip.frames.add(new ReplayClip.Frame(r.uint(clip.duration), r.octet(), r.state()));
@@ -247,7 +257,7 @@ final class ReplayCodec {
         clip.sceneChanges.add(new ReplayClip.Location(time, r.octet(), x, y, r.chunks()));
       }
     }
-    if (version == CROWD) r.crowd(clip);
+    if (version >= CROWD) r.crowd(clip);
     check(!r.in.hasRemaining(), "trailing event data");
     validate(clip);
     return clip;
@@ -256,6 +266,10 @@ final class ReplayCodec {
   private static void validate(ReplayClip clip) throws IOException {
     check(clip.duration == ReplayClip.LENGTH || clip.duration == 7000, "invalid replay duration");
     check(clip.name.getBytes(StandardCharsets.UTF_8).length <= 160, "invalid player name");
+    check(clip.pkVictim == null || (eligibleForRelay(clip) && clip.bank == null
+        && clip.pkVictim.matches("[A-Za-z0-9 _-]{1,12}") && !clip.pkVictim.isBlank()
+        && !clip.pkVictim.replace('_', ' ').strip().equalsIgnoreCase(clip.name.replace('_', ' ').strip())),
+        "invalid PK subject");
     check(clip.bank == null || clip.bank.gp >= 0, "invalid bank value");
     validateLocation(clip.origin);
     int marker = clip.duration == ReplayClip.LENGTH ? ReplayClip.BEFORE : 5000;
@@ -285,9 +299,9 @@ final class ReplayCodec {
           && state.camera[2] >= 500 && state.camera[2] <= 8192, "invalid camera");
       check(state.shot == null || (state.shot.duration > 0 && state.shot.duration <= 5000),
           "invalid projectile duration");
-      if (frame.time == marker && (clip.test || state.hp == 0)) marked = true;
+      if (frame.time == marker && (clip.test || clip.pkVictim != null || state.hp == 0)) marked = true;
     }
-    check(marked, "missing death event");
+    check(marked, "missing replay event");
     check(clip.overheads.size() <= maxFrames, "too many overhead events");
     previous = -1;
     for (ReplayClip.Overheads event : clip.overheads) {

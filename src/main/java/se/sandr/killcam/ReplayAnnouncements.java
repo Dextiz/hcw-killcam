@@ -12,27 +12,34 @@ final class ReplayAnnouncements<T> {
   private final Map<String, Announcement> announcements = new LinkedHashMap<>();
   private final Map<String, Waiting<T>> waiting = new LinkedHashMap<>();
 
-  T receive(String player, long now, T replay) {
+  Match<T> receive(String player, String claimedKiller, long now, T replay) {
     expire(now);
     String key = RecentDeaths.playerKey(player);
     Announcement announcement = announcements.get(key);
     if (announcement != null) {
-      if (announcement.used) return null;
+      if (announcement.used || claimedKiller != null && !announcement.death.killedBy(claimedKiller)) return null;
       announcement.used = true;
-      return replay;
+      return new Match<>(announcement.death, replay);
     }
-    if (!waiting.containsKey(key)) put(waiting, key, new Waiting<>(now + REPLAY_WAIT, replay));
+    String candidate = waitingKey(key, claimedKiller);
+    if (!waiting.containsKey(candidate)) put(waiting, candidate, new Waiting<>(now + REPLAY_WAIT, replay));
     return null;
   }
 
-  T announce(String player, int messageTime, long now) {
+  Match<T> announce(DeathBroadcast.Death death, int messageTime, long now) {
     expire(now);
-    String key = RecentDeaths.playerKey(player);
+    String key = RecentDeaths.playerKey(death.player);
     Announcement previous = announcements.get(key);
     if (previous != null && messageTime <= previous.messageTime) return null;
-    Waiting<T> match = waiting.remove(key);
-    put(announcements, key, new Announcement(messageTime, now + ANNOUNCEMENT_WAIT, match != null));
-    return match == null ? null : match.replay;
+    Waiting<T> deathClip = waiting.remove(key);
+    Waiting<T> pkClip = death.killer == null ? null : waiting.remove(waitingKey(key, death.killer));
+    Waiting<T> match = pkClip == null ? deathClip : pkClip;
+    put(announcements, key, new Announcement(death, messageTime, now + ANNOUNCEMENT_WAIT, match != null));
+    return match == null ? null : new Match<>(death, match.replay);
+  }
+
+  private static String waitingKey(String victim, String killer) {
+    return killer == null ? victim : victim + '|' + RecentDeaths.playerKey(killer);
   }
 
   void expire(long now) {
@@ -52,14 +59,26 @@ final class ReplayAnnouncements<T> {
   }
 
   private static final class Announcement {
+    final DeathBroadcast.Death death;
     final int messageTime;
     final long expiresAt;
     boolean used;
 
-    Announcement(int messageTime, long expiresAt, boolean used) {
+    Announcement(DeathBroadcast.Death death, int messageTime, long expiresAt, boolean used) {
+      this.death = death;
       this.messageTime = messageTime;
       this.expiresAt = expiresAt;
       this.used = used;
+    }
+  }
+
+  static final class Match<T> {
+    final DeathBroadcast.Death death;
+    final T replay;
+
+    Match(DeathBroadcast.Death death, T replay) {
+      this.death = death;
+      this.replay = replay;
     }
   }
 

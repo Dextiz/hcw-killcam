@@ -21,15 +21,17 @@ final class RecentDeaths {
     final int revision;
     final long receivedAt;
     final long expiresAt;
+    final boolean pk;
     final ReplayStats stats;
     final byte[] data;
 
     Death(long id, ReplayClip clip, byte[] data, long receivedAt, long expiresAt) {
       this.id = id;
-      player = playerKey(clip.name);
+      player = playerKey(clip.deceased());
       revision = clip.revision;
       this.receivedAt = receivedAt;
       this.expiresAt = expiresAt;
+      pk = clip.pkVictim != null;
       stats = clip.stats;
       this.data = data;
     }
@@ -54,12 +56,19 @@ final class RecentDeaths {
   synchronized Death find(String name, long announcedAt, int revision, long now) {
     expire(now);
     Death match = null;
+    Death pk = null;
+    boolean multiplePk = false;
     for (Death death : deaths) {
       if (death.revision != revision || !death.matches(name, announcedAt)) continue;
-      if (match != null) return null;
-      match = death;
+      if (death.pk) {
+        multiplePk |= pk != null;
+        pk = death;
+      } else {
+        if (match != null) return null;
+        match = death;
+      }
     }
-    return match;
+    return match != null ? match : multiplePk ? null : pk;
   }
 
   synchronized Death latest(String name, int revision, long now) {

@@ -19,6 +19,7 @@ final class ReplayRecorder {
   private boolean left;
   private long confirmedAt = -1, pendingAt = -1;
   private ReplayClip pendingDeath;
+  private String pkVictim;
   private String announcedVictim, announcedKiller;
   private long announcementAt;
 
@@ -62,6 +63,7 @@ final class ReplayRecorder {
   private void resetCapture() {
     history.clear();
     marker = null;
+    pkVictim = null;
     sceneChanges.clear();
     left = false;
   }
@@ -85,6 +87,21 @@ final class ReplayRecorder {
   }
 
   boolean sample(long now, Sample sample) {
+    return sample(now, sample, null);
+  }
+
+  ReplayRecorder forkForPk(long now, Sample sample, String victim) {
+    String key = RecentDeaths.playerKey(victim);
+    boolean observed = history.stream().filter(event -> event.time >= now - ReplayClip.BEFORE)
+        .anyMatch(event -> event.sample.crowd != null && java.util.Arrays.stream(event.sample.crowd)
+            .anyMatch(actor -> actor.combatant != null && key.equals(RecentDeaths.playerKey(actor.combatant))));
+    if (!observed || !sample.hcw) return null;
+    ReplayRecorder pk = new ReplayRecorder();
+    pk.history.addAll(history);
+    return pk.sample(now, sample, victim) ? pk : null;
+  }
+
+  private boolean sample(long now, Sample sample, String victim) {
     boolean normalCapture = sample.hcw || sample.devCapture;
     if (!normalCapture && marker == null) return false;
     Observation last = history.peekLast();
@@ -115,9 +132,12 @@ final class ReplayRecorder {
       left = false;
     }
     if (death) pendingDeath = null;
-    if (marker == null && (death || test)) {
+    if (marker == null && (death || test || victim != null)) {
       Observation earliest = history.peekFirst();
-      if (earliest != null && now - earliest.time >= ReplayClip.BEFORE) marker = event;
+      if (earliest != null && now - earliest.time >= ReplayClip.BEFORE) {
+        marker = event;
+        pkVictim = victim;
+      }
     }
     if (marker == null) {
       long start = now - ReplayClip.BEFORE;
@@ -136,6 +156,8 @@ final class ReplayRecorder {
     return marker == event;
   }
 
+  boolean recordingEvent() { return marker != null; }
+
   ReplayClip finish(long now) {
     if (pendingDeath != null) {
       if (confirmedAt == pendingAt) {
@@ -150,9 +172,10 @@ final class ReplayRecorder {
     long death = marker.time, start = death - ReplayClip.BEFORE, end = death + ReplayClip.AFTER;
     ReplayClip clip = new ReplayClip();
     clip.name = marker.sample.name;
+    clip.pkVictim = pkVictim;
     clip.revision = marker.sample.revision;
     clip.stats = marker.sample.stats;
-    clip.bank = marker.sample.bank;
+    clip.bank = pkVictim == null ? marker.sample.bank : null;
     clip.test = marker.sample.test;
     clip.normalWorld = !marker.sample.hcw;
     clip.origin = marker.location(0);
@@ -179,7 +202,7 @@ final class ReplayRecorder {
       if (expanded) previousCrowd = addCrowd(clip, event, start, previousCrowd);
     }
     resetCapture();
-    if (clip.test || confirmedAt == death) {
+    if (clip.test || clip.pkVictim != null || confirmedAt == death) {
       confirmedAt = -1;
       return withKiller(clip, death);
     }

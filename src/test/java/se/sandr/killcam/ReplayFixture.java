@@ -53,6 +53,33 @@ final class ReplayFixture {
     return clip;
   }
 
+  static KillCamRuntime.Sample pkSample(int time, int revision) {
+    KillCamRuntime.Sample sample = sample(time, revision);
+    sample.death = false;
+    sample.state.hp = 42;
+    sample.bank = new LocalBankValue.Report(500, false);
+    if (time <= DEATH) {
+      CacheRequest.Look opponent = sample(0, revision).look;
+      opponent.slots[3] = 2048 + 4151;
+      sample.crowd = new ReplayCrowd.Observation[] {
+          new ReplayCrowd.Observation(25, -1, opponent, sample.state.npc.actor, "Mega Hard")
+      };
+    }
+    return sample;
+  }
+
+  static ReplayClip pkClip(int revision) {
+    ReplayRecorder recorder = new ReplayRecorder();
+    for (int time = 0; time < DEATH; time += 100) recorder.sample(time, pkSample(time, revision));
+    ReplayRecorder pk = recorder.forkForPk(DEATH, pkSample(DEATH, revision), "Mega Hard");
+    if (pk == null) throw new IllegalStateException("Expected engaged PK victim");
+    for (int time = DEATH + 100; time <= DEATH + ReplayClip.AFTER; time += 100)
+      pk.sample(time, pkSample(time, revision));
+    ReplayClip clip = pk.finish(DEATH + ReplayClip.AFTER);
+    if (clip == null) throw new IllegalStateException("Expected a complete PK replay");
+    return clip;
+  }
+
   static KillCamRuntime.Sample sample(int time, int revision) {
     KillCamRuntime.Sample sample = new KillCamRuntime.Sample();
     sample.world = 300;

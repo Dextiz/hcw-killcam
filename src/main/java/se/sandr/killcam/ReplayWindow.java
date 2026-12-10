@@ -39,6 +39,7 @@ final class ReplayWindow extends JPanel {
   private BufferedImage displayedSkill, displayedBoss, displayedCoins;
   private String bankValue = LocalBankValue.label(null);
   private final JButton play = new ReplayButton();
+  private final JLabel caption = new JLabel(TITLE);
   private final JButton closeButton = new ReplayButton();
 
   private final class ReplayButton extends JButton {
@@ -136,7 +137,6 @@ final class ReplayWindow extends JPanel {
         BorderFactory.createLineBorder(new Color(32, 27, 21)),
         BorderFactory.createLineBorder(new Color(166, 149, 113))));
     getAccessibleContext().setAccessibleName(TITLE);
-    JLabel caption = new JLabel(TITLE);
     caption.setName("replay-title");
     caption.setOpaque(true);
     caption.setBackground(new Color(25, 22, 17));
@@ -247,7 +247,7 @@ final class ReplayWindow extends JPanel {
             int availableTitleWidth = getWidth() - closeSize - titleInsets.left - titleInsets.right;
             Font titleFont = largeTitle;
             while (titleFont.getSize() > MIN_TITLE_FONT_SIZE
-                && caption.getFontMetrics(titleFont).stringWidth(TITLE) > availableTitleWidth) {
+                && caption.getFontMetrics(titleFont).stringWidth(caption.getText()) > availableTitleWidth) {
               titleFont = largeTitle.deriveFont(titleFont.getSize2D() - 4f);
             }
             if (!titleFont.equals(caption.getFont())) caption.setFont(titleFont);
@@ -441,6 +441,8 @@ final class ReplayWindow extends JPanel {
           if (owner == null) return;
           sceneId = id;
           String name = clip.name.replace('\u00a0', ' ').strip();
+          caption.setText(clip.pkVictim == null ? TITLE : TITLE + " · PK");
+          caption.setToolTipText(clip.pkVictim == null ? null : name + " killed " + clip.pkVictim);
           playerName = name.isEmpty() ? "Player" : name;
           displayedProfile = clip.stats;
           displayedSkill = null;

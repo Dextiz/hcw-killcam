@@ -28,11 +28,13 @@ The recorder runs when the plugin is enabled and you play on a Hardcore World. A
 
 The clip records the local player's appearance, movement, camera and health. It can include up to 10 nearby NPCs and 10 other players, with their movements, attack animations and projectiles. RuneLite cache assets provide the scene, equipment, models, hitsplats and overhead icons. The camera and playback controls affect the replay window only.
 
-Replays stay in memory for up to one hour and clear on logout or plugin shutdown. The plugin writes no replay files. It reads total level and highest skill from the local client.
+Replay history stays in memory for up to one hour. History and queued replays clear on logout or plugin shutdown. The plugin writes no replay files. It reads total level and highest skill from the local client.
 
 ## Death replay sharing
 
-**Death Replay Sharing** and **Viewer only** are opt-in modes and are mutually exclusive. Sharing uploads one compact clip after the game confirms the loss of Hardcore status. It includes the sender's character name, equipment, location, gameplay events and estimated bank value. When a game's PvP death message matches a recorded combatant, the shared clip can show gear, movement, animations and projectiles from up to ten other players involved in the fight. The killer's track is prioritized within the replay size limit. Combatant names and bystander tracks stay local. The demo and development test replays never upload, and development builds do not connect to the live relay.
+On first start, choose **Accept sharing** or **Viewer only** in the **Death Replay Sharing** dialog. Closing the dialog leaves both options off. You can turn either option on later in the plugin settings.
+
+**Death Replay Sharing** and **Viewer only** are opt-in modes and are mutually exclusive. Sharing uploads a compact clip when the game confirms the loss of Hardcore status or announces your PvP kill on a Hardcore World. A clip covers seven seconds before and seven seconds after the event. It includes the sender's character name, equipment, location and gameplay events. A clip from the killer's perspective also includes the victim's name. Only a clip of the sender's own death includes their estimated bank value. Shared PvP clips can show gear, movement, animations and projectiles from up to ten other players involved in the fight. The opponent's track is prioritized within the replay size limit. Other combatant names and bystander tracks stay local. The demo and development test replays never upload, and development builds do not connect to the live relay.
 
 The client's estimate comes from the last bank it saw in that session. In sharing mode, the client can download a common price list from the VPS without sending item IDs or quantities. The replay contains only the estimated total and a flag for missing prices. Everyone who receives it sees the same amount beside the coins icon. If the player hasn't opened their bank or the client can't estimate a value, the card displays `null`.
 
@@ -40,7 +42,9 @@ When playing a shared Hardcore Worlds death, clients look up the replay subject'
 
 **Viewer only** lets RuneLite open incoming clips without recording your gameplay or sending your character name. Both online modes connect to our VPS over HTTPS, so it can see the connection's IP address. Viewers connect through the VPS and do not receive each other's addresses. The relay holds a replay in memory for 30 seconds for connected clients to retrieve.
 
-Automatic playback waits for the viewer's RuneLite client to receive a matching death broadcast from the game. It matches the replay subject's name within a short time window and uses each announcement once. Ordinary chat cannot trigger playback.
+Automatic playback waits for the viewer's RuneLite client to receive a matching game broadcast. It matches the deceased player's name and, for a killer's perspective, the killer's name. It uses each announcement once.
+
+**All deaths** is selected by default. Choose **Clan deaths**, **Friend deaths**, or both to show deaths of players in those lists. **Min Total level** filters by the deceased player's total level. **Pause automatic replays** holds up to 64 matching replays for up to three hours. Turn it off to play queued replays in order. You can still open a replay manually from the replay history while automatic playback is paused.
 
 ## Development
 
