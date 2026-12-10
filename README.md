@@ -38,7 +38,7 @@ The plugin redraws the scene inside RuneLite using terrain, models, sprites and 
 
 ### Sharing and privacy
 
-In sharing-enabled builds, **Accept sharing** allows uploads after a confirmed loss of Hardcore status or a PK announced by the game on a Hardcore World. Uploads go through our HTTPS relay and have an 8 KiB payload limit. In local relay tests, a synthetic death replay used 911 bytes and a synthetic PK replay used 956 bytes before HTTP overhead.
+In sharing-enabled builds, **Accept sharing** allows uploads after a confirmed loss of Hardcore status or a PK announced by the game on a Hardcore World. Uploads go through our HTTPS relay. Updated clients and relays support up to 20 KiB (20,480 bytes) of compressed replay data. Compatibility with older releases uses an 8 KiB limit. In local relay tests, a synthetic death replay used 911 bytes, a synthetic PK replay used 956 bytes and a dense ten-fighter replay used 15,836 bytes. These sizes exclude HTTP overhead.
 
 The server sees the connecting IP and receives a randomly generated session ID. **Viewer only** requests shared replays. A shared upload can include character names, gear and location. The author's own death replay can include their estimated bank value. Live autoplay uses a matching in-game death announcement on the viewer's client.
 
