@@ -155,6 +155,7 @@ public class ReplaySharingTest {
     var watchedClips = new LinkedBlockingQueue<ReplayClip>();
     var endpoint = HttpUrl.get("https://relay.example.test/events");
     try (ReplayEngine viewer = engine(watchedClips)) {
+      viewer.setAutomaticEnabled(true);
       viewer.setAutomaticPaused(true);
       viewer.setRelayMode(client(stored, uploads, true), endpoint, false, false);
       assertNull(watchedClips.poll(250, TimeUnit.MILLISECONDS));
@@ -187,9 +188,39 @@ public class ReplaySharingTest {
     assertEquals(victim.name, ReplayCodec.decode(found.data).name);
   }
 
+  @Test public void autoplayRequiresOptInAndReplaysRemainAvailableForManualPlayback() throws Exception {
+    assertFalse(new KillCamConfig() {}.autoPlayDeaths());
+    var clips = new LinkedBlockingQueue<ReplayClip>();
+    var stored = new AtomicReference<>(ReplayCodec.encodeForRelay(ReplayFixture.clip(243)));
+    var endpoint = HttpUrl.get("https://relay.example.test/events");
+    try (ReplayEngine viewer = engine(clips)) {
+      viewer.setRelayMode(client(stored, new AtomicInteger(), true), endpoint, false, false);
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+      while (!viewer.hasRecentDeaths() && System.nanoTime() < deadline) Thread.sleep(10);
+      assertTrue(viewer.hasRecentDeaths());
+      assertTrue(viewer.visibleDeaths().isEmpty());
+
+      viewer.onBroadcast(broadcast(ChatMessageType.BROADCAST, "HCW Demo"));
+      deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+      while (viewer.visibleDeaths().isEmpty() && System.nanoTime() < deadline) Thread.sleep(10);
+      assertEquals(1, viewer.visibleDeaths().size());
+      assertNull(clips.poll(250, TimeUnit.MILLISECONDS));
+      viewer.setAutomaticEnabled(true);
+      assertNull(clips.poll(250, TimeUnit.MILLISECONDS));
+
+      viewer.setAutomaticEnabled(false);
+      viewer.playHistoryDeath(viewer.visibleDeaths().get(0), 244);
+      ReplayClip opened = clips.poll(5, TimeUnit.SECONDS);
+      assertNotNull(opened);
+      assertEquals("HCW Demo", opened.name);
+      assertEquals(244, opened.revision);
+    }
+  }
+
   @Test public void automaticQueueResumesAfterTwoHoursAndDropsClipsOlderThanThreeHours() throws Exception {
     var clips = new LinkedBlockingQueue<ReplayClip>();
     try (ReplayEngine viewer = engine(clips)) {
+      viewer.setAutomaticEnabled(true);
       viewer.setAutomaticPaused(true);
       long now = KillCamRuntime.now();
       recordDeathEndingAt(viewer, "Expired", now - TimeUnit.HOURS.toMillis(4));
@@ -227,6 +258,9 @@ public class ReplaySharingTest {
     try (ReplayEngine shared = engine(senderClips);
          ReplayEngine viewer = engine(watchedClips);
          ReplayEngine otherViewer = engine(otherWatchedClips)) {
+      shared.setAutomaticEnabled(true);
+      viewer.setAutomaticEnabled(true);
+      otherViewer.setAutomaticEnabled(true);
       viewer.setRelayMode(watcher, endpoint, false, false);
       otherViewer.setRelayMode(watcher, endpoint, false, false);
       shared.setRelayMode(sender, endpoint, true, true);

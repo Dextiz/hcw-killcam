@@ -2,7 +2,10 @@ package se.sandr.killcam;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 /** Keeps compact local replays available to the chat menu. */
@@ -12,28 +15,31 @@ final class RecentDeaths {
   private static final long MAX_BROADCAST_DELAY_MS = TimeUnit.SECONDS.toMillis(15);
   private static final int CAPACITY = 512;
   private final Deque<Death> deaths = new ArrayDeque<>();
-  private long sequence;
   private boolean closed;
 
   static final class Death {
-    final long id;
+    final UUID id;
     final String player;
+    final String displayName;
     final int revision;
     final long receivedAt;
     final long expiresAt;
     final boolean pk;
     final ReplayStats stats;
     final byte[] data;
+    volatile boolean visible;
 
-    Death(long id, ReplayClip clip, byte[] data, long receivedAt, long expiresAt) {
+    Death(UUID id, ReplayClip clip, byte[] data, long receivedAt, long expiresAt, boolean visible) {
       this.id = id;
-      player = playerKey(clip.deceased());
+      displayName = clip.deceased();
+      player = playerKey(displayName);
       revision = clip.revision;
       this.receivedAt = receivedAt;
       this.expiresAt = expiresAt;
       pk = clip.pkVictim != null;
       stats = clip.stats;
       this.data = data;
+      this.visible = visible;
     }
 
     boolean matches(String player, long announcedAt) {
@@ -47,10 +53,27 @@ final class RecentDeaths {
     return name.replace('\u00a0', ' ').replace('_', ' ').strip().toLowerCase(Locale.ROOT);
   }
 
-  synchronized void remember(ReplayClip clip, byte[] data, long receivedAt, long expiresAt) {
-    if (closed || clip.test || clip.normalWorld) return;
+  synchronized Death remember(ReplayClip clip, byte[] data, long receivedAt, long expiresAt, boolean visible) {
+    if (closed) return null;
     if (deaths.size() >= CAPACITY) deaths.removeFirst();
-    deaths.addLast(new Death(++sequence, clip, data, receivedAt, expiresAt));
+    Death death = new Death(UUID.randomUUID(), clip, data, receivedAt, expiresAt, visible);
+    deaths.addLast(death);
+    return death;
+  }
+
+  void remember(ReplayClip clip, byte[] data, long receivedAt, long expiresAt) {
+    remember(clip, data, receivedAt, expiresAt, true);
+  }
+
+  synchronized List<Death> visibleDeaths(long now) {
+    expire(now);
+    List<Death> result = new ArrayList<>();
+    var newest = deaths.descendingIterator();
+    while (newest.hasNext()) {
+      Death death = newest.next();
+      if (death.visible) result.add(death);
+    }
+    return result;
   }
 
   synchronized Death find(String name, long announcedAt, int revision, long now) {
@@ -86,9 +109,9 @@ final class RecentDeaths {
     return !deaths.isEmpty();
   }
 
-  synchronized Death get(long id, long now) {
+  synchronized Death get(UUID id, long now) {
     expire(now);
-    for (Death death : deaths) if (death.id == id) return death;
+    for (Death death : deaths) if (death.id.equals(id)) return death;
     return null;
   }
 

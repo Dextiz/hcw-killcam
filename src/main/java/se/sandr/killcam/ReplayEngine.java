@@ -10,6 +10,7 @@ import java.util.Arrays;
 import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -44,6 +45,7 @@ final class ReplayEngine implements AutoCloseable {
   private final boolean reportSize;
   private volatile ReplayRelay relay;
   private volatile boolean recording = true;
+  private volatile boolean automaticEnabled;
   private volatile boolean automaticPaused;
   private boolean sending;
   private volatile long modeVersion;
@@ -54,6 +56,7 @@ final class ReplayEngine implements AutoCloseable {
   private long preparing, sceneExpiresAt, nextExpirySweep;
   private boolean dirty;
   private boolean announcePlayback;
+  private ReplayDemo nextDemo = ReplayDemo.OBOR;
 
   private static final class PendingReplay {
     final ReplayClip clip;
@@ -73,12 +76,15 @@ final class ReplayEngine implements AutoCloseable {
     final ReplayClip clip;
     final byte[] data;
     final long receivedAt, receivedAtMonotonic;
+    final RecentDeaths.Death entry;
 
-    IncomingReplay(ReplayClip clip, byte[] data, long receivedAt, long receivedAtMonotonic) {
+    IncomingReplay(ReplayClip clip, byte[] data, long receivedAt, long receivedAtMonotonic,
+        RecentDeaths.Death entry) {
       this.clip = clip;
       this.data = data;
       this.receivedAt = receivedAt;
       this.receivedAtMonotonic = receivedAtMonotonic;
+      this.entry = entry;
     }
   }
 
@@ -132,43 +138,67 @@ final class ReplayEngine implements AutoCloseable {
 
   void setAutomaticPaused(boolean paused) { automaticPaused = paused; }
 
+  void setAutomaticEnabled(boolean enabled) {
+    automaticEnabled = enabled;
+    if (!enabled) submit(() -> pending.removeIf(replay -> !replay.manual));
+  }
+
   boolean hasRecentDeaths() { return !closed && recent.available(); }
+
+  List<RecentDeaths.Death> visibleDeaths() {
+    return recent.visibleDeaths(KillCamRuntime.now());
+  }
 
   RecentDeaths.Death findDeath(String player, long announcedAt, int revision) {
     return recent.find(player, announcedAt, revision, KillCamRuntime.now());
   }
 
-  void playRecentDeath(long id) {
+  void playRecentDeath(UUID id) {
     submit(() -> playAgain(recent.get(id, KillCamRuntime.now())));
+  }
+
+  void playHistoryDeath(RecentDeaths.Death death, int revision) {
+    submit(() -> {
+      if (death.expiresAt > KillCamRuntime.now()) playAgain(death, revision);
+    });
   }
 
   void playLatestDeath(String player, int revision) {
     submit(() -> {
       RecentDeaths.Death death = recent.latest(player, revision, KillCamRuntime.now());
-      if (death == null) openDemo(revision);
+      if (death == null) openDemo(ReplayDemo.OBOR, revision);
       else playAgain(death);
     });
   }
 
-  void playDemo(int revision) {
-    submit(() -> openDemo(revision));
+  void playDemo(ReplayDemo requested, int revision) {
+    submit(() -> {
+      ReplayDemo selected = requested == null ? nextDemo : requested;
+      if (openDemo(selected, revision)) nextDemo = selected.next();
+    });
   }
 
-  private void openDemo(int revision) {
+  private boolean openDemo(ReplayDemo demo, int revision) {
     try {
-      prioritize(ReplayDemo.load(revision), KillCamRuntime.now() + RecentDeaths.RETENTION_MS);
+      prioritize(demo.load(revision), KillCamRuntime.now() + RecentDeaths.RETENTION_MS);
+      return true;
     } catch (IOException e) {
-      LOG.debug("Could not read the bundled Obor replay", e);
-      listener.notice("HCW Kill Cam could not load the Obor demo.");
+      LOG.debug("Could not read the bundled {} replay", demo, e);
+      listener.notice("HCW Kill Cam could not load the demo.");
+      return false;
     }
   }
 
   private void playAgain(RecentDeaths.Death death) {
-    if (death == null) return;
+    if (death != null) playAgain(death, death.revision);
+  }
+
+  private void playAgain(RecentDeaths.Death death, int revision) {
     try {
       ReplayClip clip = ReplayCodec.decode(death.data);
       clip.stats = death.stats;
-      prioritize(clip, death.expiresAt);
+      clip.revision = revision;
+      prioritize(clip, Math.min(death.expiresAt, KillCamRuntime.now() + RecentDeaths.RETENTION_MS));
     } catch (IOException e) {
       LOG.debug("Could not replay the selected HCW death", e);
     }
@@ -315,7 +345,8 @@ final class ReplayEngine implements AutoCloseable {
     long expiresAt = now + RecentDeaths.RETENTION_MS;
     try {
       byte[] data = ReplayCodec.encode(clip);
-      recent.remember(clip, data, System.currentTimeMillis(), expiresAt);
+      if (reportSize || (!clip.test && !clip.normalWorld))
+        recent.remember(clip, data, System.currentTimeMillis(), expiresAt);
       LOG.debug("HCW replay captured in {} event bytes", data.length);
       if (reportSize) listener.notice(String.format(Locale.ROOT,
           "HCW Kill Cam replay: %,d bytes (%.2f kB).", data.length, data.length / 1000.0));
@@ -351,9 +382,10 @@ final class ReplayEngine implements AutoCloseable {
         if (version != modeVersion) return;
         long now = KillCamRuntime.now();
         long received = System.currentTimeMillis();
-        if (clip.pkVictim == null) recent.remember(clip, data, received, now + RecentDeaths.RETENTION_MS);
+        RecentDeaths.Death entry = clip.pkVictim == null
+            ? recent.remember(clip, data, received, now + RecentDeaths.RETENTION_MS, false) : null;
         showVerified(announcements.receive(clip.deceased(), clip.pkVictim == null ? null : clip.name,
-            now, new IncomingReplay(clip, data, received, now)));
+            now, new IncomingReplay(clip, data, received, now, entry)));
       }));
     } catch (IOException e) {
       LOG.debug("Discarded invalid HCW relay replay", e);
@@ -363,13 +395,19 @@ final class ReplayEngine implements AutoCloseable {
   private void showVerified(ReplayAnnouncements.Match<IncomingReplay> match) {
     if (match == null) return;
     IncomingReplay replay = match.replay;
-    if (replay.clip.pkVictim != null)
-      recent.remember(replay.clip, replay.data, replay.receivedAt, replay.receivedAtMonotonic + RecentDeaths.RETENTION_MS);
-    enqueue(replay.clip, replay.receivedAtMonotonic, listener.acceptsDeath(match.death).handle((allowed, failure) ->
-        failure == null && Boolean.TRUE.equals(allowed)));
+    RecentDeaths.Death entry = replay.clip.pkVictim == null ? replay.entry
+        : recent.remember(replay.clip, replay.data, replay.receivedAt,
+            replay.receivedAtMonotonic + RecentDeaths.RETENTION_MS, false);
+    CompletableFuture<Boolean> allowed = listener.acceptsDeath(match.death).handle((passes, failure) -> {
+      boolean show = failure == null && Boolean.TRUE.equals(passes);
+      if (entry != null && show) entry.visible = true;
+      return show;
+    });
+    enqueue(replay.clip, replay.receivedAtMonotonic, allowed);
   }
 
   private void enqueue(ReplayClip clip, long queuedSince, CompletableFuture<Boolean> allowed) {
+    if (!automaticEnabled) return;
     if (pending.size() >= MAX_PENDING) pending.removeFirst();
     pending.addLast(new PendingReplay(clip, queuedSince + QUEUE_RETENTION_MS, false, allowed));
   }
@@ -388,7 +426,8 @@ final class ReplayEngine implements AutoCloseable {
       if (scene != null && sceneExpiresAt <= now) end();
       pending.removeIf(replay -> replay.expiresAt <= now || Boolean.FALSE.equals(replay.allowed.getNow(null)));
       PendingReplay ready = pending.peekFirst();
-      if (ready != null && (!ready.allowed.isDone() || (automaticPaused && !ready.manual))) ready = null;
+      if (ready != null && (!ready.allowed.isDone()
+          || (!ready.manual && (automaticPaused || !automaticEnabled)))) ready = null;
       if (playback != null && playback.finished && ready != null) end();
       if (scene == null && ready != null) {
         pending.removeFirst();
@@ -459,7 +498,14 @@ final class ReplayEngine implements AutoCloseable {
       });
     }
 
-    boolean ready() { return accept(() -> startPlaying(KillCamRuntime.now())); }
+    boolean ready() { return ready(ReplayRaster.DEFAULT_BRIGHTNESS); }
+
+    boolean ready(double brightness) {
+      return accept(() -> {
+        target.brightness = brightness;
+        startPlaying(KillCamRuntime.now());
+      });
+    }
 
     boolean land(ReplayLand.Terrain map) {
       return accept(() -> target.ground[map.index] = new ReplayGround(map, target.clip.location(map.index)));

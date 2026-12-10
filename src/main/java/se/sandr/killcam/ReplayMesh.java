@@ -130,8 +130,6 @@ final class ReplayMesh {
       case 4: r = x; b = c; break;
       default: r = c; b = x; break;
     }
-    return ReplayGround.rgb(gamma(r + m), gamma(g + m), gamma(b + m));
+    return ReplayGround.rgb(255 * (r + m), 255 * (g + m), 255 * (b + m));
   }
-
-  private static float gamma(float v) { return 255 * (float) Math.pow(ReplayMotion.clamp(v, 0, 1), .82); }
 }

@@ -26,6 +26,7 @@ final class ReplayScene {
   final Map<Integer, ReplayMesh.Texture> textures = new HashMap<>();
   final Map<Integer, ReplayDecoration.Sprite> sprites = new HashMap<>();
   final Map<Integer, ReplaySprites.Style> hitsplats = new HashMap<>();
+  double brightness = ReplayRaster.DEFAULT_BRIGHTNESS;
   private final Map<Integer, CacheRequest.Effect> effects = new LinkedHashMap<>();
   private final List<ReplayMotion.Flight> flights = new ArrayList<>();
   private final int[] poseTimes;
@@ -255,6 +256,7 @@ final class ReplayScene {
     float blend = ReplayMotion.blend(a, b, time);
     ReplayPlayback.Camera camera = playback.camera == null ? camera(time) : playback.camera;
     float x = clamp(xy[0] + camera.x, 0, ReplayGround.SIDE), y = clamp(xy[1] + camera.y, 0, ReplayGround.SIDE);
+    raster.setBrightness(brightness);
     raster.reset(x, y, height(land, x, y) + 95, camera.yaw, camera.pitch, camera.distance);
     if (land != null) {
       raster.ground(land, textures);
@@ -262,12 +264,13 @@ final class ReplayScene {
         raster.contactShadow(land, xy[0], xy[1]);
         if (enemy != null && !crowdVisible) raster.contactShadow(land, enemy[0], enemy[1]);
       }
+      float[][] subject = a.state.visible ? playerDepthSamples(raster, land, xy, time) : null;
       for (ReplayLand.TerrainProp prop : land.map.props) {
         ReplayMesh mesh = meshes.get(prop.mesh);
         if (mesh == null) continue;
         float px = prop.x - location.x + ReplayGround.RADIUS;
         float py = prop.y - location.y + ReplayGround.RADIUS;
-        raster.mesh(mesh, null, 0, textures, px, py, land.height(px, py, prop.below), prop.yaw, 0);
+        raster.scenery(mesh, textures, px, py, land.height(px, py, prop.below), prop.yaw, subject);
       }
     }
     float playerHeight = 175, npcHeight = 175;
@@ -280,7 +283,6 @@ final class ReplayScene {
     }
     if (crowdVisible) drawCrowd(raster, land, time, scene, location, crowdIndex);
     drawFlights(raster, scene, time);
-    raster.brightenScene();
     if (a.state.visible) {
       OverheadData icons = clip.overheadAt(time);
       ReplayDecoration.overheads(raster, sprites, xy, height(land, xy[0], xy[1]) + playerHeight,
@@ -301,6 +303,19 @@ final class ReplayScene {
       bytes[offset++] = (byte) (pixel >> 16);
     }
     return bytes;
+  }
+
+  private float[][] playerDepthSamples(ReplayRaster raster, ReplayGround land, float[] xy, int time) {
+    ReplayMesh pose = meshes.get(poseIndex(time) * 2);
+    float playerHeight = pose == null ? 160 : Math.max(32, pose.height);
+    float base = height(land, xy[0], xy[1]), x = xy[0] * 128, y = xy[1] * 128;
+    return new float[][] {
+        raster.project(x, y, base + playerHeight * .12f),
+        raster.project(x, y, base + playerHeight * .28f),
+        raster.project(x, y, base + playerHeight * .46f),
+        raster.project(x, y, base + playerHeight * .66f),
+        raster.project(x, y, base + playerHeight * .84f)
+    };
   }
 
   private static boolean containsNpc(ReplayCrowd.Frame frame, NpcData npc) {
@@ -355,8 +370,7 @@ final class ReplayScene {
   }
 
   private float actor(ReplayRaster raster, ReplayGround land, int time, boolean npc, float[] xy, float yaw) {
-    int step = Arrays.binarySearch(poseTimes, time);
-    if (step < 0) step = -step - 2;
+    int step = poseIndex(time);
     int id = step * 2 + (npc ? 1 : 0);
     ReplayMesh mesh = meshes.get(id);
     float floor = height(land, xy[0], xy[1]);
@@ -380,6 +394,11 @@ final class ReplayScene {
     }
     raster.mesh(mesh, tween, fraction, textures, xy[0], xy[1], floor, yaw, 0);
     return tween == null ? mesh.height : mix(mesh.height, tween.height, fraction);
+  }
+
+  private int poseIndex(int time) {
+    int index = Arrays.binarySearch(poseTimes, time);
+    return index < 0 ? -index - 2 : index;
   }
 
   private void drawFlights(ReplayRaster raster, int scene, int time) {

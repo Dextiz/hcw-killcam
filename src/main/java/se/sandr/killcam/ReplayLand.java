@@ -8,7 +8,7 @@ import se.sandr.killcam.cache.region.*;
 
 /** Rebuild the recorded map window from JS5 map groups on the receiving client. */
 final class ReplayLand {
-  static final int R = 13, SIZE = R * 2 + 1;
+  private static final int SIZE = ReplayGround.SIDE;
   final SceneModels bank;
   final CacheRequest.TerrainMap request;
   final ReplayEngine.Assets assets;
@@ -34,8 +34,8 @@ final class ReplayLand {
     this.request = request;
     this.assets = assets;
     this.index = index;
-    startX = request.x - R;
-    startY = request.y - R;
+    startX = request.x - ReplayGround.RADIUS;
+    startY = request.y - ReplayGround.RADIUS;
     for (int[] row : floor) Arrays.fill(row, -1);
     for (int[] row : top) Arrays.fill(row, -1);
     for (int[] row : texture) Arrays.fill(row, -1);

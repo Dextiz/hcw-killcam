@@ -7,16 +7,11 @@ import static se.sandr.killcam.ReplayMotion.clamp;
 import static se.sandr.killcam.ReplayMotion.mix;
 
 final class ReplayGround {
-  static final int RADIUS = 13;
+  static final int RADIUS = 20;
   static final int SIDE = 2 * RADIUS + 1;
   static final int GRID = SIDE + 1;
-  private static final float[] GAMMA = new float[256];
   private static final float[][] UV = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
   private static final int[][] FACES = {{0, 1, 2}, {0, 2, 3}};
-
-  static {
-    for (int i = 0; i < GAMMA.length; i++) GAMMA[i] = 255 * (float) Math.pow(i / 255f, .82);
-  }
 
   final List<Triangle> triangles = new ArrayList<>();
   final ReplayLand.Terrain map;
@@ -72,7 +67,7 @@ final class ReplayGround {
     float[] shadows = shadows(location);
     Corner[] grid = new Corner[GRID * GRID];
     float[][] floors = new float[map.floor.length][];
-    for (int i = 0; i < floors.length; i++) floors[i] = gamma(map.floor[i]);
+    for (int i = 0; i < floors.length; i++) floors[i] = rgbChannels(map.floor[i]);
     for (int x = 0; x < GRID; x++) {
       for (int y = 0; y < GRID; y++) {
         float[] rgb = new float[3];
@@ -103,7 +98,7 @@ final class ReplayGround {
         int texture = map.texture[tile];
         boolean overlay = map.top[tile] >= 0 || texture >= 0;
         boolean underlay = map.floor[tile] >= 0;
-        float[] color = map.top[tile] >= 0 ? gamma(map.top[tile]) : new float[] {115, 118, 108};
+        float[] color = map.top[tile] >= 0 ? rgbChannels(map.top[tile]) : new float[] {115, 118, 108};
         for (int[] indices : FACES) {
           Corner a = corners[indices[0]], b = corners[indices[1]], c = corners[indices[2]];
           if (overlay) {
@@ -198,7 +193,7 @@ final class ReplayGround {
     return (int) clamp(r, 0, 255) << 16 | (int) clamp(g, 0, 255) << 8 | (int) clamp(b, 0, 255);
   }
 
-  private static float[] gamma(int rgb) {
-    return new float[] {GAMMA[rgb >> 16 & 255], GAMMA[rgb >> 8 & 255], GAMMA[rgb & 255]};
+  private static float[] rgbChannels(int rgb) {
+    return new float[] {rgb >> 16 & 255, rgb >> 8 & 255, rgb & 255};
   }
 }

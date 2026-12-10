@@ -23,7 +23,8 @@ import se.sandr.killcam.KillCamRuntime.State;
 final class ReplayCodec {
   static final int LIMIT = 8192;
   private static final int RAW_LIMIT = 65536;
-  private static final int CROWD_LIMIT = 32768, CROWD_RAW_LIMIT = 262144;
+  static final int CROWD_LIMIT = 32768;
+  private static final int CROWD_RAW_LIMIT = 262144;
   private static final int BASE = 5, OVERHEADS = 6, BANK = 7, LONG = 8, SCENES = 9, CROWD = 10, PK = 11;
   private static final int MODEL = 1, POSITION = 2, YAW = 4, SEQUENCE = 8, FRAME = 16;
   private static final int ALL_FIELDS = MODEL | POSITION | YAW | SEQUENCE | FRAME;

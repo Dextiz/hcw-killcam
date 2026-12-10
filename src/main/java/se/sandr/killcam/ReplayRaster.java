@@ -9,17 +9,16 @@ import static se.sandr.killcam.ReplayMotion.mix;
 final class ReplayRaster {
   static final int WIDTH = ReplayWindow.WIDTH, HEIGHT = ReplayWindow.HEIGHT;
   static final float FOCAL = 595 * 1.5f;
-  private static final int[] SCENE_BRIGHTNESS = new int[256];
-  static {
-    for (int i = 0; i < SCENE_BRIGHTNESS.length; i++) {
-      SCENE_BRIGHTNESS[i] = (int) Math.round(255 * Math.pow(i / 255.0, 0.84));
-    }
-  }
+  static final double DEFAULT_BRIGHTNESS = .8;
   final int[] rgb = new int[WIDTH * HEIGHT];
   private final float[] depth = new float[rgb.length];
+  private final int[] palette = new int[256];
   private final float[] a = new float[3], b = new float[3], c = new float[3];
   private float[][] projected = new float[0][];
+  private double brightness = Double.NaN;
   private float focusX, focusY, height, sy, cy, sp, cp, distance;
+
+  ReplayRaster() { setBrightness(DEFAULT_BRIGHTNESS); }
 
   void reset(float x, float y, float height, float yaw, float pitch, float distance) {
     Arrays.fill(rgb, 0x242b2a);
@@ -34,12 +33,12 @@ final class ReplayRaster {
     this.distance = distance;
   }
 
-  void brightenScene() {
-    for (int i = 0; i < rgb.length; i++) {
-      int pixel = rgb[i];
-      rgb[i] = SCENE_BRIGHTNESS[pixel >> 16 & 255] << 16
-          | SCENE_BRIGHTNESS[pixel >> 8 & 255] << 8 | SCENE_BRIGHTNESS[pixel & 255];
-    }
+  void setBrightness(double value) {
+    double next = Double.isFinite(value) && value > 0 ? value : DEFAULT_BRIGHTNESS;
+    if (next == brightness) return;
+    brightness = next;
+    for (int i = 0; i < palette.length; i++)
+      palette[i] = (int) Math.round(255 * Math.pow(i / 255.0, brightness));
   }
 
   float[] project(float x, float y, float h) {
@@ -70,6 +69,16 @@ final class ReplayRaster {
 
   void mesh(ReplayMesh mesh, ReplayMesh tween, float blend, Map<Integer, ReplayMesh.Texture> textures,
       float x, float y, float h, float yaw, float tilt) {
+    mesh(mesh, tween, blend, textures, x, y, h, yaw, tilt, null);
+  }
+
+  void scenery(ReplayMesh mesh, Map<Integer, ReplayMesh.Texture> textures, float x, float y, float h,
+      float yaw, float[][] subject) {
+    mesh(mesh, null, 0, textures, x, y, h, yaw, 0, subject);
+  }
+
+  private void mesh(ReplayMesh mesh, ReplayMesh tween, float blend, Map<Integer, ReplayMesh.Texture> textures,
+      float x, float y, float h, float yaw, float tilt, float[][] subject) {
     project(x * 128, y * 128, h, a);
     float radius = tween == null ? mesh.radius : Math.max(mesh.radius, tween.radius);
     float margin = 2 * radius * FOCAL * a[2];
@@ -91,10 +100,37 @@ final class ReplayRaster {
       project(x * 128 + vx * cos + forward * sin, y * 128 + forward * cos - vx * sin,
           h + vz * st - vy * ct, projected[i]);
     }
+    if (subject != null && obscuresSubject(mesh, textures, subject)) return;
     for (ReplayMesh.Face face : mesh.faces) {
       ReplayMesh.Texture texture = face.material < 0 ? null : textures.get(face.material);
       triangle(projected[face.a], projected[face.b], projected[face.c], face.colors, texture, face.uv);
     }
+  }
+
+  private boolean obscuresSubject(ReplayMesh mesh, Map<Integer, ReplayMesh.Texture> textures, float[][] subject) {
+    int coverage = 0;
+    for (ReplayMesh.Face face : mesh.faces) {
+      float[] a = projected[face.a], b = projected[face.b], c = projected[face.c];
+      if (a[2] == 0 || b[2] == 0 || c[2] == 0) continue;
+      float uX = b[1] - c[1], uY = c[0] - b[0], vX = c[1] - a[1], vY = a[0] - c[0];
+      float det = uX * (a[0] - c[0]) + uY * (a[1] - c[1]);
+      if (Math.abs(det) < .01f) continue;
+      float near = Math.max(a[2], Math.max(b[2], c[2]));
+      ReplayMesh.Texture texture = face.material < 0 ? null : textures.get(face.material);
+      for (int i = 0; i < subject.length; i++) {
+        float[] p = subject[i];
+        if ((coverage & (1 << i)) != 0 || p[2] <= 0 || near <= p[2] * 1.02f) continue;
+        float dx = p[0] - c[0], dy = p[1] - c[1];
+        float u = (uX * dx + uY * dy) / det, v = (vX * dx + vY * dy) / det, w = 1 - u - v;
+        if (u < 0 || v < 0 || w < 0) continue;
+        float ua = a[2] * u, vb = b[2] * v, wc = c[2] * w, z = ua + vb + wc;
+        if (z <= p[2] * 1.02f) continue;
+        if (texture != null && sample(texture, face.uv, ua, vb, wc, z) == 0) continue;
+        coverage |= 1 << i;
+        if (Integer.bitCount(coverage) >= 2) return true;
+      }
+    }
+    return false;
   }
 
   private void triangle(float[] a, float[] b, float[] c, int[] colors, ReplayMesh.Texture texture, float[][] uv) {
@@ -121,8 +157,7 @@ final class ReplayRaster {
         if (z <= depth[i]) continue;
         int color;
         if (texture != null) {
-          int pixel = texture.sample((ua * uv[0][0] + vb * uv[1][0] + wc * uv[2][0]) / z,
-              (ua * uv[0][1] + vb * uv[1][1] + wc * uv[2][1]) / z);
+          int pixel = sample(texture, uv, ua, vb, wc, z);
           if (pixel == 0) continue;
           color = darken(pixel, light(ca, cb, cc, 0, u, v, w) / 128);
         } else if (flat) {
@@ -132,9 +167,18 @@ final class ReplayRaster {
               light(ca, cb, cc, 0, u, v, w));
         }
         depth[i] = z;
-        rgb[i] = color;
+        rgb[i] = texture == null ? shade(color) : color;
       }
     }
+  }
+
+  private static int sample(ReplayMesh.Texture texture, float[][] uv, float a, float b, float c, float depth) {
+    return texture.sample((a * uv[0][0] + b * uv[1][0] + c * uv[2][0]) / depth,
+        (a * uv[0][1] + b * uv[1][1] + c * uv[2][1]) / depth);
+  }
+
+  private int shade(int rgb) {
+    return palette[rgb >> 16 & 255] << 16 | palette[rgb >> 8 & 255] << 8 | palette[rgb & 255];
   }
 
   private static float light(int a, int b, int c, int shift, float u, float v, float w) {

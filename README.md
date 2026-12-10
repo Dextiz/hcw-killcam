@@ -12,7 +12,7 @@ https://github.com/user-attachments/assets/cbd9e27e-0387-4878-8d7f-b6c16e8cd544
 
 [Download the 26-second MP4](docs/media/obor-demo.mp4). This recording shows the development build, including the experimental boss and bank stats.
 
-To try the interactive demo after installation, log in on any world and type `::killcamdemo` in RuneLite chat. `::deathreplay` also opens the demo if you have no recent replay. The built-in 639-byte clip contains fourteen seconds of genuine event data from the same fight. It uses a generic player label and contains no bank value.
+To try the interactive demos after installation, log in on any world and type `::killcamdemo` in RuneLite chat. Repeat the command to cycle through Obor, a goblin fight with example overheads, a simulated Wilderness PK, a dragon death, and a recorded death in a delve arena. Add `obor`, `goblin`, `pk`, `dragon`, or `delve` to the command to pick a clip directly. `::deathreplay` opens the Obor demo if you have no recent replay. The demos use generic names and stay local.
 
 ## Playback
 
@@ -28,7 +28,7 @@ The recorder runs when the plugin is enabled and you play on a Hardcore World. A
 
 The clip records the local player's appearance, movement, camera and health. It can include up to 10 nearby NPCs and 10 other players, with their movements, attack animations and projectiles. RuneLite cache assets provide the scene, equipment, models, hitsplats and overhead icons. The camera and playback controls affect the replay window only.
 
-Replay history stays in memory for up to one hour. History and queued replays clear on logout or plugin shutdown. The plugin writes no replay files. It reads total level and highest skill from the local client.
+Replay history stays in memory for up to one hour. History and queued replays clear on logout or plugin shutdown. The star in the **Death replays** sidebar saves the selected clip on this device until you unstar it. Saved clips can contain the same details shown in the replay, including the estimated bank value.
 
 ## Death replay sharing
 
@@ -42,9 +42,11 @@ When playing a shared Hardcore Worlds death, clients look up the replay subject'
 
 **Viewer only** lets RuneLite open incoming clips without recording your gameplay or sending your character name. Both online modes connect to our VPS over HTTPS, so it can see the connection's IP address. Viewers connect through the VPS and do not receive each other's addresses. The relay holds a replay in memory for 30 seconds for connected clients to retrieve.
 
-Automatic playback waits for the viewer's RuneLite client to receive a matching game broadcast. It matches the deceased player's name and, for a killer's perspective, the killer's name. It uses each announcement once.
+When enabled, automatic playback waits for the viewer's RuneLite client to receive a matching game broadcast. It matches the deceased player's name and, for a killer's perspective, the killer's name. It uses each announcement once.
 
-**All deaths** is selected by default. Choose **Clan deaths**, **Friend deaths**, or both to show deaths of players in those lists. **Min Total level** filters by the deceased player's total level. **Pause automatic replays** holds up to 64 matching replays for up to three hours. Turn it off to play queued replays in order. You can still open a replay manually from the replay history while automatic playback is paused.
+**All deaths** is selected by default. Choose **Clan deaths**, **Friend deaths**, or both to show deaths of players in those lists. **Min Total level** filters by the deceased player's total level.
+
+**Auto play deaths** is off by default. Click the death message in chat or click **Play** beside a replay in the **Death replays** sidebar. Use the star beside each replay to save or remove it. Enable **Auto play deaths** in the plugin settings to open new matching replays automatically. **Pause automatic replays** temporarily holds up to 64 matching clips for up to three hours while autoplay is enabled. Turning off autoplay clears that queue. Recent replays remain available in the sidebar for one hour.
 
 ## Development
 

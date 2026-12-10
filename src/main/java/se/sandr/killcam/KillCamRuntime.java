@@ -29,7 +29,10 @@ import net.runelite.client.events.ExternalPluginsChanged;
 import net.runelite.client.events.ProfileChanged;
 import net.runelite.client.game.SpriteManager;
 import net.runelite.client.game.ItemManager;
+import net.runelite.client.ui.ClientToolbar;
+import net.runelite.client.ui.NavigationButton;
 import net.runelite.client.util.Filepath;
+import net.runelite.client.util.ImageUtil;
 import net.runelite.api.widgets.Widget;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
@@ -67,9 +70,12 @@ final class KillCamRuntime {
   @Inject private ItemManager items;
   @Inject private LocalBankValue bankValue;
   @Inject private ReplayHiscores hiscores;
+  @Inject private ClientToolbar toolbar;
   private volatile ReplayEngine engine;
   private volatile ReplayWindow window;
   private volatile CustomReplaySound customSound;
+  private NavigationButton historyButton;
+  private ReplayHistoryPanel history;
   private enum ReplayMode { LOCAL, SHARE, VIEWER_ONLY }
   private volatile ReplayMode replayMode = ReplayMode.LOCAL;
   private boolean writingReplayMode;
@@ -156,11 +162,36 @@ final class KillCamRuntime {
         });
       }
     }, DEVELOPMENT_CAPTURE);
+    engine.setAutomaticEnabled(config.autoPlayDeaths());
     engine.setAutomaticPaused(config.pauseAutomaticReplays());
+    createHistory(engine, pluginDirectory);
     normalizeDeathFilters(null, false);
     restoreReplayMode();
     if (DEVELOPMENT_CAPTURE)
       org.slf4j.LoggerFactory.getLogger(KillCamRuntime.class).info("HCW Kill Cam development capture ready");
+  }
+
+  private void createHistory(ReplayEngine worker, PluginDirectory directory) {
+    SwingUtilities.invokeLater(() -> {
+      if (engine != worker) return;
+      history = new ReplayHistoryPanel(worker, new FavoriteReplays(directory), death -> game.invokeLater(() -> {
+        if (engine != worker) return;
+        if (client.getGameState() == GameState.LOGGED_IN) {
+          worker.playHistoryDeath(death, client.getRevision());
+        } else {
+          SwingUtilities.invokeLater(() -> {
+            if (engine == worker && history != null) history.playbackUnavailable();
+          });
+        }
+      }));
+      historyButton = NavigationButton.builder()
+          .tooltip("HCW Kill Cam")
+          .icon(ImageUtil.resizeImage(ImageUtil.loadImageResource(KillCamRuntime.class, "history-icon.png"), 24, 24))
+          .panel(history)
+          .priority(8)
+          .build();
+      toolbar.addNavigation(historyButton);
+    });
   }
 
   private CompletableFuture<Boolean> showIncomingDeath(ReplayWindow viewer, DeathBroadcast.Death death) {
@@ -339,7 +370,10 @@ final class KillCamRuntime {
   public void onProfileChanged(ProfileChanged e) {
     game.invokeLater(bankValue::stop);
     ReplayEngine worker = engine;
-    if (worker != null) worker.setAutomaticPaused(config.pauseAutomaticReplays());
+    if (worker != null) {
+      worker.setAutomaticEnabled(config.autoPlayDeaths());
+      worker.setAutomaticPaused(config.pauseAutomaticReplays());
+    }
     normalizeDeathFilters(null, false);
     restoreReplayMode();
   }
@@ -360,6 +394,12 @@ final class KillCamRuntime {
     customSound = null;
     if (sound != null) sound.close();
     if (viewer != null) viewer.close();
+    SwingUtilities.invokeLater(() -> {
+      if (historyButton != null) toolbar.removeNavigation(historyButton);
+      if (history != null) history.close();
+      historyButton = null;
+      history = null;
+    });
     game.invokeLater(() -> {
       if (engine == null) {
         bankValue.stop();
@@ -453,6 +493,9 @@ final class KillCamRuntime {
       if (sound != null) sound.stop();
     } else if (KillCamConfig.SHARING_KEY.equals(key) || KillCamConfig.VIEWER_ONLY_KEY.equals(key)) {
       onReplayModeToggle(key, e.getNewValue());
+    } else if (KillCamConfig.AUTO_PLAY_DEATHS_KEY.equals(key)) {
+      ReplayEngine worker = engine;
+      if (worker != null) worker.setAutomaticEnabled(config.autoPlayDeaths());
     } else if (KillCamConfig.PAUSE_REPLAYS_KEY.equals(key)) {
       ReplayEngine worker = engine;
       if (worker != null) worker.setAutomaticPaused(config.pauseAutomaticReplays());
@@ -491,16 +534,22 @@ final class KillCamRuntime {
     for (Widget line : chat.getDynamicChildren()) {
       if (line == null || line.isHidden() || line.getIndex() % 4 != 1
           || !line.getBounds().contains(x, y)) continue;
-      ChatLineBuffer broadcasts = client.getChatLineMap().get(ChatMessageType.BROADCAST.getType());
-      RecentDeaths.Death death = DeathBroadcast.matching(line.getText(), broadcasts, worker, client.getRevision());
+      var messages = client.getChatLineMap();
+      int revision = client.getRevision();
+      RecentDeaths.Death death = DeathBroadcast.matching(line.getText(),
+          messages.get(ChatMessageType.BROADCAST.getType()), worker, revision);
+      if (death == null) death = DeathBroadcast.matching(line.getText(),
+          messages.get(ChatMessageType.GAMEMESSAGE.getType()), worker, revision);
       if (death != null) {
-        long id = death.id;
+        var id = death.id;
         Menu menu = client.getMenu();
         MenuEntry[] entries = menu.getMenuEntries();
         boolean hasAction = Arrays.stream(entries).anyMatch(entry -> entry.getType() != MenuAction.CANCEL);
-        menu.createMenuEntry(hasAction ? Math.min(1, entries.length - 1) : -1)
+        boolean manual = !config.autoPlayDeaths();
+        menu.createMenuEntry(manual || !hasAction ? -1 : Math.min(1, entries.length - 1))
             .setOption("Play Kill Cam")
             .setType(MenuAction.RUNELITE)
+            .setForceLeftClick(manual)
             .onClick(entry -> {
               if (engine == worker) worker.playRecentDeath(id);
             });
@@ -527,7 +576,11 @@ final class KillCamRuntime {
       return;
     }
     if ("killcamdemo".equalsIgnoreCase(event.getCommand())) {
-      worker.playDemo(client.getRevision());
+      String[] args = event.getArguments();
+      ReplayDemo demo = args.length == 1 ? ReplayDemo.named(args[0]) : null;
+      if (args.length == 0 || demo != null) worker.playDemo(demo, client.getRevision());
+      else client.addChatMessage(ChatMessageType.GAMEMESSAGE, "",
+          "Usage: ::killcamdemo [obor|goblin|pk|dragon|delve]", null);
       return;
     }
     Player player = client.getLocalPlayer();
@@ -869,7 +922,8 @@ final class KillCamRuntime {
   public void onActorDeath(ActorDeath e) {
     if (e.getActor() == client.getLocalPlayer()) {
       pendingDeathPlayer = null;
-      observe(null, null, true);
+      boolean ordinaryTest = DEVELOPMENT_CAPTURE && !client.getWorldType().contains(WorldType.HARDCORE_MAIN);
+      observe(null, null, !ordinaryTest, null, ordinaryTest);
     }
   }
 

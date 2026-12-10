@@ -15,6 +15,7 @@ public interface KillCamConfig extends Config {
   String FRIENDS_DEATHS_KEY = "friendsDeaths";
   String CLAN_DEATHS_KEY = "clanDeaths";
   String PAUSE_REPLAYS_KEY = "pauseAutomaticReplays";
+  String AUTO_PLAY_DEATHS_KEY = "autoPlayDeathsOptIn";
   String RELAY_WARNING =
       "This feature submits your IP address to a 3rd-party server not controlled or verified by RuneLite developers";
 
@@ -43,7 +44,7 @@ public interface KillCamConfig extends Config {
   @ConfigItem(
       keyName = REPLAY_AREA_KEY,
       name = "Replay size (% of game area)",
-      position = 9,
+      position = 10,
       description =
           "0 uses automatic sizing, capped at 20% of the visible game canvas. Set 1–100 to choose"
               + " your own size.")
@@ -88,8 +89,13 @@ public interface KillCamConfig extends Config {
   default boolean friendsDeaths() { return false; }
 
   @ConfigItem(keyName = PAUSE_REPLAYS_KEY, name = "Pause automatic replays",
-      description = "Queue new killcams for up to three hours while automatic playback is paused.", position = 8)
+      description = "Queue new killcams for up to three hours while automatic playback is paused.", position = 9)
   default boolean pauseAutomaticReplays() { return false; }
+
+  @ConfigItem(keyName = AUTO_PLAY_DEATHS_KEY, name = "Auto play deaths",
+      description = "Enable automatic playback of matching killcams. Replays can also be opened from chat or the sidebar.",
+      position = 8)
+  default boolean autoPlayDeaths() { return false; }
 
   enum ReplaySound {
     ICE_BARRAGE("Ice Barrage", SoundEffectID.ICE_BARRAGE_IMPACT),

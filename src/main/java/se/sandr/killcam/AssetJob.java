@@ -5,6 +5,7 @@ import java.util.Set;
 import java.util.function.BooleanSupplier;
 import net.runelite.api.Client;
 import net.runelite.api.Model;
+import net.runelite.api.TextureProvider;
 
 /** Only the receiving client's game thread can request RuneLite cache assets and native poses. */
 final class AssetJob implements BooleanSupplier {
@@ -34,7 +35,7 @@ final class AssetJob implements BooleanSupplier {
 
   public boolean getAsBoolean() {
     if (client.getRevision() != request.revision || System.nanoTime() > deadline) {
-      return assets.ready();
+      return finish();
     }
     if (System.nanoTime() < next) return false;
     try {
@@ -101,6 +102,11 @@ final class AssetJob implements BooleanSupplier {
       org.slf4j.LoggerFactory.getLogger(AssetJob.class)
           .warn("Could not read local cache assets", e);
     }
-    return assets.ready();
+    return finish();
+  }
+
+  private boolean finish() {
+    TextureProvider textures = client.getTextureProvider();
+    return assets.ready(textures == null ? ReplayRaster.DEFAULT_BRIGHTNESS : textures.getBrightness());
   }
 }

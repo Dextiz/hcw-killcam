@@ -17,17 +17,34 @@ import se.sandr.killcam.cache.definitions.loaders.MapLoader;
 import se.sandr.killcam.cache.region.Region;
 
 public class ReplayTerrainTest {
+  @Test public void usesRecordedInstanceTilesBeyondTheOldTerrainRadius() {
+    ReplayClip clip = ReplayFixture.clip(243);
+    int x = (clip.origin.x & ~7) | 6;
+    int y = clip.origin.y;
+    int[] chunks = new int[25];
+    Arrays.fill(chunks, -1);
+    chunks[4 * 5 + 2] = (400 << 14) | (400 << 3);
+    clip.origin = new ReplayClip.Location(0, 0, x, y, chunks);
+
+    CacheRequest.TerrainMap map = new ReplayScene(clip).assets().maps[0];
+    int[] outerTile = {3207, 3200 + (y & 7), 0, 0};
+    assertTrue("The recorded tile 17 squares east should be rendered",
+        Arrays.stream(map.tiles).anyMatch(tile -> Arrays.equals(outerTile, tile)));
+    assertEquals(20, ReplayGround.RADIUS);
+  }
+
   @Test public void rendersTheFloorBelowAnUnpaintedBridgeLayer() throws Exception {
     ReplayGround ground = bridgeFloor(true, false);
     ReplayRaster raster = new ReplayRaster();
-    raster.reset(13.5f, 13.5f, 175, 250, 300, 1800);
+    float center = ReplayGround.RADIUS + .5f;
+    raster.reset(center, center, 175, 250, 300, 1800);
     int background = raster.rgb[0];
     raster.ground(ground, Map.of());
     assertTrue("The floor below the transparent bridge should be visible in the replay",
         Arrays.stream(raster.rgb).anyMatch(pixel -> pixel != background));
     assertEquals(64, ground.triangles.get(0).points[0][2], 0);
-    assertEquals(120, ground.height(13.5f, 13.5f), 0);
-    assertEquals(64, ground.height(13.5f, 13.5f, true), 0);
+    assertEquals(120, ground.height(center, center), 0);
+    assertEquals(64, ground.height(center, center, true), 0);
   }
 
   @Test public void leavesATransparentBridgeWithNoFloorBelowEmpty() throws Exception {
@@ -36,8 +53,9 @@ public class ReplayTerrainTest {
 
   @Test public void keepsAVisibleUpperFloorOnABridge() throws Exception {
     ReplayGround ground = bridgeFloor(true, true);
-    assertEquals(0x224466, ground.map.top[13 * ReplayGround.SIDE + 13]);
-    assertEquals(-1, ground.map.floor[13 * ReplayGround.SIDE + 13]);
+    int center = ReplayGround.RADIUS * ReplayGround.SIDE + ReplayGround.RADIUS;
+    assertEquals(0x224466, ground.map.top[center]);
+    assertEquals(-1, ground.map.floor[center]);
   }
 
   @Test public void collectsFloorModelsOnTheLowerPlaneUnderTransparentBridges() throws Exception {

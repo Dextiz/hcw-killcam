@@ -7,7 +7,7 @@ import java.util.concurrent.TimeUnit;
 import org.junit.Test;
 
 public class ReplayRecorderTest {
-  @Test public void bundledOborDemoOpensAndRendersWithoutARecordedDeath() throws Exception {
+  @Test public void bundledDemosOpenAndRenderWithoutARecordedDeath() throws Exception {
     int cacheRevision = 244;
     var clips = new LinkedBlockingQueue<ReplayClip>();
     var frames = new LinkedBlockingQueue<byte[]>();
@@ -36,6 +36,40 @@ public class ReplayRecorderTest {
       assertTrue(clip.test);
       assertNull(clip.stats);
       assertNotNull(frames.poll(5, TimeUnit.SECONDS));
+
+      for (String name : new String[] {"Obor demo", "Goblin demo", "PK demo", "Dragon demo", "Delve demo", "Obor demo"}) {
+        engine.playDemo(null, cacheRevision);
+        clip = clips.poll(5, TimeUnit.SECONDS);
+        assertNotNull(clip);
+        assertEquals(name, clip.name);
+        assertEquals(cacheRevision, clip.revision);
+        assertNull(clip.bank);
+        assertFalse(ReplayCodec.eligibleForRelay(clip));
+        if ("Goblin demo".equals(name)) assertFalse(clip.overheads.isEmpty());
+        if ("PK demo".equals(name)) {
+          assertEquals("Demo Rival", clip.pkVictim);
+          assertFalse(clip.crowd.frames.isEmpty());
+          assertFalse(clip.crowd.shots.isEmpty());
+        }
+        if ("Dragon demo".equals(name)) {
+          assertEquals(14_000, clip.duration);
+          assertTrue(clip.frames.stream().anyMatch(frame -> frame.state.hp == 0));
+          assertFalse(clip.sceneChanges.isEmpty());
+        }
+        if ("Delve demo".equals(name)) {
+          assertEquals(14_000, clip.duration);
+          assertNotNull(clip.origin.chunks);
+          assertTrue(clip.frames.stream().anyMatch(frame -> frame.state.hp == 0));
+          assertFalse(clip.sceneChanges.isEmpty());
+        }
+        frames.clear();
+        assertNotNull(frames.poll(5, TimeUnit.SECONDS));
+      }
+
+      engine.playDemo(ReplayDemo.named("PK"), cacheRevision);
+      clip = clips.poll(5, TimeUnit.SECONDS);
+      assertNotNull(clip);
+      assertEquals("PK demo", clip.name);
       assertFalse(engine.hasRecentDeaths());
     }
   }
