@@ -47,6 +47,16 @@ public class ReplayTerrainTest {
     assertEquals(64, ground.height(center, center, true), 0);
   }
 
+  @Test public void rendersTheAvailableFloorWhenAnAdjacentMapGroupIsAbsent() throws Exception {
+    ReplayLand land = bridgeLand(true, false, false, true);
+    ReplayGround ground = new ReplayGround(land.terrain(),
+        new ReplayClip.Location(0, 0, land.request.x, land.request.y, null));
+    assertTrue("The available map group should still render", !ground.triangles.isEmpty());
+    int center = ReplayGround.RADIUS * ReplayGround.SIDE + ReplayGround.RADIUS;
+    assertTrue(ground.map.floor[center] >= 0);
+    assertEquals(-1, ground.map.floor[ReplayGround.RADIUS]);
+  }
+
   @Test public void leavesATransparentBridgeWithNoFloorBelowEmpty() throws Exception {
     assertTrue(bridgeFloor(false, false).triangles.isEmpty());
   }
@@ -74,6 +84,11 @@ public class ReplayTerrainTest {
   }
 
   private static ReplayLand bridgeLand(boolean lowerFloor, boolean opaqueUpper, boolean floorModel) throws IOException {
+    return bridgeLand(lowerFloor, opaqueUpper, floorModel, false);
+  }
+
+  private static ReplayLand bridgeLand(boolean lowerFloor, boolean opaqueUpper, boolean floorModel,
+      boolean missingWest) throws IOException {
     ByteArrayOutputStream archive = new ByteArrayOutputStream();
     DataOutputStream bytes = new DataOutputStream(archive);
     for (int plane = 0; plane < Region.Z; plane++) {
@@ -96,7 +111,15 @@ public class ReplayTerrainTest {
         .putShort((short) (32768 + (32 << 6) + 32 + 1)).put((byte) (10 << 2)).putShort((short) 0).array()
         : new byte[] {0};
     IndexDataBase maps = (IndexDataBase) Proxy.newProxyInstance(IndexDataBase.class.getClassLoader(),
-        new Class<?>[] {IndexDataBase.class}, (proxy, method, args) -> (int) args[1] == 0 ? map : locations);
+        new Class<?>[] {IndexDataBase.class}, (proxy, method, args) -> {
+          boolean missing = missingWest && ((int) args[0] >> 8) == 49;
+          if (method.getName().equals("getFileIds")) {
+            if (missing) return null;
+            return missingWest ? new int[] {0} : new int[] {0, 1};
+          }
+          if (missing || (missingWest && (int) args[1] == 1)) return null;
+          return (int) args[1] == 0 ? map : locations;
+        });
     IndexDataBase configs = (IndexDataBase) Proxy.newProxyInstance(IndexDataBase.class.getClassLoader(),
         new Class<?>[] {IndexDataBase.class}, (proxy, method, args) -> {
           switch ((int) args[0]) {
@@ -108,7 +131,7 @@ public class ReplayTerrainTest {
         });
     Client client = (Client) Proxy.newProxyInstance(Client.class.getClassLoader(), new Class<?>[] {Client.class},
         (proxy, method, args) -> "getIndex".equals(method.getName()) ? maps : configs);
-    ReplayClip.Location center = new ReplayClip.Location(0, 0, 3232, 3232, null);
+    ReplayClip.Location center = new ReplayClip.Location(0, 0, missingWest ? 3202 : 3232, 3232, null);
     CacheRequest.TerrainMap request = new CacheRequest.TerrainMap();
     request.x = center.x;
     request.y = center.y;

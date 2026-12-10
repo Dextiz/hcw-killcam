@@ -12,7 +12,7 @@ https://github.com/user-attachments/assets/cbd9e27e-0387-4878-8d7f-b6c16e8cd544
 
 [Download the 26-second MP4](docs/media/obor-demo.mp4). This recording shows the development build, including the experimental boss and bank stats.
 
-To try the interactive demos after installation, log in on any world and type `::killcamdemo` in RuneLite chat. Repeat the command to cycle through Obor, a goblin fight with example overheads, a simulated Wilderness PK, a dragon death, and a recorded death in a delve arena. Add `obor`, `goblin`, `pk`, `dragon`, or `delve` to the command to pick a clip directly. `::deathreplay` opens the Obor demo if you have no recent replay. The demos use generic names and stay local.
+To try the interactive demos after installation, log in on any world and type `::killcamdemo` in RuneLite chat. Repeat the command to cycle through Dextiz's recorded deaths at Obor, Doom, and the dragons. Add `obor`, `doom`, or `dragon` to play a specific clip. `::deathreplay` opens the Obor demo if you have no recent replay. The clips use generic names and stay local.
 
 ## Playback
 

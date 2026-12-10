@@ -53,11 +53,22 @@ final class ReplayLand {
     if (regions.containsKey(id)) return regions.get(id);
     net.runelite.api.IndexDataBase maps = bank.client.getIndex(5);
     if (maps == null) return null;
-    byte[] terrain = maps.loadData(id, 0), locs = maps.loadData(id, 1);
-    if (terrain == null || locs == null) return null;
+    int[] files = maps.getFileIds(id);
+    if (files == null || Arrays.binarySearch(files, 0) < 0) {
+      // This square is empty. Distinguish it from a cache group that is still loading.
+      regions.put(id, null);
+      return null;
+    }
+    byte[] terrain = maps.loadData(id, 0);
+    if (terrain == null) return null;
+    byte[] locs = null;
+    if (Arrays.binarySearch(files, 1) >= 0) {
+      locs = maps.loadData(id, 1);
+      if (locs == null) return null;
+    }
     Region region = new Region(id);
     region.loadTerrain(new MapLoader().load(wx >> 6, wy >> 6, terrain));
-    region.loadLocations(new LocationsLoader().load(wx >> 6, wy >> 6, locs));
+    if (locs != null) region.loadLocations(new LocationsLoader().load(wx >> 6, wy >> 6, locs));
     for (Location l : region.getLocations()) {
       Position pos = l.getPosition();
       locations
@@ -83,7 +94,10 @@ final class ReplayLand {
           if (t != null) ids.add((t[0] >> 6) << 8 | t[1] >> 6);
         }
       boolean ready = true;
-      for (int id : ids) if (region((id >> 8) << 6, (id & 255) << 6) == null) ready = false;
+      for (int id : ids) {
+        region((id >> 8) << 6, (id & 255) << 6);
+        if (!regions.containsKey(id)) ready = false;
+      }
       if (!ready) return false;
       scenery.clear();
       for (int i = 0; i <= SIZE; i++)
@@ -91,6 +105,7 @@ final class ReplayLand {
           int[] t = request.tiles[i * (SIZE + 1) + j];
           if (t == null) continue;
           Region region = region(t[0], t[1]);
+          if (region == null) continue;
           int x = t[0] & 63, y = t[1] & 63, plane = t[2], z = plane;
           if (z < 3 && (region.getTileSetting(1, x, y) & 2) != 0) z++;
           heights[i][j] = -region.getTileHeight(z, x, y);

@@ -6,10 +6,8 @@ import java.io.InputStream;
 /** Bundled event replays available without a recorded death. */
 enum ReplayDemo {
   OBOR("obor"),
-  GOBLIN("goblin"),
-  PK("pk"),
-  DRAGON("dragon"),
-  DELVE("delve");
+  DOOM("doom"),
+  DRAGON("dragon");
 
   private static final ReplayDemo[] ROTATION = values();
   private final String command;
@@ -17,6 +15,7 @@ enum ReplayDemo {
   ReplayDemo(String command) { this.command = command; }
 
   static ReplayDemo named(String command) {
+    if ("delve".equalsIgnoreCase(command)) return DOOM;
     for (ReplayDemo demo : ROTATION) if (demo.command.equalsIgnoreCase(command)) return demo;
     return null;
   }
