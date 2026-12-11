@@ -75,7 +75,7 @@ When enabled, automatic playback waits for the viewer's RuneLite client to recei
 
 **All deaths** is selected by default. Choose **Clan deaths**, **Friend deaths**, or both to show deaths of players in those lists. **Min Total level** filters by the deceased player's total level.
 
-**Auto play deaths** is off by default. Click the death message in chat or click **Play** beside a replay in the **Death replays** sidebar. Use the star beside each replay to save or remove it. Enable **Auto play deaths** in the plugin settings to open new matching replays automatically. **Pause automatic replays** temporarily holds up to 64 matching clips for up to three hours while autoplay is enabled. Turning off autoplay clears that queue. Recent replays remain available in the sidebar for one hour. If RuneLite runs low on memory, queued replays stay compressed until playback can resume. If the player model cannot load, you can retry from the sidebar.
+**Auto play deaths** is off by default. Click the death message in chat or click **Play** beside a replay in the **Death replays** sidebar. Use the star beside each replay to save or remove it. Enable **Auto play deaths** in the plugin settings to open new matching replays automatically. **Pause automatic replays** temporarily holds up to 64 matching clips for up to three hours while autoplay is enabled. Turning off autoplay clears that queue. Recent replays remain available in the sidebar for one hour. The renderer budgets 32 MiB for scene assets. If an allocation fails, playback waits five seconds before retrying a queued replay. Death capture continues at a reduced sampling rate during that pause. If the player model cannot load, you can retry from the sidebar.
 
 ## Development
 

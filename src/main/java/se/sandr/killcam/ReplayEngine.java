@@ -6,7 +6,6 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
@@ -16,7 +15,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
 import net.runelite.api.Model;
 import net.runelite.api.events.ChatMessage;
 import okhttp3.HttpUrl;
@@ -31,10 +30,9 @@ final class ReplayEngine implements AutoCloseable {
   private static final long QUEUE_RETENTION_MS = TimeUnit.HOURS.toMillis(3);
   private static final int MAX_PK_RECORDINGS = 8;
   private static final long MIB = 1024L * 1024;
-  private static final Runtime JVM = Runtime.getRuntime();
-  private static final long PLAYBACK_HEADROOM = Math.min(32 * MIB, JVM.maxMemory() / 16);
-  private static final long ASSET_HEADROOM = Math.min(64 * MIB, JVM.maxMemory() / 8);
-  private static final long ASSET_BUDGET = Math.min(128 * MIB, JVM.maxMemory() / 6);
+  private static final long ASSET_BUDGET = 32 * MIB;
+  private static final long TERRAIN_BUDGET = 24 * MIB;
+  private static final long MEMORY_RETRY_MS = 5000;
   static final String LOW_MEMORY_NOTICE = "RuneLite is low on memory. Try playing this replay again shortly.";
   private enum AssetAdmission { LOAD, RETRY, SKIP }
   private enum TaskKind { GENERAL, CAPTURE, DEATH }
@@ -46,13 +44,14 @@ final class ReplayEngine implements AutoCloseable {
   private final AtomicInteger tasks = new AtomicInteger();
   private final ReplayRecorder recorder = new ReplayRecorder();
   private final List<ReplayRecorder> pkRecorders = new ArrayList<>();
-  private final ReplayRaster raster = new ReplayRaster();
+  private ReplayRaster raster;
   private final RecentDeaths recent = new RecentDeaths();
   private final Deque<PendingReplay> pending = new ArrayDeque<>();
   private final ReplayAnnouncements<RecentDeaths.Death> announcements = new ReplayAnnouncements<>();
   private final Listener listener;
   private final boolean reportSize;
-  private final BooleanSupplier lowMemory;
+  private final LongSupplier clock;
+  private volatile long memoryRetryAt = Long.MIN_VALUE;
   private long lastObservation = Long.MIN_VALUE; // Only accessed on the client thread.
   private volatile ReplayRelay relay;
   private volatile boolean recording = true;
@@ -63,7 +62,6 @@ final class ReplayEngine implements AutoCloseable {
   private volatile long sessionVersion, clearedSession;
   private volatile int clientRevision = -1;
   private PendingReplay preparingReplay;
-  private long retryAssetsAt;
   private volatile boolean closed;
   private volatile ReplayScene scene;
   private ReplayPlayback playback;
@@ -102,22 +100,18 @@ final class ReplayEngine implements AutoCloseable {
     }
   }
 
-  private static long availableHeap() {
-    return JVM.maxMemory() - (JVM.totalMemory() - JVM.freeMemory());
-  }
-
   ReplayEngine(Listener listener) {
     this(listener, false);
   }
 
   ReplayEngine(Listener listener, boolean reportSize) {
-    this(listener, reportSize, () -> availableHeap() < PLAYBACK_HEADROOM);
+    this(listener, reportSize, KillCamRuntime::now);
   }
 
-  ReplayEngine(Listener listener, boolean reportSize, BooleanSupplier lowMemory) {
+  ReplayEngine(Listener listener, boolean reportSize, LongSupplier clock) {
     this.listener = listener;
     this.reportSize = reportSize;
-    this.lowMemory = lowMemory;
+    this.clock = clock;
     worker.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
     worker.scheduleWithFixedDelay(this::tick, 0, 20, TimeUnit.MILLISECONDS);
   }
@@ -246,7 +240,7 @@ final class ReplayEngine implements AutoCloseable {
   }
 
   private boolean canPlay() {
-    if (lowMemory.getAsBoolean()) {
+    if (lowOnMemory()) {
       listener.notice(LOW_MEMORY_NOTICE);
       return false;
     }
@@ -265,18 +259,20 @@ final class ReplayEngine implements AutoCloseable {
     return observe(now, sample, null);
   }
 
-  boolean lowOnMemory() { return lowMemory.getAsBoolean(); }
+  boolean lowOnMemory() { return clock.getAsLong() < memoryRetryAt; }
+
+  void allocationFailed() { memoryRetryAt = clock.getAsLong() + MEMORY_RETRY_MS; }
 
   // Keep the rolling timeline at roughly game-tick resolution under pressure.
-  boolean captureDue(long now, boolean marker) {
-    return recording && (marker || !lowOnMemory() || lastObservation == Long.MIN_VALUE
+  boolean captureDue(long now, boolean event) {
+    return recording && (event || !lowOnMemory() || lastObservation == Long.MIN_VALUE
         || now < lastObservation || now - lastObservation >= 500);
   }
 
   boolean observe(long now, KillCamRuntime.Sample sample, String pkVictim) {
     long version = modeVersion;
     boolean marker = sample.death || sample.test || pkVictim != null;
-    if (!captureDue(now, marker)) return false;
+    if (!captureDue(now, marker || sample.crowdShot != null || sample.state.hit != null || sample.state.shot != null)) return false;
     boolean accepted = submit(() -> {
       if (version != modeVersion || !recording) return;
       for (ReplayRecorder pk : pkRecorders) pk.sample(now, sample);
@@ -331,7 +327,6 @@ final class ReplayEngine implements AutoCloseable {
       recorder.reset();
       pkRecorders.clear();
       recent.clear();
-      retryAssetsAt = 0;
       pending.clear();
       announcements.clear();
       end();
@@ -542,20 +537,20 @@ final class ReplayEngine implements AutoCloseable {
       if (scene != null && sceneExpiresAt <= now) end();
       pending.removeIf(replay -> replay.expiresAt <= now || Boolean.FALSE.equals(replay.allowed.getNow(null)));
       PendingReplay ready = pending.peekFirst();
-      if (ready != null && (!ready.allowed.isDone() || (!ready.manual
-          && (automaticPaused || !automaticEnabled || now < retryAssetsAt || availableHeap() < ASSET_HEADROOM)))) ready = null;
+      if (ready != null && (!ready.allowed.isDone() || (!ready.manual && (automaticPaused || !automaticEnabled)))) ready = null;
       if (playback != null && playback.finished && ready != null) end();
       if (scene == null && ready != null) {
         pending.removeFirst();
+        preparingReplay = ready;
         ReplayClip clip;
         try {
           clip = ready.entry == null ? ready.manualClip : ReplayCodec.decode(ready.entry.data);
           if (ready.entry != null) clip.stats = ready.entry.stats;
         } catch (IOException invalid) {
+          preparingReplay = null;
           LOG.debug("Could not open queued HCW replay", invalid);
           return;
         }
-        preparingReplay = ready;
         ReplayScene next = new ReplayScene(clip);
         scene = next;
         sceneExpiresAt = ready.expiresAt;
@@ -592,30 +587,29 @@ final class ReplayEngine implements AutoCloseable {
     }
     boolean low = lowOnMemory();
     if (low || !scene.hasPlayerModel()) {
-      boolean pressure = low || scene.memoryLimited || availableHeap() < ASSET_HEADROOM;
-      if (pressure) retainPreparingReplay();
-      String message = pressure
+      if (low) retainPreparingReplay();
+      String message = low
           ? LOW_MEMORY_NOTICE : "The player model is unavailable. Try playing this replay again shortly.";
       end();
       listener.notice(message);
       return;
     }
-    preparingReplay = null;
     scene.prepareFlights();
     boolean cached = scene.cached();
     LOG.debug("Viewer opened: cache_3d={}, meshes={}, textures={}, maps={}, sprites={}, hitsplat_styles={}, projectile_poses={}",
         cached, scene.meshes.size(), scene.textures.size(), scene.ground.length, scene.sprites.size(),
         scene.hitsplats.size(), scene.meshes.keySet().stream().filter(key -> key < 0).count());
     playback = new ReplayPlayback(scene.clip, now);
+    raster = new ReplayRaster();
     dirty = true;
     listener.open(sceneId, scene.clip, cached);
+    preparingReplay = null;
     if (automaticScene && !scene.clip.test) listener.death();
   }
 
   private void retainPreparingReplay() {
     if (preparingReplay != null && preparingReplay.entry != null && pending.size() < MAX_PENDING) {
       pending.addFirst(preparingReplay);
-      retryAssetsAt = KillCamRuntime.now() + 2000;
     }
   }
 
@@ -623,12 +617,12 @@ final class ReplayEngine implements AutoCloseable {
     preparingReplay = null;
     playback = null;
     scene = null;
-    Arrays.fill(raster.rgb, 0);
-    raster.release();
+    raster = null;
     listener.end();
   }
 
   private void releaseAfterExhaustion() {
+    allocationFailed();
     retainPreparingReplay();
     end();
     listener.notice(LOW_MEMORY_NOTICE);
@@ -645,20 +639,24 @@ final class ReplayEngine implements AutoCloseable {
     private final ReplayScene target;
     private final ReplayMesh.FaceCache faces = new ReplayMesh.FaceCache();
     private long assetBytes;
+    private long assetLimit = ASSET_BUDGET;
     private int queuedAssets;
 
     Assets(ReplayScene target) { this.target = target; }
 
     boolean active() { return !closed && scene == target && !target.exhausted; }
 
-    boolean canLoad() {
-      if (!active()) return false;
-      if (!lowOnMemory() && availableHeap() >= ASSET_HEADROOM) return true;
-      target.memoryLimited = true;
-      return false;
+    boolean canLoad() { return active() && !lowOnMemory(); }
+
+    // Terrain warms first. Leave room for actor poses and projectiles on dense maps.
+    void loadingTerrain(boolean loading) {
+      assetLimit = loading ? TERRAIN_BUDGET : ASSET_BUDGET;
     }
 
-    void exhausted() { target.exhausted = true; }
+    void exhausted() {
+      allocationFailed();
+      target.exhausted = true;
+    }
 
     private boolean accept(Runnable task) {
       if (!active()) return true;
@@ -669,7 +667,7 @@ final class ReplayEngine implements AutoCloseable {
 
     private synchronized AssetAdmission reserve(long bytes) {
       if (!canLoad()) return AssetAdmission.SKIP;
-      if (bytes > ASSET_BUDGET - assetBytes) {
+      if (bytes > assetLimit - assetBytes) {
         // Pending models may still release part of their reservation when duplicate faces are shared.
         return queuedAssets == 0 ? AssetAdmission.SKIP : AssetAdmission.RETRY;
       }

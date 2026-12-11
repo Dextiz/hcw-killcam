@@ -27,7 +27,7 @@ final class ReplayScene {
   final Map<Integer, ReplayMesh.Texture> textures = new HashMap<>();
   final Map<Integer, ReplayDecoration.Sprite> sprites = new HashMap<>();
   final Map<Integer, ReplaySprites.Style> hitsplats = new HashMap<>();
-  volatile boolean exhausted, memoryLimited;
+  volatile boolean exhausted;
   double brightness = ReplayRaster.DEFAULT_BRIGHTNESS;
   private final Map<Integer, CacheRequest.Effect> effects = new LinkedHashMap<>();
   private final List<ReplayMotion.Flight> flights = new ArrayList<>();

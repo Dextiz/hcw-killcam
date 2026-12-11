@@ -865,7 +865,7 @@ final class KillCamRuntime {
     if (!eligible()) return;
     long t = now();
     ReplayEngine worker = engine;
-    if (worker == null || !worker.captureDue(t, death || test || pk != null)) return;
+    if (worker == null || !worker.captureDue(t, death || test || pk != null || hit != null || shot != null || crowdShot != null)) return;
     Player p = client.getLocalPlayer();
     if (p.getPlayerComposition() == null) return;
     if (p.getInteracting() instanceof NPC) opponent = (NPC) p.getInteracting();

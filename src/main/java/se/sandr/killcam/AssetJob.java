@@ -27,6 +27,7 @@ final class AssetJob implements BooleanSupplier {
   AssetJob(Client client, ReplayEngine.Assets assets, CacheRequest r) {
     this.client = client;
     this.assets = assets;
+    assets.loadingTerrain(true);
     request = r;
     models = new SceneModels(client);
     maps = new ReplayLand[r.maps.length];
@@ -74,6 +75,7 @@ final class AssetJob implements BooleanSupplier {
           mapIndex++;
         }
         ready = true;
+        assets.loadingTerrain(false);
         spriteDeadline = System.nanoTime() + 3_000_000_000L;
         next = System.nanoTime() + 300_000_000L;
         return false;

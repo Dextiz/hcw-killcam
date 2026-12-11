@@ -12,6 +12,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import net.runelite.api.ChatMessageType;
@@ -403,23 +404,21 @@ public class ReplaySharingTest {
   }
 
   @Test public void pausedReplaySurvivesMemoryDipAndStillPlaysManually() throws Exception {
-    var low = new AtomicBoolean();
-    var pressureObserved = new CountDownLatch(1);
+    var clock = new AtomicLong();
     var played = new LinkedBlockingQueue<ReplayClip>();
-    try (var engine = new ReplayEngine(listener(played), false, () -> {
-      if (low.get()) pressureObserved.countDown();
-      return low.get();
-    })) {
+    try (var engine = new ReplayEngine(listener(played), false, clock::get)) {
       engine.setAutomaticEnabled(true);
       engine.setAutomaticPaused(true);
       recordDeathEndingAt(engine, "Dextiz", KillCamRuntime.now());
       awaitCondition(() -> !engine.visibleDeaths().isEmpty());
       var entry = engine.visibleDeaths().get(0);
-      low.set(true);
-      assertTrue(pressureObserved.await(3, TimeUnit.SECONDS));
+      engine.allocationFailed();
+      clock.set(4999);
+      assertTrue(engine.lowOnMemory());
       engine.setAutomaticPaused(false);
       assertNull(played.poll(100, TimeUnit.MILLISECONDS));
-      low.set(false);
+      clock.set(5000);
+      assertFalse(engine.lowOnMemory());
       assertEquals("Dextiz", played.poll(3, TimeUnit.SECONDS).name);
       engine.playRecentDeath(entry.id);
       assertEquals("Dextiz", played.poll(3, TimeUnit.SECONDS).name);
@@ -427,9 +426,38 @@ public class ReplaySharingTest {
     }
   }
 
+  @Test public void retriesTheCompressedReplayAfterAssetAllocationFails() throws Exception {
+    var clock = new AtomicLong();
+    var attempts = new AtomicInteger();
+    var notices = new LinkedBlockingQueue<String>();
+    var played = new LinkedBlockingQueue<String>();
+    var listener = new ReplayEngine.Listener() {
+      @Override public void loadAssets(ReplayEngine.Assets assets, CacheRequest request, ReplayClip clip) {
+        if (attempts.incrementAndGet() == 1) throw new OutOfMemoryError("Simulated allocation failure");
+        played.add(clip.name);
+      }
+      @Override public void open(int id, ReplayClip clip, boolean cached) {}
+      @Override public void frame(byte[] frame) {}
+      @Override public void end() {}
+      @Override public void death() {}
+      @Override public void notice(String notice) { notices.add(notice); }
+    };
+    try (var engine = new ReplayEngine(listener, false, clock::get)) {
+      engine.setAutomaticEnabled(true);
+      recordDeathEndingAt(engine, "Dextiz", KillCamRuntime.now());
+      assertEquals(ReplayEngine.LOW_MEMORY_NOTICE, notices.poll(3, TimeUnit.SECONDS));
+      clock.set(4999);
+      assertNull(played.poll(100, TimeUnit.MILLISECONDS));
+      assertEquals(1, engine.visibleDeaths().size());
+      clock.set(5000);
+      assertEquals("Dextiz", played.poll(3, TimeUnit.SECONDS));
+      assertEquals(2, attempts.get());
+    }
+  }
+
   @Test public void viewerMatchesBothArrivalOrdersAfterMemoryRecovers() throws Exception {
     for (boolean broadcastFirst : new boolean[]{true, false}) {
-      var low = new AtomicBoolean(true);
+      var clock = new AtomicLong();
       var watched = new LinkedBlockingQueue<ReplayClip>();
       var served = new CountDownLatch(1);
       var advanced = new CountDownLatch(1);
@@ -444,7 +472,8 @@ public class ReplaySharingTest {
             .header("HCW-Cursor", send || "1".equals(after) ? "1" : "0")
             .body(ResponseBody.create(null, send ? data : new byte[0])).build();
       }).build();
-      try (var viewer = new ReplayEngine(listener(watched), false, low::get)) {
+      try (var viewer = new ReplayEngine(listener(watched), false, clock::get)) {
+        viewer.allocationFailed();
         viewer.setAutomaticEnabled(true);
         viewer.setRelayMode(http, HttpUrl.get("https://relay.example.test/events"), false, false);
         if (broadcastFirst) viewer.onBroadcast(broadcast(ChatMessageType.BROADCAST, "HCW Demo"));
@@ -453,7 +482,7 @@ public class ReplaySharingTest {
         if (!broadcastFirst) viewer.onBroadcast(broadcast(ChatMessageType.BROADCAST, "HCW Demo"));
         assertTrue(viewer.visibleDeaths().isEmpty());
         assertTrue(watched.isEmpty());
-        low.set(false);
+        clock.set(5000);
         var clip = watched.poll(3, TimeUnit.SECONDS);
         assertNotNull(clip);
         assertEquals("HCW Demo", clip.name);
@@ -511,7 +540,7 @@ public class ReplaySharingTest {
   }
 
   @Test public void logoutDiscardsUndecodedViewerPacketsAndOldBroadcasts() throws Exception {
-    var low = new AtomicBoolean(true);
+    var clock = new AtomicLong();
     var oldDelivered = new CountDownLatch(1);
     var nextAccount = new AtomicBoolean();
     var replay = ReplayFixture.clip(243);
@@ -527,7 +556,8 @@ public class ReplaySharingTest {
           .header("HCW-Cursor", "-1".equals(after) ? "0" : "1")
           .body(ResponseBody.create(null, send ? data : new byte[0])).build();
     }).build();
-    try (var viewer = new ReplayEngine(listener(played), false, low::get)) {
+    try (var viewer = new ReplayEngine(listener(played), false, clock::get)) {
+      viewer.allocationFailed();
       viewer.setAutomaticEnabled(true);
       viewer.setRelayMode(http, HttpUrl.get("https://relay.example.test/events"), false, false);
       viewer.onBroadcast(broadcast(ChatMessageType.BROADCAST, replay.name));
@@ -535,7 +565,7 @@ public class ReplaySharingTest {
       viewer.setClientRevision(0);
       viewer.clear();
       nextAccount.set(true);
-      low.set(false);
+      clock.set(5000);
       viewer.setClientRevision(replay.revision);
       awaitCondition(viewer::hasRecentDeaths);
       assertTrue(viewer.visibleDeaths().isEmpty());
@@ -622,9 +652,10 @@ public class ReplaySharingTest {
   }
 
   @Test public void capturesTheConfirmedDeathAndRespawnUnderMemoryPressure() throws Exception {
-    var low = new java.util.concurrent.atomic.AtomicBoolean(true);
+    var clock = new AtomicLong();
     var clips = new LinkedBlockingQueue<ReplayClip>();
-    try (ReplayEngine engine = new ReplayEngine(listener(clips), false, low::get)) {
+    try (ReplayEngine engine = new ReplayEngine(listener(clips), false, clock::get)) {
+      engine.allocationFailed();
       long start = KillCamRuntime.now() - ReplayFixture.DEATH - ReplayClip.AFTER;
       long death = start + ReplayFixture.DEATH;
       int accepted = 0;
@@ -636,6 +667,7 @@ public class ReplaySharingTest {
         }
         boolean queued = engine.observe(start + time, sample);
         if (time == ReplayFixture.DEATH) assertTrue("Death marker was throttled", queued);
+        if (sample.state.hit != null || sample.state.shot != null) assertTrue("Combat event was throttled", queued);
         if (queued) accepted++;
       }
       assertTrue("Expected game-tick sampling under pressure", accepted < 40 && accepted > 20);
@@ -644,7 +676,7 @@ public class ReplaySharingTest {
       while (engine.visibleDeaths().isEmpty() && System.nanoTime() < deadline) Thread.sleep(10);
       assertEquals(1, engine.visibleDeaths().size());
       assertTrue(clips.isEmpty());
-      low.set(false);
+      clock.set(5000);
       engine.playHistoryDeath(engine.visibleDeaths().get(0), 243);
       ReplayClip replay = clips.poll(5, TimeUnit.SECONDS);
       assertNotNull(replay);
