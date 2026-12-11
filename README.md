@@ -44,7 +44,7 @@ The server sees the connecting IP and receives a randomly generated session ID. 
 
 ### Recent deaths
 
-When the 24-hour archive is enabled, the relay keeps opted-in uploads for up to 24 hours. **Recent deaths** loads up to 40 entries of metadata per page and sorts them on the server. The plugin downloads the replay payload when you press **Play** or the star. The star saves a copy on your device.
+The live relay keeps shared uploads for up to 24 hours. This includes new uploads from older versions with **Death Replay Sharing** enabled. **Recent deaths** loads up to 40 entries of metadata per page and sorts them on the server. The plugin downloads the replay payload when you press **Play** or the star. The star saves a copy on your device.
 
 ## Recording and privacy
 
@@ -52,7 +52,7 @@ The recorder runs when the plugin is enabled and you play on a Hardcore World. A
 
 The clip records the local player's appearance, movement, camera and health. It can include up to 10 nearby NPCs and 10 other players, with their movements, attack animations and projectiles. RuneLite cache assets provide the scene, equipment, models, hitsplats and overhead icons. The camera and playback controls affect the replay window only.
 
-Replays stay in memory for up to one hour and clear on logout or plugin shutdown. The plugin sends no gameplay data and writes no replay files. It reads total level and highest skill from the local client.
+In the current Plugin Hub release, recent replays stay in client memory for up to one hour and clear on logout or plugin shutdown. With **Death Replay Sharing** off, your gameplay stays on your device. The plugin reads total level and highest skill from the local client.
 
 ## Development
 
