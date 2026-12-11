@@ -1,5 +1,6 @@
 package se.sandr.killcam;
 
+import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Point;
 import java.util.ArrayList;
@@ -36,6 +37,8 @@ import net.runelite.client.game.SpriteManager;
 import net.runelite.client.game.ItemManager;
 import net.runelite.client.ui.ClientToolbar;
 import net.runelite.client.ui.NavigationButton;
+import net.runelite.client.input.MouseManager;
+import net.runelite.client.ui.overlay.OverlayManager;
 import net.runelite.client.util.Filepath;
 import net.runelite.client.util.ImageUtil;
 import net.runelite.client.util.LinkBrowser;
@@ -80,6 +83,8 @@ final class KillCamRuntime {
   @Inject private LocalBankValue bankValue;
   @Inject private ReplayHiscores hiscores;
   @Inject private ClientToolbar toolbar;
+  @Inject private OverlayManager overlays;
+  @Inject private MouseManager mouse;
   private volatile ReplayEngine engine;
   private volatile ReplayWindow window;
   private volatile CustomReplaySound customSound;
@@ -119,7 +124,8 @@ final class KillCamRuntime {
     customSound = new CustomReplaySound(pluginDirectory, audioPlayer);
     window =
         new ReplayWindow(
-            client.getCanvas(),
+            () -> client.isStretchedEnabled() ? client.getRealDimensions()
+                : new Dimension(client.getCanvasWidth(), client.getCanvasHeight()),
             settings.getConfiguration(CONFIG_GROUP, POSITION_KEY, Point.class),
             position -> {
               if (position == null) settings.unsetConfiguration(CONFIG_GROUP, POSITION_KEY);
@@ -131,6 +137,9 @@ final class KillCamRuntime {
               if (worker != null) worker.control(id, op, a, b);
             });
     ReplayWindow viewer = window;
+    overlays.add(viewer);
+    mouse.registerMouseListener(viewer);
+    mouse.registerMouseWheelListener(viewer);
     viewer.setReplayArea(config.replayArea());
     viewer.setHelpHidden(config.hideHelp());
     game.invokeLater(() -> viewer.setFixed(!client.isResized()));
@@ -141,7 +150,7 @@ final class KillCamRuntime {
       }
 
       @Override public void open(int id, ReplayClip clip, boolean cached) {
-        viewer.open(id, clip, cached);
+        viewer.open(id, clip);
         game.invokeLater(() -> {
           if (window != viewer) return;
           if (clip.stats != null) showReplayStats(viewer, id, clip.stats);
@@ -439,7 +448,12 @@ final class KillCamRuntime {
     CustomReplaySound sound = customSound;
     customSound = null;
     if (sound != null) sound.close();
-    if (viewer != null) viewer.close();
+    if (viewer != null) {
+      viewer.close();
+      mouse.unregisterMouseListener(viewer);
+      mouse.unregisterMouseWheelListener(viewer);
+      overlays.remove(viewer);
+    }
     SwingUtilities.invokeLater(() -> {
       if (historyButton != null) toolbar.removeNavigation(historyButton);
       if (history != null) history.close();
