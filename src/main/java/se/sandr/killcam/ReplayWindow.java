@@ -13,7 +13,6 @@ import java.awt.event.MouseWheelEvent;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferByte;
 import java.nio.ByteBuffer;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import java.util.function.Supplier;
@@ -59,7 +58,6 @@ final class ReplayWindow extends Overlay implements MouseListener, MouseWheelLis
   private final Rectangle canvas = new Rectangle();
   private final Rectangle bounds = new Rectangle();
   private final Rectangle guideBounds = new Rectangle();
-  private final AtomicReference<byte[]> latest = new AtomicReference<>();
   private final BufferedImage image = new BufferedImage(WIDTH, HEIGHT, BufferedImage.TYPE_3BYTE_BGR);
   private final byte[] pixels = ((DataBufferByte) image.getRaster().getDataBuffer()).getData();
 
@@ -102,7 +100,6 @@ final class ReplayWindow extends Overlay implements MouseListener, MouseWheelLis
     if (layout == null || layout.width != bounds.width || layout.height != bounds.height) {
       layout = new Layout(bounds.width, bounds.height, hideHelp);
     }
-    readFrame();
     // OverlayRenderer translates to its previous reported location before calling render.
     Graphics2D g = (Graphics2D) graphics.create();
     g.translate(-getBounds().x, -getBounds().y);
@@ -499,14 +496,9 @@ final class ReplayWindow extends Overlay implements MouseListener, MouseWheelLis
     if (open && sceneId == id) displayedCoins = coins;
   }
 
-  void frame(byte[] bytes) {
-    if (bytes.length == 12 + WIDTH * HEIGHT * 3) latest.set(bytes);
-  }
-
-  private void readFrame() {
-    byte[] data = latest.getAndSet(null);
-    if (data == null) return;
-    ByteBuffer frame = ByteBuffer.wrap(data);
+  synchronized void frame(byte[] bytes) {
+    if (!open || bytes.length != 12 + WIDTH * HEIGHT * 3) return;
+    ByteBuffer frame = ByteBuffer.wrap(bytes);
     if (frame.getInt() != sceneId) return;
     int flags = frame.get() & 255;
     frame.get(); // Playback speed.
@@ -526,7 +518,6 @@ final class ReplayWindow extends Overlay implements MouseListener, MouseWheelLis
 
   synchronized void end() {
     open = hasFrame = helpOpen = false;
-    latest.set(null);
     action = null;
     bounds.setBounds(0, 0, 0, 0);
     guideBounds.setBounds(0, 0, 0, 0);

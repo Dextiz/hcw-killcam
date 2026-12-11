@@ -124,6 +124,7 @@ final class ReplayLand {
     }
     boolean ready = true;
     for (Scenery p : scenery) {
+      if (assets != null && !assets.canLoad()) return false;
       if (p.absent || p.mesh != null) continue;
       ObjectDefinition def = bank.object(p.id);
       if (def == null) {

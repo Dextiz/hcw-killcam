@@ -6,7 +6,6 @@ import java.util.Deque;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import okhttp3.Call;
 import okhttp3.Callback;
@@ -34,7 +33,54 @@ final class ReplayRelay implements AutoCloseable {
   private final OkHttpClient http;
   private final HttpUrl endpoint;
   final ReplayArchiveClient archive;
-  private final Consumer<byte[]> receive;
+  // Keep the original arrival order and times while decoding is paused.
+  private static final int MAX_PACKETS = 64;
+  private static final int MAX_BROADCASTS = 128;
+  private final Deque<Event> events = new ArrayDeque<>();
+  private int packets;
+
+  static final class Event {
+    final byte[] data;
+    final DeathBroadcast.Death death;
+    final int messageTime;
+    final long time = KillCamRuntime.now();
+    final long receivedAt = System.currentTimeMillis();
+
+    Event(byte[] data, DeathBroadcast.Death death, int messageTime) {
+      this.data = data;
+      this.death = death;
+      this.messageTime = messageTime;
+    }
+  }
+
+  synchronized void announce(DeathBroadcast.Death death, int messageTime) {
+    if (closed) return;
+    if (events.size() - packets >= MAX_BROADCASTS) {
+      var oldest = events.iterator();
+      while (oldest.hasNext()) {
+        if (oldest.next().death != null) {
+          oldest.remove();
+          break;
+        }
+      }
+    }
+    events.addLast(new Event(null, death, messageTime));
+  }
+
+  synchronized Event nextEvent() {
+    Event event = events.pollFirst();
+    if (event != null && event.data != null) packets--;
+    return event;
+  }
+
+  synchronized void resetSubscription() {
+    if (listening != null) listening.cancel();
+    listening = null;
+    cursor = -1;
+    retryAt = 0;
+    events.clear();
+    packets = 0;
+  }
   private final boolean loopback;
   private final String session = UUID.randomUUID().toString();
   private Call listening;
@@ -60,12 +106,11 @@ final class ReplayRelay implements AutoCloseable {
     }
   }
 
-  ReplayRelay(OkHttpClient http, HttpUrl endpoint, Consumer<byte[]> receive) {
+  ReplayRelay(OkHttpClient http, HttpUrl endpoint) {
     this.http = http.newBuilder().cookieJar(CookieJar.NO_COOKIES).followRedirects(false).followSslRedirects(false)
         .readTimeout(25, TimeUnit.SECONDS).retryOnConnectionFailure(false).build();
     this.endpoint = endpoint;
     archive = new ReplayArchiveClient(this.http, endpoint);
-    this.receive = receive;
     loopback = "127.0.0.1".equals(endpoint.host());
   }
 
@@ -83,7 +128,7 @@ final class ReplayRelay implements AutoCloseable {
   int payloadLimit() { return payloadLimit; }
 
   synchronized void poll(long now) {
-    if (closed || listening != null || now < retryAt) return;
+    if (closed || listening != null || packets >= MAX_PACKETS || now < retryAt) return;
     HttpUrl url = endpoint.newBuilder().addQueryParameter("session", session)
         .addQueryParameter("after", Long.toString(cursor)).build();
     listening = http.newCall(request(url).header(PVP, "1").header(PK, "1")
@@ -151,10 +196,13 @@ final class ReplayRelay implements AutoCloseable {
     connected = next >= 0;
     if (connected) {
       reportedFailure = false;
+      if (bytes != null) {
+        events.addLast(new Event(bytes, null, 0));
+        packets++;
+      }
       cursor = next;
       retryDelay = 1500;
       retryAt = KillCamRuntime.now() + 50;
-      if (bytes != null) receive.accept(bytes);
     } else if (temporaryFailure) {
       retryAt = KillCamRuntime.now() + TEMPORARY_ERROR_DELAY_MS;
     } else {
@@ -203,7 +251,7 @@ final class ReplayRelay implements AutoCloseable {
     connected = false;
     uploads.clear();
     archive.close();
-    if (listening != null) listening.cancel();
+    resetSubscription();
     if (sending != null) sending.cancel();
   }
 }

@@ -28,11 +28,35 @@ public class FavoriteReplaysTest {
     assertEquals(1, saved.size());
     assertEquals(recent.id, saved.get(0).id);
     assertEquals("Mega Hard", saved.get(0).displayName);
-    assertEquals(243, saved.get(0).revision);
-    assertEquals(Long.MAX_VALUE, saved.get(0).expiresAt);
-    assertArrayEquals(data, saved.get(0).data);
+    assertTrue(saved.get(0).pk);
+    ReplayClip played = reopened.open(saved.get(0));
+    assertEquals(243, played.revision);
+    assertEquals("Mega Hard", played.pkVictim);
 
     reopened.remove(saved.get(0));
     assertTrue(new FavoriteReplays(() -> root).load().isEmpty());
+    assertFalse(root.join("saved-replays", recent.receivedAt + "_" + recent.id + ".meta").exists());
+  }
+
+  @Test public void listingDoesNotDecodeFavoritesAndLegacyFilesGetALabelOnPlay() throws Exception {
+    Filepath root = Filepath.Unchecked.getRooted(folder.getRoot().toPath());
+    FavoriteReplays favorites = new FavoriteReplays(() -> root);
+    Filepath saved = root.joinSegment("saved-replays");
+    saved.createDirectories();
+    for (int i = 0; i < 80; i++)
+      saved.joinSegment(i + "_" + UUID.randomUUID() + ".hcw").write(new byte[] {11});
+    String basename = "100_" + UUID.randomUUID();
+    ReplayClip clip = ReplayFixture.pkClip(243);
+    saved.joinSegment(basename + ".hcw").write(ReplayCodec.encodeForRelay(clip, true));
+
+    var listed = favorites.load();
+    assertEquals(81, listed.size());
+    assertNull(listed.get(0).displayName);
+    assertFalse(saved.joinSegment(basename + ".meta").exists());
+    assertEquals("Mega Hard", favorites.open(listed.get(0)).deceased());
+    assertThrows(java.io.IOException.class, () -> favorites.open(listed.get(1)));
+    var labelled = favorites.load().get(0);
+    assertEquals("Mega Hard", labelled.displayName);
+    assertTrue(labelled.pk);
   }
 }

@@ -19,6 +19,7 @@ final class AssetJob implements BooleanSupplier {
   private boolean ready;
   private int index, mapIndex;
   private int hitsplatIndex, overheadIndex, effectIndex, propIndex;
+  private final ModelQueue modelQueue = new ModelQueue(this::sendPose, this::sendEffect, this::sendProp);
   private long next;
   private long spriteDeadline;
   private long effectDeadline, propDeadline;
@@ -34,17 +35,25 @@ final class AssetJob implements BooleanSupplier {
   }
 
   public boolean getAsBoolean() {
-    if (client.getRevision() != request.revision || System.nanoTime() > deadline) {
+    if (!assets.active()) return true;
+    if (!assets.canLoad() || client.getRevision() != request.revision || System.nanoTime() > deadline) {
       return finish();
     }
     if (System.nanoTime() < next) return false;
     try {
       if (!ready) {
         boolean warm = true;
-        for (ReplayLand map : maps) if (!map.prepare()) warm = false;
-        for (CacheRequest.Look look : request.looks) if (models.player(look) == null) warm = false;
+        for (ReplayLand map : maps) {
+          if (!assets.canLoad()) return finish();
+          if (!map.prepare()) warm = false;
+        }
+        for (CacheRequest.Look look : request.looks) {
+          if (!assets.canLoad()) return finish();
+          if (models.player(look) == null) warm = false;
+        }
         Set<Integer> crowdNpcs = new HashSet<>();
         for (CacheRequest.Pose p : request.poses) {
+          if (!assets.canLoad()) return finish();
           if (p.id >= ReplayScene.CROWD_MESH_START) {
             if (p.npc >= 0 && crowdNpcs.add(p.npc) && models.npc(p.npc) == null) warm = false;
             continue;
@@ -82,26 +91,13 @@ final class AssetJob implements BooleanSupplier {
         overheadIndex++;
         if (System.nanoTime() >= slice) return false;
       }
-      while (propIndex < request.props.length) {
-        if (propDeadline == 0) propDeadline = System.nanoTime() + 2_000_000_000L;
-        if (!models.sendProp(assets, request.props[propIndex], System.nanoTime() < propDeadline)) return false;
-        propIndex++;
-        if (System.nanoTime() >= slice) return false;
+      while (index < request.poses.length || effectIndex < request.effects.length || propIndex < request.props.length) {
+        if (!assets.canLoad()) return finish();
+        if (!modelQueue.advance() || System.nanoTime() >= slice) return false;
       }
-      while (index < request.poses.length) {
-        CacheRequest.Pose p = request.poses[index];
-        Model base = p.look >= 0 ? models.player(request.looks[p.look], p) : models.npc(p.npc);
-        if (!models.sendMesh(assets, p.id, models.pose(base, p))) return false;
-        index++;
-        if (System.nanoTime() >= slice) return false;
-      }
-      while (effectIndex < request.effects.length) {
-        if (effectDeadline == 0) effectDeadline = System.nanoTime() + 2_000_000_000L;
-        CacheRequest.Effect effect = request.effects[effectIndex];
-        if (!models.sendEffect(assets, effect, System.nanoTime() < effectDeadline)) return false;
-        effectIndex++;
-        if (System.nanoTime() >= slice) return false;
-      }
+    } catch (OutOfMemoryError exhausted) {
+      assets.exhausted();
+      return true;
     } catch (RuntimeException e) {
       org.slf4j.LoggerFactory.getLogger(AssetJob.class)
           .warn("Could not read local cache assets", e);
@@ -112,5 +108,47 @@ final class AssetJob implements BooleanSupplier {
   private boolean finish() {
     TextureProvider textures = client.getTextureProvider();
     return assets.ready(textures == null ? ReplayRaster.DEFAULT_BRIGHTNESS : textures.getBrightness());
+  }
+
+  private boolean sendPose() {
+    if (index >= request.poses.length) return false;
+    CacheRequest.Pose pose = request.poses[index];
+    Model base = pose.look >= 0 ? models.player(request.looks[pose.look], pose) : models.npc(pose.npc);
+    if (!models.sendMesh(assets, pose.id, models.pose(base, pose))) return false;
+    index++;
+    return true;
+  }
+
+  private boolean sendEffect() {
+    if (effectIndex >= request.effects.length) return false;
+    if (effectDeadline == 0) effectDeadline = System.nanoTime() + 2_000_000_000L;
+    if (!models.sendEffect(assets, request.effects[effectIndex], System.nanoTime() < effectDeadline)) return false;
+    effectIndex++;
+    return true;
+  }
+
+  private boolean sendProp() {
+    if (propIndex >= request.props.length) return false;
+    if (propDeadline == 0) propDeadline = System.nanoTime() + 2_000_000_000L;
+    if (!models.sendProp(assets, request.props[propIndex], System.nanoTime() < propDeadline)) return false;
+    propIndex++;
+    return true;
+  }
+
+  /** Rotate across client ticks, so a long animation cannot consume the entire scene budget first. */
+  static final class ModelQueue {
+    private final BooleanSupplier[] groups;
+    private int next;
+
+    ModelQueue(BooleanSupplier... groups) { this.groups = groups; }
+
+    boolean advance() {
+      for (int tried = 0; tried < groups.length; tried++) {
+        BooleanSupplier group = groups[next];
+        next = (next + 1) % groups.length;
+        if (group.getAsBoolean()) return true;
+      }
+      return false;
+    }
   }
 }

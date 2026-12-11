@@ -1,34 +1,44 @@
 package se.sandr.killcam;
 
 import java.nio.ByteBuffer;
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.List;
+import java.util.HashMap;
+import java.util.Map;
 
 final class ReplayMesh {
+  private static final int FACE_FIELDS = 8;
   private static final int[] PALETTE = new int[65536];
   static {
     for (int i = 0; i < PALETTE.length; i++) PALETTE[i] = palette(i);
   }
 
-  final float[][] vertices;
-  final Face[] faces;
+  final float[] vertices;
+  private final int[] faces;
+  private final float[][][] textureCoordinates;
   final float radius, height;
   private final int topology;
+  private final int sharedFaceBytes;
 
-  static final class Face {
-    final int a, b, c, material, transparency;
-    final float[][] uv;
-    final int[] colors;
+  static final class FaceCache {
+    private final Map<FaceKey, int[]> faces = new HashMap<>();
 
-    Face(int a, int b, int c, int material, int transparency, float[][] uv, int[] colors) {
-      this.a = a;
-      this.b = b;
-      this.c = c;
-      this.material = material;
-      this.transparency = transparency;
-      this.uv = uv;
-      this.colors = colors;
+    private int[] share(int[] data) {
+      return faces.computeIfAbsent(new FaceKey(data), key -> key.data);
+    }
+  }
+
+  private static final class FaceKey {
+    private final int[] data;
+    private final int hash;
+
+    private FaceKey(int[] data) {
+      this.data = data;
+      hash = Arrays.hashCode(data);
+    }
+
+    @Override public int hashCode() { return hash; }
+    @Override public boolean equals(Object other) {
+      return other instanceof FaceKey && Arrays.equals(data, ((FaceKey) other).data);
     }
   }
 
@@ -49,49 +59,87 @@ final class ReplayMesh {
   }
 
   ReplayMesh(ByteBuffer buffer) {
+    this(buffer, null);
+  }
+
+  ReplayMesh(ByteBuffer buffer, FaceCache faceCache) {
     int n = buffer.getInt(), count = buffer.getInt();
     if (n < 0 || n > 65536 || count < 0 || count > 100000 || buffer.remaining() < n * 12 + count * 28)
       throw new IllegalArgumentException("Invalid replay mesh");
-    vertices = new float[n][3];
+    vertices = new float[n * 3];
     float r = 0, h = 0;
-    for (float[] p : vertices) {
-      for (int i = 0; i < 3; i++) p[i] = buffer.getFloat();
-      r = Math.max(r, dot(p, p));
-      h = Math.max(h, -p[1]);
+    for (int i = 0; i < vertices.length; i += 3) {
+      float x = vertices[i] = buffer.getFloat();
+      float y = vertices[i + 1] = buffer.getFloat();
+      float z = vertices[i + 2] = buffer.getFloat();
+      r = Math.max(r, x * x + y * y + z * z);
+      h = Math.max(h, -y);
     }
     radius = (float) Math.sqrt(r);
     height = h;
     int hash = 1;
-    List<Face> visible = new ArrayList<>(count);
+    int[] visible = new int[count * FACE_FIELDS];
+    float[][][] uv = null;
+    int length = 0;
     for (int i = 0; i < count; i++) {
       int a = buffer.getInt(), b = buffer.getInt(), c = buffer.getInt();
       int red = buffer.getInt(), green = buffer.getInt(), blue = buffer.getInt();
       int flags = buffer.getInt(), material = (flags >>> 8) - 1;
       int transparency = flags & 255;
-      float[][] uv = null;
+      boolean hidden = blue == -2 || transparency == 255;
       if (material >= 0) {
-        float[] p = vertices[buffer.getInt()], q = vertices[buffer.getInt()], s = vertices[buffer.getInt()];
-        uv = textureUv(vertices[a], vertices[b], vertices[c], p, q, s);
+        int p = buffer.getInt(), q = buffer.getInt(), s = buffer.getInt();
+        if (!hidden) {
+          if (uv == null) uv = new float[count][][];
+          uv[length / FACE_FIELDS] = textureUv(a, b, c, p, q, s);
+        }
       }
-      if (blue == -2 || transparency == 255) continue;
+      if (hidden) continue;
       hash = 31 * (31 * (31 * hash + a) + b) + c;
       int first = color(red, material), second = blue < 0 ? first : color(green, material);
       int third = blue < 0 ? first : color(blue, material);
-      visible.add(new Face(a, b, c, material, transparency, uv, new int[] {first, second, third}));
+      visible[length++] = a;
+      visible[length++] = b;
+      visible[length++] = c;
+      visible[length++] = material;
+      visible[length++] = transparency;
+      visible[length++] = first;
+      visible[length++] = second;
+      visible[length++] = third;
     }
     if (buffer.hasRemaining()) throw new IllegalArgumentException("Trailing mesh data");
-    faces = visible.toArray(new Face[0]);
+    int[] packed = length == visible.length ? visible : Arrays.copyOf(visible, length);
+    faces = faceCache == null ? packed : faceCache.share(packed);
+    sharedFaceBytes = faces == packed ? 0 : faces.length * Integer.BYTES;
+    textureCoordinates = uv;
     topology = hash;
   }
+
+  int sharedFaceBytes() { return sharedFaceBytes; }
 
   boolean compatible(ReplayMesh next) {
     if (next == null || vertices.length != next.vertices.length || faces.length != next.faces.length
         || topology != next.topology) return false;
-    for (int i = 0; i < faces.length; i++) {
-      Face a = faces[i], b = next.faces[i];
-      if (a.a != b.a || a.b != b.b || a.c != b.c) return false;
+    for (int i = 0; i < faces.length; i += FACE_FIELDS) {
+      if (faces[i] != next.faces[i] || faces[i + 1] != next.faces[i + 1]
+          || faces[i + 2] != next.faces[i + 2]) return false;
     }
     return true;
+  }
+
+  int vertexCount() { return vertices.length / 3; }
+  int faceCount() { return faces.length / FACE_FIELDS; }
+  int a(int face) { return faces[face * FACE_FIELDS]; }
+  int b(int face) { return faces[face * FACE_FIELDS + 1]; }
+  int c(int face) { return faces[face * FACE_FIELDS + 2]; }
+  int material(int face) { return faces[face * FACE_FIELDS + 3]; }
+  int transparency(int face) { return faces[face * FACE_FIELDS + 4]; }
+  void colors(int face, int[] out) { System.arraycopy(faces, face * FACE_FIELDS + 5, out, 0, 3); }
+  float[][] uv(int face) { return textureCoordinates == null ? null : textureCoordinates[face]; }
+
+  static long estimatedBytes(int vertices, int faces, int textured) {
+    return 256L + vertices * 12L + faces * FACE_FIELDS * 4L
+        + (textured == 0 ? 0 : faces * 4L + textured * 112L);
   }
 
   private static int color(int value, int material) {
@@ -100,16 +148,20 @@ final class ReplayMesh {
 
   private static float dot(float[] a, float[] b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 
-  private static float[][] textureUv(float[] a, float[] b, float[] c, float[] p, float[] q, float[] s) {
-    float[] u = {q[0] - p[0], q[1] - p[1], q[2] - p[2]};
-    float[] v = {s[0] - p[0], s[1] - p[1], s[2] - p[2]};
+  private float[][] textureUv(int a, int b, int c, int p, int q, int s) {
+    int origin = p * 3, alongU = q * 3, alongV = s * 3;
+    float[] u = new float[3], v = new float[3];
+    for (int i = 0; i < 3; i++) {
+      u[i] = vertices[alongU + i] - vertices[origin + i];
+      v[i] = vertices[alongV + i] - vertices[origin + i];
+    }
     float uu = dot(u, u), vv = dot(v, v), uv = dot(u, v), det = uu * vv - uv * uv;
     if (Math.abs(det) < .001f) return new float[][] {{0, 0}, {1, 0}, {0, 1}};
     float[][] result = new float[3][2];
     float[] d = new float[3];
     int index = 0;
-    for (float[] point : Arrays.asList(a, b, c)) {
-      for (int i = 0; i < 3; i++) d[i] = point[i] - p[i];
+    for (int point : new int[] {a * 3, b * 3, c * 3}) {
+      for (int i = 0; i < 3; i++) d[i] = vertices[point + i] - vertices[origin + i];
       float du = dot(d, u), dv = dot(d, v);
       result[index][0] = (du * vv - dv * uv) / det;
       result[index++][1] = (dv * uu - du * uv) / det;

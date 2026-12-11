@@ -6,8 +6,11 @@ import java.io.IOException;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
@@ -239,7 +242,7 @@ public class ReplaySharingTest {
       if (limit != null) response.header(ReplayRelay.MAX_PAYLOAD, limit);
       return response.build();
     }).build();
-    try (ReplayRelay relay = new ReplayRelay(http, endpoint, data -> {})) {
+    try (ReplayRelay relay = new ReplayRelay(http, endpoint)) {
       assertEquals(ReplayCodec.LEGACY_RELAY_LIMIT, relay.payloadLimit());
       waitForPayloadLimit(relay, ReplayCodec.LIMIT);
       advertised.set(null);
@@ -348,6 +351,40 @@ public class ReplaySharingTest {
     }
   }
 
+  @Test public void disablingAutoplayDuringLoadingPreventsThePopupAndStillAllowsManualPlay() throws Exception {
+    var loading = new LinkedBlockingQueue<ReplayEngine.Assets>();
+    var opened = new LinkedBlockingQueue<ReplayClip>();
+    var sounds = new AtomicInteger();
+    try (var viewer = new ReplayEngine(new ReplayEngine.Listener() {
+      @Override public void loadAssets(ReplayEngine.Assets assets, CacheRequest request, ReplayClip clip) {
+        loading.add(assets);
+      }
+      @Override public void open(int id, ReplayClip clip, boolean cached) { opened.add(clip); }
+      @Override public void frame(byte[] frame) {}
+      @Override public void end() {}
+      @Override public void death() { sounds.incrementAndGet(); }
+      @Override public void notice(String notice) {}
+    })) {
+      viewer.setAutomaticEnabled(true);
+      recordDeathEndingAt(viewer, "Loading", KillCamRuntime.now());
+      var first = loading.poll(3, TimeUnit.SECONDS);
+      assertNotNull(first);
+      viewer.setAutomaticEnabled(false);
+      assertTrue(first.ready());
+
+      viewer.playHistoryDeath(viewer.visibleDeaths().get(0), 243);
+      var manual = loading.poll(3, TimeUnit.SECONDS);
+      assertNotNull(manual);
+      assertTrue("The cancelled automatic replay opened", opened.isEmpty());
+      ReplayFixture.loadPlayer(manual);
+      assertTrue(manual.ready());
+      var clip = opened.poll(3, TimeUnit.SECONDS);
+      assertNotNull(clip);
+      assertEquals("Loading", clip.name);
+      assertEquals(0, sounds.get());
+    }
+  }
+
   @Test public void automaticQueueResumesAfterTwoHoursAndDropsClipsOlderThanThreeHours() throws Exception {
     var clips = new LinkedBlockingQueue<ReplayClip>();
     try (ReplayEngine viewer = engine(clips)) {
@@ -365,6 +402,212 @@ public class ReplaySharingTest {
     }
   }
 
+  @Test public void pausedReplaySurvivesMemoryDipAndStillPlaysManually() throws Exception {
+    var low = new AtomicBoolean();
+    var pressureObserved = new CountDownLatch(1);
+    var played = new LinkedBlockingQueue<ReplayClip>();
+    try (var engine = new ReplayEngine(listener(played), false, () -> {
+      if (low.get()) pressureObserved.countDown();
+      return low.get();
+    })) {
+      engine.setAutomaticEnabled(true);
+      engine.setAutomaticPaused(true);
+      recordDeathEndingAt(engine, "Dextiz", KillCamRuntime.now());
+      awaitCondition(() -> !engine.visibleDeaths().isEmpty());
+      var entry = engine.visibleDeaths().get(0);
+      low.set(true);
+      assertTrue(pressureObserved.await(3, TimeUnit.SECONDS));
+      engine.setAutomaticPaused(false);
+      assertNull(played.poll(100, TimeUnit.MILLISECONDS));
+      low.set(false);
+      assertEquals("Dextiz", played.poll(3, TimeUnit.SECONDS).name);
+      engine.playRecentDeath(entry.id);
+      assertEquals("Dextiz", played.poll(3, TimeUnit.SECONDS).name);
+      assertEquals(1, engine.visibleDeaths().size());
+    }
+  }
+
+  @Test public void viewerMatchesBothArrivalOrdersAfterMemoryRecovers() throws Exception {
+    for (boolean broadcastFirst : new boolean[]{true, false}) {
+      var low = new AtomicBoolean(true);
+      var watched = new LinkedBlockingQueue<ReplayClip>();
+      var served = new CountDownLatch(1);
+      var advanced = new CountDownLatch(1);
+      var data = ReplayCodec.encodeForRelay(ReplayFixture.clip(243));
+      var http = new OkHttpClient.Builder().addInterceptor(chain -> {
+        var req = chain.request();
+        String after = req.url().queryParameter("after");
+        if ("1".equals(after)) advanced.countDown();
+        boolean send = "0".equals(after) && served.getCount() == 0;
+        return new Response.Builder().request(req).protocol(Protocol.HTTP_1_1)
+            .code(send ? 200 : 204).message("OK")
+            .header("HCW-Cursor", send || "1".equals(after) ? "1" : "0")
+            .body(ResponseBody.create(null, send ? data : new byte[0])).build();
+      }).build();
+      try (var viewer = new ReplayEngine(listener(watched), false, low::get)) {
+        viewer.setAutomaticEnabled(true);
+        viewer.setRelayMode(http, HttpUrl.get("https://relay.example.test/events"), false, false);
+        if (broadcastFirst) viewer.onBroadcast(broadcast(ChatMessageType.BROADCAST, "HCW Demo"));
+        served.countDown();
+        assertTrue(advanced.await(4, TimeUnit.SECONDS));
+        if (!broadcastFirst) viewer.onBroadcast(broadcast(ChatMessageType.BROADCAST, "HCW Demo"));
+        assertTrue(viewer.visibleDeaths().isEmpty());
+        assertTrue(watched.isEmpty());
+        low.set(false);
+        var clip = watched.poll(3, TimeUnit.SECONDS);
+        assertNotNull(clip);
+        assertEquals("HCW Demo", clip.name);
+        assertEquals(1, viewer.visibleDeaths().size());
+        assertNull(watched.poll(100, TimeUnit.MILLISECONDS));
+      } finally {
+        http.dispatcher().executorService().shutdown();
+        http.connectionPool().evictAll();
+      }
+    }
+  }
+
+  @Test public void logoutClearsPausedQueueEvenWhenWorkerIsFullAndNextLoginCanPlay() throws Exception {
+    var started = new CountDownLatch(1);
+    var release = new CountDownLatch(1);
+    var played = new LinkedBlockingQueue<String>();
+    try (var engine = new ReplayEngine(new ReplayEngine.Listener() {
+      @Override public void loadAssets(ReplayEngine.Assets assets, CacheRequest request, ReplayClip clip) {
+        if (!clip.test) { played.add(clip.name); return; }
+        started.countDown();
+        try { release.await(5, TimeUnit.SECONDS); }
+        catch (InterruptedException stopped) { Thread.currentThread().interrupt(); }
+      }
+      @Override public void open(int id, ReplayClip clip, boolean cached) {}
+      @Override public void frame(byte[] frame) {}
+      @Override public void end() {}
+      @Override public void death() {}
+      @Override public void notice(String notice) {}
+    })) {
+      engine.setAutomaticEnabled(true);
+      engine.setAutomaticPaused(true);
+      recordDeathEndingAt(engine, "Old account", KillCamRuntime.now());
+      awaitCondition(() -> !engine.visibleDeaths().isEmpty());
+      var old = engine.visibleDeaths().get(0);
+      engine.playDemo(ReplayDemo.OBOR, 243);
+      assertTrue(started.await(3, TimeUnit.SECONDS));
+      engine.playRecentDeath(old.id);
+      var sample = ReplayFixture.sample(0, 243);
+      int admitted = 0;
+      while (admitted < 300 && engine.observe(KillCamRuntime.now(), sample)) admitted++;
+      assertTrue(admitted > 200 && admitted < 256);
+      engine.setClientRevision(0);
+      engine.clear();
+      assertTrue(engine.visibleDeaths().isEmpty());
+      assertFalse(engine.hasRecentDeaths());
+      engine.setClientRevision(243);
+      engine.setAutomaticPaused(false);
+      release.countDown();
+      recordDeathEndingAt(engine, "New account", KillCamRuntime.now());
+      assertEquals("New account", played.poll(5, TimeUnit.SECONDS));
+      assertEquals(1, engine.visibleDeaths().size());
+      assertNull(engine.findDeath("Old account", old.receivedAt, 243));
+      assertNull(played.poll(100, TimeUnit.MILLISECONDS));
+    } finally { release.countDown(); }
+  }
+
+  @Test public void logoutDiscardsUndecodedViewerPacketsAndOldBroadcasts() throws Exception {
+    var low = new AtomicBoolean(true);
+    var oldDelivered = new CountDownLatch(1);
+    var nextAccount = new AtomicBoolean();
+    var replay = ReplayFixture.clip(243);
+    byte[] data = ReplayCodec.encodeForRelay(replay);
+    var played = new LinkedBlockingQueue<ReplayClip>();
+    var http = new OkHttpClient.Builder().addInterceptor(chain -> {
+      var req = chain.request();
+      String after = req.url().queryParameter("after");
+      boolean send = "0".equals(after);
+      if ("1".equals(after) && !nextAccount.get()) oldDelivered.countDown();
+      return new Response.Builder().request(req).protocol(Protocol.HTTP_1_1)
+          .code(send ? 200 : 204).message("OK")
+          .header("HCW-Cursor", "-1".equals(after) ? "0" : "1")
+          .body(ResponseBody.create(null, send ? data : new byte[0])).build();
+    }).build();
+    try (var viewer = new ReplayEngine(listener(played), false, low::get)) {
+      viewer.setAutomaticEnabled(true);
+      viewer.setRelayMode(http, HttpUrl.get("https://relay.example.test/events"), false, false);
+      viewer.onBroadcast(broadcast(ChatMessageType.BROADCAST, replay.name));
+      assertTrue(oldDelivered.await(3, TimeUnit.SECONDS));
+      viewer.setClientRevision(0);
+      viewer.clear();
+      nextAccount.set(true);
+      low.set(false);
+      viewer.setClientRevision(replay.revision);
+      awaitCondition(viewer::hasRecentDeaths);
+      assertTrue(viewer.visibleDeaths().isEmpty());
+      assertNull(played.poll(150, TimeUnit.MILLISECONDS));
+      viewer.onBroadcast(broadcast(ChatMessageType.BROADCAST, replay.name));
+      assertNotNull(played.poll(3, TimeUnit.SECONDS));
+      assertEquals(1, viewer.visibleDeaths().size());
+      // Two payloads for the same victim make the chat replay ambiguous.
+      assertNotNull(viewer.findDeath(replay.name, System.currentTimeMillis(), replay.revision));
+    } finally {
+      http.dispatcher().executorService().shutdown();
+      http.connectionPool().evictAll();
+    }
+  }
+
+  @Test public void archiveChecksMemoryBeforeRequestAndAgainBeforeDecode() throws Exception {
+    var low = new AtomicBoolean(true);
+    var requests = new AtomicInteger();
+    byte[] data = ReplayCodec.encodeForRelay(ReplayFixture.clip(243));
+    var http = new OkHttpClient.Builder().addInterceptor(chain -> {
+      if (requests.incrementAndGet() == 1) low.set(true);
+      return new Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+          .code(200).message("OK").header(ReplayArchiveClient.HEADER, "1")
+          .body(ResponseBody.create(null, data)).build();
+    }).build();
+    var entry = new ReplayArchiveClient.Entry(1, System.currentTimeMillis(), "HCW Demo", 243, false, 0, 0);
+    try (var archive = new ReplayArchiveClient(http, HttpUrl.get("https://relay.example.test/events"))) {
+      for (int expectedRequests = 0; expectedRequests < 2; expectedRequests++) {
+        low.set(expectedRequests == 0);
+        ExecutionException error = assertThrows(ExecutionException.class,
+            () -> archive.download(entry, low::get).get(3, TimeUnit.SECONDS));
+        assertTrue(error.getCause() instanceof ReplayArchiveClient.LowMemoryException);
+        assertEquals(expectedRequests, requests.get());
+      }
+      low.set(false);
+      assertEquals("HCW Demo", archive.download(entry, low::get).get(3, TimeUnit.SECONDS).displayName);
+    } finally {
+      http.dispatcher().executorService().shutdown();
+      http.connectionPool().evictAll();
+    }
+  }
+
+  @Test public void skipsEmptyPlayerSceneAndOpensTheSameReplayAfterModelLoads() throws Exception {
+    var attempts = new AtomicInteger();
+    var opened = new LinkedBlockingQueue<String>();
+    var notices = new LinkedBlockingQueue<String>();
+    try (var engine = new ReplayEngine(new ReplayEngine.Listener() {
+      @Override public void loadAssets(ReplayEngine.Assets assets, CacheRequest request, ReplayClip clip) {
+        if (attempts.incrementAndGet() > 1) ReplayFixture.loadPlayer(assets);
+        assets.ready();
+      }
+      @Override public void open(int id, ReplayClip clip, boolean cached) { opened.add(clip.name); }
+      @Override public void frame(byte[] frame) {}
+      @Override public void end() {}
+      @Override public void death() {}
+      @Override public void notice(String notice) { notices.add(notice); }
+    })) {
+      engine.playDemo(ReplayDemo.GAUNTLET, 243);
+      assertTrue(notices.poll(3, TimeUnit.SECONDS).contains("player model"));
+      assertTrue(opened.isEmpty());
+      engine.playDemo(ReplayDemo.GAUNTLET, 243);
+      assertEquals("Demo CG", opened.poll(3, TimeUnit.SECONDS));
+      assertTrue(notices.isEmpty());
+    }
+  }
+
+  private static void awaitCondition(BooleanSupplier condition) throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+    while (!condition.getAsBoolean() && System.nanoTime() < deadline) Thread.sleep(5);
+    assertTrue(condition.getAsBoolean());
+  }
+
   private static void recordDeathEndingAt(ReplayEngine engine, String player, long finishedAt)
       throws InterruptedException {
     long deathAt = finishedAt - ReplayClip.AFTER;
@@ -376,6 +619,41 @@ public class ReplaySharingTest {
       submitRecordedEvent(() -> engine.observe(sampleAt, sample));
     }
     submitRecordedEvent(() -> engine.confirm(finishedAt, deathAt));
+  }
+
+  @Test public void capturesTheConfirmedDeathAndRespawnUnderMemoryPressure() throws Exception {
+    var low = new java.util.concurrent.atomic.AtomicBoolean(true);
+    var clips = new LinkedBlockingQueue<ReplayClip>();
+    try (ReplayEngine engine = new ReplayEngine(listener(clips), false, low::get)) {
+      long start = KillCamRuntime.now() - ReplayFixture.DEATH - ReplayClip.AFTER;
+      long death = start + ReplayFixture.DEATH;
+      int accepted = 0;
+      for (int time = 0; time <= ReplayFixture.DEATH + ReplayClip.AFTER; time += 100) {
+        KillCamRuntime.Sample sample = ReplayFixture.sample(time, 243);
+        if (time >= ReplayFixture.DEATH + 1500) {
+          sample.state.actor.x = 3255;
+          sample.state.hp = 42;
+        }
+        boolean queued = engine.observe(start + time, sample);
+        if (time == ReplayFixture.DEATH) assertTrue("Death marker was throttled", queued);
+        if (queued) accepted++;
+      }
+      assertTrue("Expected game-tick sampling under pressure", accepted < 40 && accepted > 20);
+      assertTrue(engine.confirm(death + ReplayClip.AFTER, death));
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+      while (engine.visibleDeaths().isEmpty() && System.nanoTime() < deadline) Thread.sleep(10);
+      assertEquals(1, engine.visibleDeaths().size());
+      assertTrue(clips.isEmpty());
+      low.set(false);
+      engine.playHistoryDeath(engine.visibleDeaths().get(0), 243);
+      ReplayClip replay = clips.poll(5, TimeUnit.SECONDS);
+      assertNotNull(replay);
+      assertEquals(0, replay.frames.get(0).time);
+      assertTrue(replay.frames.get(0).state.hp > 0);
+      assertEquals(0, replay.frames.get(replay.frameAt(ReplayClip.BEFORE)).state.hp);
+      assertEquals(3255, replay.frames.get(replay.frames.size() - 1).state.actor.x);
+      assertEquals(ReplayClip.LENGTH, replay.frames.get(replay.frames.size() - 1).time);
+    }
   }
 
   private static void submitRecordedEvent(BooleanSupplier submit) throws InterruptedException {
@@ -493,7 +771,11 @@ public class ReplaySharingTest {
   }
 
   private static ReplayEngine engine(LinkedBlockingQueue<ReplayClip> clips) {
-    return new ReplayEngine(new ReplayEngine.Listener() {
+    return new ReplayEngine(listener(clips));
+  }
+
+  private static ReplayEngine.Listener listener(LinkedBlockingQueue<ReplayClip> clips) {
+    return new ReplayEngine.Listener() {
       @Override public void loadAssets(ReplayEngine.Assets assets, CacheRequest request, ReplayClip clip) {
         clips.add(clip);
       }
@@ -502,6 +784,6 @@ public class ReplaySharingTest {
       @Override public void end() {}
       @Override public void death() {}
       @Override public void notice(String notice) {}
-    });
+    };
   }
 }

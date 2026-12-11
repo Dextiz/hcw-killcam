@@ -1,6 +1,7 @@
 package se.sandr.killcam;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
@@ -22,36 +23,93 @@ final class FavoriteReplays {
     this.pluginDirectory = pluginDirectory;
   }
 
-  List<RecentDeaths.Death> load() throws IOException {
+  static final class Entry {
+    final UUID id;
+    final long receivedAt;
+    final String displayName;
+    final boolean pk;
+
+    Entry(UUID id, long receivedAt, String displayName, boolean pk) {
+      this.id = id;
+      this.receivedAt = receivedAt;
+      this.displayName = displayName;
+      this.pk = pk;
+    }
+
+    private String basename() { return receivedAt + "_" + id; }
+  }
+
+  List<Entry> load() throws IOException {
     Filepath folder = directory();
     if (!folder.exists()) return List.of();
-    List<RecentDeaths.Death> result = new ArrayList<>();
+    List<Entry> result = new ArrayList<>();
     try (var files = folder.walk(1)) {
       for (var paths = files.iterator(); paths.hasNext(); ) {
         Filepath path = paths.next();
         var name = FILE.matcher(path.getFileName());
         if (!name.matches() || !path.isFile()) continue;
-        try (var input = path.openInputStream()) {
-          byte[] bytes = input.readNBytes(ReplayCodec.LOCAL_LIMIT + 1);
-          ReplayClip clip = ReplayCodec.decode(bytes);
-          result.add(new RecentDeaths.Death(UUID.fromString(name.group(2)), clip, bytes,
-              Long.parseLong(name.group(1)), Long.MAX_VALUE, true));
-        } catch (IOException | IllegalArgumentException e) {
-          LOG.debug("Could not read a saved HCW replay", e);
+        try {
+          UUID id = UUID.fromString(name.group(2));
+          long at = Long.parseLong(name.group(1));
+          result.add(readLabel(folder, id, at));
+        } catch (IllegalArgumentException e) {
+          LOG.debug("Ignoring invalid saved replay filename", e);
         }
       }
     }
-    result.sort(Comparator.comparingLong((RecentDeaths.Death death) -> death.receivedAt).reversed());
+    result.sort(Comparator.comparingLong((Entry entry) -> entry.receivedAt).reversed());
     return result;
+  }
+
+  private static Entry readLabel(Filepath folder, UUID id, long at) {
+    Filepath label = folder.joinSegment(at + "_" + id + ".meta");
+    try {
+      if (label.exists()) {
+        try (var input = label.openInputStream()) {
+          byte[] bytes = input.readNBytes(129);
+          if (bytes.length > 1 && bytes.length <= 128 && (bytes[0] == 'D' || bytes[0] == 'P')) {
+            return new Entry(id, at, new String(bytes, 1, bytes.length - 1, StandardCharsets.UTF_8), bytes[0] == 'P');
+          }
+        }
+      }
+    } catch (IOException e) {
+      LOG.debug("Could not read a saved replay label", e);
+    }
+    return new Entry(id, at, null, false);
+  }
+
+  ReplayClip open(Entry entry) throws IOException {
+    Filepath folder = directory();
+    ReplayClip clip;
+    try (var input = folder.joinSegment(entry.basename() + ".hcw").openInputStream()) {
+      clip = ReplayCodec.decode(input.readNBytes(ReplayCodec.LOCAL_LIMIT + 1));
+    }
+    if (entry.displayName == null) writeLabel(folder, entry.basename(), clip.deceased(), clip.pkVictim != null);
+    return clip;
   }
 
   void save(RecentDeaths.Death death) throws IOException {
     Filepath folder = directory();
     folder.createDirectories();
-    Filepath destination = folder.joinSegment(filename(death));
+    String basename = death.receivedAt + "_" + death.id;
+    writeAtomically(folder, basename + ".hcw", death.data);
+    writeLabel(folder, basename, death.displayName, death.pk);
+  }
+
+  private static void writeLabel(Filepath folder, String basename, String player, boolean pk) {
+    try {
+      writeAtomically(folder, basename + ".meta", ((pk ? "P" : "D") + player).getBytes(StandardCharsets.UTF_8));
+    } catch (IOException e) {
+      // The replay remains playable if its sidebar label could not be cached.
+      LOG.debug("Could not cache a saved replay label", e);
+    }
+  }
+
+  private static void writeAtomically(Filepath folder, String name, byte[] bytes) throws IOException {
+    Filepath destination = folder.joinSegment(name);
     Filepath staging = folder.createTempFile("replay-", ".tmp");
     try {
-      staging.write(death.data);
+      staging.write(bytes);
       try {
         staging.moveTo(destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
       } catch (AtomicMoveNotSupportedException e) {
@@ -62,15 +120,14 @@ final class FavoriteReplays {
     }
   }
 
-  void remove(RecentDeaths.Death death) throws IOException {
-    directory().joinSegment(filename(death)).deleteIfExists();
+  void remove(Entry entry) throws IOException {
+    Filepath folder = directory();
+    folder.joinSegment(entry.basename() + ".hcw").deleteIfExists();
+    folder.joinSegment(entry.basename() + ".meta").deleteIfExists();
   }
 
   private Filepath directory() throws IOException {
     return pluginDirectory.get().joinSegment("saved-replays");
   }
 
-  private static String filename(RecentDeaths.Death death) {
-    return death.receivedAt + "_" + death.id + ".hcw";
-  }
 }

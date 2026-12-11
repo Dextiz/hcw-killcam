@@ -164,13 +164,6 @@ final class KillCamRuntime {
       @Override public void end() { viewer.end(); }
       @Override public void death() { queueDeathSound(viewer); }
 
-      @Override public void incoming(ReplayClip clip, Runnable accept) {
-        game.invokeLater(() -> {
-          if (window == viewer && client.getGameState() == GameState.LOGGED_IN
-              && clip.revision == client.getRevision()) accept.run();
-        });
-      }
-
       @Override public CompletableFuture<Boolean> acceptsDeath(DeathBroadcast.Death death) {
         return showIncomingDeath(viewer, death);
       }
@@ -182,6 +175,12 @@ final class KillCamRuntime {
         });
       }
     }, DEVELOPMENT_CAPTURE);
+    ReplayEngine started = engine;
+    started.setClientRevision(0);
+    game.invokeLater(() -> {
+      if (engine == started && client.getGameState() == GameState.LOGGED_IN)
+        started.setClientRevision(client.getRevision());
+    });
     engine.setAutomaticEnabled(config.autoPlayDeaths());
     engine.setAutomaticPaused(config.pauseAutomaticReplays());
     createHistory(engine, pluginDirectory);
@@ -194,9 +193,11 @@ final class KillCamRuntime {
   private void createHistory(ReplayEngine worker, PluginDirectory directory) {
     SwingUtilities.invokeLater(() -> {
       if (engine != worker) return;
-      history = new ReplayHistoryPanel(worker, new FavoriteReplays(directory),
+      FavoriteReplays favorites = new FavoriteReplays(directory);
+      history = new ReplayHistoryPanel(worker, favorites,
           entry -> showIncomingDeath(window, new DeathBroadcast.Death(entry.player, null, Integer.toString(entry.total))),
           death -> playFromHistory(worker, revision -> worker.playHistoryDeath(death, revision)),
+          entry -> playFromHistory(worker, revision -> worker.playFavorite(favorites, entry, revision)),
           demo -> playFromHistory(worker, revision -> worker.playDemo(demo, revision)),
           () -> Boolean.parseBoolean(settings.getConfiguration(CONFIG_GROUP, HIDE_DEMOS_KEY)),
           hidden -> settings.setConfiguration(CONFIG_GROUP, HIDE_DEMOS_KEY, hidden));
@@ -211,8 +212,9 @@ final class KillCamRuntime {
   }
 
   private void playFromHistory(ReplayEngine worker, IntConsumer play) {
+    long session = worker.session();
     game.invokeLater(() -> {
-      if (engine != worker) return;
+      if (engine != worker || worker.session() != session) return;
       if (client.getGameState() == GameState.LOGGED_IN) {
         play.accept(client.getRevision());
       } else {
@@ -861,6 +863,9 @@ final class KillCamRuntime {
   private void observe(int[] hit, ShotData shot, boolean death, ReplayCrowd.Shot crowdShot, boolean test,
       DeathBroadcast.Death pk) {
     if (!eligible()) return;
+    long t = now();
+    ReplayEngine worker = engine;
+    if (worker == null || !worker.captureDue(t, death || test || pk != null)) return;
     Player p = client.getLocalPlayer();
     if (p.getPlayerComposition() == null) return;
     if (p.getInteracting() instanceof NPC) opponent = (NPC) p.getInteracting();
@@ -909,14 +914,12 @@ final class KillCamRuntime {
       if (n.actor.motion != null) n.index = opponent.getIndex();
       d.npc = n;
     }
-    long t = now();
     if (DEVELOPMENT_CAPTURE && opponent != null && opponentModel != lastOpponentId) crowd.sampleChanged();
     s.crowd = crowd.sample(p, opponent, t);
     if (d.npc != null && d.npc.actor.motion != null) d.npc.crowdKey = crowd.key(opponent);
     if (DEVELOPMENT_CAPTURE) s.arena = arena.current();
     s.crowdShot = crowdShot;
-    ReplayEngine worker = engine;
-    if (worker != null && worker.observe(t, s, pk == null ? null : pk.player)) {
+    if (worker.observe(t, s, pk == null ? null : pk.player)) {
       if (s.death) {
         recordingDeathPlayer = s.name;
         recordingDeathUntil = t + ReplayClip.AFTER;
@@ -941,7 +944,8 @@ final class KillCamRuntime {
     long t = now();
     ReplayEngine worker = engine;
     if (worker == null) return;
-    if (eligible()) {
+    boolean detailed = !worker.lowOnMemory();
+    if (detailed && eligible()) {
       Player player = client.getLocalPlayer();
       int opponentModel = opponent == null ? -1 : observedNpcModel(opponent);
       boolean arenaChanged = DEVELOPMENT_CAPTURE && arena.sample(client, player, opponent);
@@ -954,7 +958,7 @@ final class KillCamRuntime {
     }
     if (t - lastPulse < 80) return;
     lastPulse = t;
-    if (eligible() && t - lastCamera >= 100) {
+    if (detailed && eligible() && t - lastCamera >= 100) {
       lastCamera = t;
       Player p = client.getLocalPlayer();
       if (yaw != replayAngle(client.getCameraYaw())
@@ -1127,6 +1131,7 @@ final class KillCamRuntime {
   @Subscribe
   public void onGameStateChanged(GameStateChanged e) {
     GameState gs = e.getGameState();
+    if (engine != null) engine.setClientRevision(gs == GameState.LOGGED_IN ? client.getRevision() : 0);
     if (gs != GameState.LOGGED_IN) {
       crowd.reset();
       arena.reset();

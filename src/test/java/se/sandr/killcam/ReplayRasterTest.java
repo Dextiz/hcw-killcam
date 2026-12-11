@@ -176,6 +176,45 @@ public class ReplayRasterTest {
     assertTrue(java.util.Arrays.stream(raster.rgb).anyMatch(pixel -> pixel != background));
   }
 
+  @Test public void invisibleFacesDoNotHideALaterTranslucentEffect() {
+    checkCrowdedEffect(false);
+  }
+
+  @Test public void visibleFaceOverflowKeepsLateEffectsAndRespectsOpaqueDepth() {
+    checkCrowdedEffect(true);
+  }
+
+  private static void checkCrowdedEffect(boolean visible) {
+    int faces = 16_385;
+    ByteBuffer data = ByteBuffer.allocate(8 + 3 * 12 + faces * 28);
+    data.putInt(3).putInt(faces);
+    // A tiny triangle away from the effect makes the visible overflow case inexpensive to rasterize.
+    for (int[] vertex : new int[][] {{-180, -100, 0}, {-175, -100, 0}, {-180, -105, 0}})
+      for (int coordinate : vertex) data.putFloat(coordinate);
+    for (int i = 0; i < faces; i++)
+      data.putInt(0).putInt(visible ? 1 : 0).putInt(visible ? 2 : 0)
+          .putInt(0x6844).putInt(0).putInt(-1).putInt(128);
+    ReplayMesh particles = new ReplayMesh(data.flip());
+    ReplayMesh effect = wall(0, -200, 128);
+    ReplayMesh wall = wall(1, -200);
+    var textures = Map.of(0, new ReplayMesh.Texture(1, new int[] {0xff0000}),
+        1, new ReplayMesh.Texture(1, new int[] {0x0080ff}));
+    ReplayRaster raster = new ReplayRaster();
+    for (boolean blocked : new boolean[] {false, true}) {
+      raster.reset(10, 10, 100, 0, 0, 1000);
+      int passes = 0;
+      do {
+        assertTrue(++passes <= 2);
+        raster.mesh(particles, null, 0, textures, 10, 10, 0, 0, 0);
+        raster.mesh(effect, null, 0, textures, 10, 10, 0, 0, 0);
+        if (blocked) raster.mesh(wall, null, 0, textures, 10, 9, 0, 0, 0);
+      } while (raster.repeatForTransparency());
+      raster.drawTranslucentFaces();
+      assertEquals(visible ? 2 : 1, passes);
+      assertEquals(blocked ? 0x0080ff : 0x911515, center(raster));
+    }
+  }
+
   private static int draw(ReplayRaster raster, ReplayMesh mesh, Map<Integer, ReplayMesh.Texture> textures,
       double brightness) {
     raster.setBrightness(brightness);

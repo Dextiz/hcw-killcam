@@ -60,6 +60,7 @@ final class ReplayHistoryPanel extends PluginPanel {
   private final ReplayEngine replays;
   private final FavoriteReplays favorites;
   private final Consumer<RecentDeaths.Death> play;
+  private final Consumer<FavoriteReplays.Entry> playFavorite;
   private final Function<ReplayArchiveClient.Entry, CompletableFuture<Boolean>> archiveFilter;
   private final JToggleButton archiveView = new JToggleButton("Recent deaths");
   private final JComboBox<ReplayArchiveClient.Order> archiveOrder = new JComboBox<>(ReplayArchiveClient.Order.values());
@@ -83,7 +84,7 @@ final class ReplayHistoryPanel extends PluginPanel {
     thread.setDaemon(true);
     return thread;
   });
-  private final Map<UUID, RecentDeaths.Death> saved = new LinkedHashMap<>();
+  private final Map<UUID, FavoriteReplays.Entry> saved = new LinkedHashMap<>();
   private final Map<UUID, ReplayRow> rows = new LinkedHashMap<>();
   private List<UUID> displayed = List.of();
   private boolean closed;
@@ -92,12 +93,13 @@ final class ReplayHistoryPanel extends PluginPanel {
 
   ReplayHistoryPanel(ReplayEngine replays, FavoriteReplays favorites,
       Function<ReplayArchiveClient.Entry, CompletableFuture<Boolean>> archiveFilter,
-      Consumer<RecentDeaths.Death> play, Consumer<ReplayDemo> playDemo,
+      Consumer<RecentDeaths.Death> play, Consumer<FavoriteReplays.Entry> playFavorite, Consumer<ReplayDemo> playDemo,
       BooleanSupplier demosHidden, Consumer<Boolean> setDemosHidden) {
     super(false);
     this.replays = replays;
     this.favorites = favorites;
     this.play = play;
+    this.playFavorite = playFavorite;
     this.archiveFilter = archiveFilter;
     this.demosHidden = demosHidden;
     setLayout(new BorderLayout(0, 8));
@@ -199,32 +201,24 @@ final class ReplayHistoryPanel extends PluginPanel {
     refresh();
   }
 
-  private void toggleFavorite(RecentDeaths.Death death) {
-    if (busy) return;
-    boolean remove = saved.containsKey(death.id);
-    updateFavorites(() -> {
-      if (remove) favorites.remove(death);
-      else favorites.save(death);
-    });
-  }
-
   @FunctionalInterface
   private interface FileChange {
     void run() throws IOException;
   }
 
   private void updateFavorites(FileChange change) {
+    if (busy || closed) return;
     busy = true;
     message = null;
     refresh();
     files.execute(() -> {
       try {
         change.run();
-        List<RecentDeaths.Death> loaded = favorites.load();
+        List<FavoriteReplays.Entry> loaded = favorites.load();
         SwingUtilities.invokeLater(() -> {
           if (closed) return;
           saved.clear();
-          for (RecentDeaths.Death death : loaded) saved.put(death.id, death);
+          for (FavoriteReplays.Entry entry : loaded) saved.put(entry.id, entry);
           busy = false;
           refresh();
         });
@@ -289,10 +283,10 @@ final class ReplayHistoryPanel extends PluginPanel {
 
   private void openArchive(ReplayArchiveClient.Entry entry, boolean save) {
     if (archiveLoading || busy) return;
-    RecentDeaths.Death favorite = saved.get(entry.favoriteId());
+    FavoriteReplays.Entry favorite = saved.get(entry.favoriteId());
     if (favorite != null) {
-      if (save) toggleFavorite(favorite);
-      else play.accept(favorite);
+      if (save) updateFavorites(() -> favorites.remove(favorite));
+      else playFavorite.accept(favorite);
       return;
     }
     ReplayArchiveClient connection = replays.archive();
@@ -301,12 +295,20 @@ final class ReplayHistoryPanel extends PluginPanel {
     archiveLoading = true;
     message = "Downloading replay…";
     refresh();
-    connection.download(entry).whenComplete((death, error) -> SwingUtilities.invokeLater(() -> {
+    long session = replays.session();
+    connection.download(entry, replays::lowOnMemory).whenComplete((death, error) -> SwingUtilities.invokeLater(() -> {
       if (!currentArchive(request, connection)) return;
       archiveLoading = false;
-      message = error == null ? null : "Replay unavailable";
+      if (session != replays.session()) {
+        message = null;
+        refresh();
+        return;
+      }
+      boolean lowMemory = error instanceof ReplayArchiveClient.LowMemoryException
+          || error != null && error.getCause() instanceof ReplayArchiveClient.LowMemoryException;
+      message = lowMemory ? "Low memory. Try again shortly." : error == null ? null : "Replay unavailable";
       if (error == null) {
-        if (save) toggleFavorite(death);
+        if (save) updateFavorites(() -> favorites.save(death));
         else play.accept(death);
       }
       refresh();
@@ -334,12 +336,23 @@ final class ReplayHistoryPanel extends PluginPanel {
       refreshArchiveRows();
       return;
     }
-    Map<UUID, RecentDeaths.Death> entries = new LinkedHashMap<>(saved);
-    for (RecentDeaths.Death death : replays.visibleDeaths()) entries.putIfAbsent(death.id, death);
-    showRows(List.copyOf(entries.keySet()));
-    entries.forEach((id, death) -> rows.get(id).showReplay(id, death.displayName, death.pk, death.receivedAt, null,
-        () -> play.accept(death), () -> toggleFavorite(death)));
-    status.setText(message != null ? message : entries.isEmpty() ? "No deaths yet" : " ");
+    long session = replays.session();
+    List<RecentDeaths.Death> recent = replays.visibleDeaths();
+    List<UUID> ids = new java.util.ArrayList<>(saved.keySet());
+    for (RecentDeaths.Death death : recent) if (!saved.containsKey(death.id)) ids.add(death.id);
+    showRows(ids);
+    for (FavoriteReplays.Entry entry : saved.values()) {
+      rows.get(entry.id).showReplay(entry.id, entry.displayName == null ? "Saved replay" : entry.displayName,
+          entry.pk, entry.receivedAt, null, () -> playFavorite.accept(entry),
+          () -> updateFavorites(() -> favorites.remove(entry)));
+    }
+    for (RecentDeaths.Death death : recent) {
+      if (!saved.containsKey(death.id))
+        rows.get(death.id).showReplay(death.id, death.displayName, death.pk, death.receivedAt, null,
+            () -> { if (session == replays.session()) play.accept(death); },
+            () -> { if (session == replays.session()) updateFavorites(() -> favorites.save(death)); });
+    }
+    status.setText(message != null ? message : ids.isEmpty() ? "No deaths yet" : " ");
   }
 
   private void refreshArchiveRows() {

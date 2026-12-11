@@ -10,6 +10,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
+import java.util.function.BooleanSupplier;
 import okhttp3.Call;
 import okhttp3.Callback;
 import okhttp3.HttpUrl;
@@ -121,9 +122,13 @@ final class ReplayArchiveClient implements AutoCloseable {
     return List.copyOf(entries);
   }
 
-  CompletableFuture<RecentDeaths.Death> download(Entry entry) {
+  static final class LowMemoryException extends IllegalStateException {}
+
+  CompletableFuture<RecentDeaths.Death> download(Entry entry, BooleanSupplier lowMemory) {
+    if (lowMemory.getAsBoolean()) return CompletableFuture.failedFuture(new LowMemoryException());
     HttpUrl url = endpoint.newBuilder().addQueryParameter("replay", Long.toString(entry.id)).build();
     return get(url, ReplayCodec.LIMIT).thenApply(bytes -> {
+      if (lowMemory.getAsBoolean()) throw new LowMemoryException();
       try {
         ReplayClip clip = ReplayCodec.decode(bytes);
         long remaining = Math.min(RETENTION_MS, entry.expiresAt() - System.currentTimeMillis());

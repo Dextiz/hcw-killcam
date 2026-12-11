@@ -4,6 +4,29 @@ package se.sandr.killcam;
 final class ReplayFixture {
   static final int DEATH = 7600;
 
+  // One renderable face stands in for the client cache in playback tests.
+  static void loadPlayer(ReplayEngine.Assets assets) {
+    net.runelite.api.Model model = (net.runelite.api.Model) java.lang.reflect.Proxy.newProxyInstance(
+        net.runelite.api.Model.class.getClassLoader(), new Class<?>[]{net.runelite.api.Model.class},
+        (proxy, method, args) -> {
+          switch (method.getName()) {
+            case "getVerticesCount": return 3;
+            case "getFaceCount": return 1;
+            case "getVerticesX": return new float[]{0, 60, 0};
+            case "getVerticesY": return new float[]{0, 0, -60};
+            case "getVerticesZ": return new float[3];
+            case "getFaceIndices1": return new int[]{0};
+            case "getFaceIndices2": return new int[]{1};
+            case "getFaceIndices3": return new int[]{2};
+            case "getFaceColors1":
+            case "getFaceColors2":
+            case "getFaceColors3": return new int[]{100};
+            default: return null;
+          }
+        });
+    if (!assets.model(0, model)) throw new AssertionError("Could not load test model");
+  }
+
   static ReplayClip clip(int revision) {
     ReplayRecorder recorder = new ReplayRecorder();
     for (int time = 0; time <= DEATH + ReplayClip.AFTER; time += 100)

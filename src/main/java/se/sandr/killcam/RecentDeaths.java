@@ -54,11 +54,15 @@ final class RecentDeaths {
   }
 
   synchronized Death remember(ReplayClip clip, byte[] data, long receivedAt, long expiresAt, boolean visible) {
-    if (closed) return null;
-    if (deaths.size() >= CAPACITY) deaths.removeFirst();
     Death death = new Death(UUID.randomUUID(), clip, data, receivedAt, expiresAt, visible);
-    deaths.addLast(death);
+    remember(death);
     return death;
+  }
+
+  synchronized void remember(Death death) {
+    if (closed) return;
+    if (deaths.size() >= CAPACITY) deaths.removeFirst();
+    deaths.addLast(death);
   }
 
   void remember(ReplayClip clip, byte[] data, long receivedAt, long expiresAt) {

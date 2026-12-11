@@ -27,6 +27,7 @@ final class ReplayScene {
   final Map<Integer, ReplayMesh.Texture> textures = new HashMap<>();
   final Map<Integer, ReplayDecoration.Sprite> sprites = new HashMap<>();
   final Map<Integer, ReplaySprites.Style> hitsplats = new HashMap<>();
+  volatile boolean exhausted, memoryLimited;
   double brightness = ReplayRaster.DEFAULT_BRIGHTNESS;
   private final Map<Integer, CacheRequest.Effect> effects = new LinkedHashMap<>();
   private final List<ReplayMotion.Flight> flights = new ArrayList<>();
@@ -246,6 +247,14 @@ final class ReplayScene {
     }
   }
 
+  boolean hasPlayerModel() {
+    for (int i = 0; i < primaryMeshes.length; i += 2) {
+      ReplayMesh mesh = meshes.get(primaryMeshes[i]);
+      if (mesh != null && mesh.faceCount() > 0) return true;
+    }
+    return false;
+  }
+
   boolean cached() {
     for (ReplayGround map : ground) if (map == null) return false;
     for (int i = 0; i < poseTimes.length; i++) {
@@ -295,32 +304,34 @@ final class ReplayScene {
     raster.setBrightness(brightness);
     raster.reset(x, y, height(land, x, y) + 95, camera.yaw, camera.pitch, camera.distance);
     float[][] subject = a.state.visible ? playerDepthSamples(raster, land, xy, time) : null;
-    if (land != null) {
-      raster.ground(land, textures);
-      arenaPlayback.floor(arenaFrame, raster, land, location, meshes, textures);
-      if (a.state.visible) {
-        raster.contactShadow(land, xy[0], xy[1]);
-        if (drawOpponent) raster.contactShadow(land, enemy[0], enemy[1]);
-      }
-    }
-    Set<Integer> occludedTiles = new HashSet<>();
-    drawScenery(raster, land, location, arenaFrame, subject, false, occludedTiles);
-    drawScenery(raster, land, location, arenaFrame, subject, true, occludedTiles);
     float playerHeight = 175, npcHeight = 175;
-    if (a.state.visible) {
-      float yaw = a.state.actor.motion == null ? angle(a.state.actor.yaw, b.state.actor.yaw, blend)
-          : player.observedYaw(time, a.state.actor);
-      playerHeight = actor(raster, land, time, false, xy, yaw);
-      if (drawOpponent) {
-        if (observedNpc != null) yaw = opponent.observedYaw(time, n.actor);
-        else yaw = nextNpc != null && nextNpc.id == n.id ? angle(n.actor.yaw, nextNpc.actor.yaw, blend) : n.actor.yaw;
-        npcHeight = actor(raster, land, time, true, enemy, yaw);
+    do {
+      if (land != null) {
+        raster.ground(land, textures);
+        arenaPlayback.floor(arenaFrame, raster, land, location, meshes, textures);
+        if (a.state.visible) {
+          raster.contactShadow(land, xy[0], xy[1]);
+          if (drawOpponent) raster.contactShadow(land, enemy[0], enemy[1]);
+        }
       }
-    }
-    if (crowdVisible) drawCrowd(raster, land, time, scene, location, crowdIndex,
-        a.state.visible ? observedNpc : null, arenaFrame != null);
-    drawFlights(raster, scene, time);
-    arenaPlayback.actorsAndImpacts(arenaFrame, time, scene, raster, land, location, meshes, textures);
+      Set<Integer> occludedTiles = new HashSet<>();
+      drawScenery(raster, land, location, arenaFrame, subject, false, occludedTiles);
+      drawScenery(raster, land, location, arenaFrame, subject, true, occludedTiles);
+      if (a.state.visible) {
+        float yaw = a.state.actor.motion == null ? angle(a.state.actor.yaw, b.state.actor.yaw, blend)
+            : player.observedYaw(time, a.state.actor);
+        playerHeight = actor(raster, land, time, false, xy, yaw);
+        if (drawOpponent) {
+          if (observedNpc != null) yaw = opponent.observedYaw(time, n.actor);
+          else yaw = nextNpc != null && nextNpc.id == n.id ? angle(n.actor.yaw, nextNpc.actor.yaw, blend) : n.actor.yaw;
+          npcHeight = actor(raster, land, time, true, enemy, yaw);
+        }
+      }
+      if (crowdVisible) drawCrowd(raster, land, time, scene, location, crowdIndex,
+          a.state.visible ? observedNpc : null, arenaFrame != null);
+      drawFlights(raster, scene, time);
+      arenaPlayback.actorsAndImpacts(arenaFrame, time, scene, raster, land, location, meshes, textures);
+    } while (raster.repeatForTransparency());
     raster.drawTranslucentFaces();
     if (a.state.visible) {
       OverheadData icons = clip.overheadAt(time);
@@ -331,7 +342,7 @@ final class ReplayScene {
             icons == null ? null : icons.npc, n.hp, n.scale);
       drawHits(raster, land, scene, time, i, xy, enemy);
     }
-    ByteBuffer frame = ByteBuffer.allocate(12 + raster.rgb.length * 3);
+    ByteBuffer frame = raster.frame();
     frame.putInt(id).put((byte) ((playback.playing ? 1 : 0) | (playback.camera == null ? 0 : 2)))
         .put((byte) playback.speed).putShort((short) time).putShort((short) a.state.hp).putShort((short) a.state.max_hp);
     byte[] bytes = frame.array();
