@@ -16,6 +16,7 @@ public interface KillCamConfig extends Config {
   String CLAN_DEATHS_KEY = "clanDeaths";
   String PAUSE_REPLAYS_KEY = "pauseAutomaticReplays";
   String AUTO_PLAY_DEATHS_KEY = "autoPlayDeathsOptIn";
+  String HIDE_HELP_KEY = "hideHelp";
   String RELAY_WARNING =
       "This feature submits your IP address to a 3rd-party server not controlled or verified by RuneLite developers";
 
@@ -96,6 +97,10 @@ public interface KillCamConfig extends Config {
       description = "Enable automatic playback of matching killcams. Replays can also be opened from chat or the sidebar.",
       position = 8)
   default boolean autoPlayDeaths() { return false; }
+
+  @ConfigItem(keyName = HIDE_HELP_KEY, name = "Hide help",
+      description = "Hide the replay controls guide.", position = 11)
+  default boolean hideHelp() { return false; }
 
   enum ReplaySound {
     ICE_BARRAGE("Ice Barrage", SoundEffectID.ICE_BARRAGE_IMPACT),

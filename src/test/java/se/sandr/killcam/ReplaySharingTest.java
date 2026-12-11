@@ -5,10 +5,12 @@ import static org.junit.Assert.*;
 import java.io.IOException;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.Random;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import net.runelite.api.ChatMessageType;
 import net.runelite.api.events.ChatMessage;
 import net.runelite.api.gameval.ItemID;
@@ -128,6 +130,135 @@ public class ReplaySharingTest {
         legacy.length, payload.length);
   }
 
+  @Test public void fitsDenseFightInTheNegotiatedRelayBudget() throws IOException {
+    ReplayClip clip = ReplayFixture.densePvpClip(243);
+    byte[] full = ReplayCodec.encodeForRelay(clip, true, ReplayCodec.LIMIT);
+    byte[] compatible = ReplayCodec.encodeForRelay(clip, true, ReplayCodec.LEGACY_RELAY_LIMIT);
+    assertTrue(full.length > ReplayCodec.LEGACY_RELAY_LIMIT);
+    assertTrue(full.length <= ReplayCodec.LIMIT);
+    assertTrue(compatible.length <= ReplayCodec.LEGACY_RELAY_LIMIT);
+    assertEquals(10, ReplayCodec.decode(full).crowd.frames.get(0).members.length);
+    assertTrue(ReplayCodec.decode(compatible).crowd.frames.get(0).members.length < 10);
+  }
+
+  @Test public void compactsAnOversizedMainTrackAndKeepsKeyEvents() throws IOException {
+    ReplayClip clip = ReplayFixture.clip(243);
+    clip.frames.clear();
+    clip.sceneChanges.clear();
+    clip.bank = new LocalBankValue.Report(500, false);
+    Random random = new Random(37);
+    for (int i = 0; i <= 1000; i++) {
+      int time = 14 * i;
+      var state = ReplayFixture.sample(ReplayFixture.DEATH - 100, 243).state;
+      for (var actor : new KillCamRuntime.ActorData[] {state.actor, state.npc.actor}) {
+        actor.x = 3200 + random.nextInt(64);
+        actor.y = 3200 + random.nextInt(64);
+        actor.yaw = random.nextInt(2048);
+        actor.seq = random.nextInt(32768);
+        actor.frame = random.nextInt(65536);
+      }
+      state.camera = new int[] {random.nextInt(2048), random.nextInt(2048), 500 + random.nextInt(7000)};
+      state.hit = i == 491 ? new int[] {5, 1} : null;
+      state.shot = i == 493 ? new KillCamRuntime.ShotData() : null;
+      if (state.shot != null) state.shot.duration = 600;
+      if (time == ReplayClip.BEFORE) state.hp = 0;
+      if (i == 751) clip.sceneChanges.add(new ReplayClip.Location(time, 0, state.actor.x, state.actor.y, null));
+      clip.frames.add(new ReplayClip.Frame(time, 0, state));
+    }
+    assertThrows(IOException.class, () -> ReplayCodec.encode(clip));
+
+    byte[] data = ReplayCodec.encodeForRelay(clip, false);
+    assertTrue(data.length <= ReplayCodec.LIMIT);
+    ReplayClip shared = ReplayCodec.decode(data);
+    assertTrue(ReplayCodec.validRelayPayload(shared));
+    assertEquals(ReplayClip.LENGTH, shared.duration);
+    assertEquals(500, shared.bank.gp);
+    assertEquals(0, shared.frames.get(0).time);
+    assertEquals(ReplayClip.LENGTH, shared.frames.get(shared.frames.size() - 1).time);
+    assertTrue(shared.frames.stream().anyMatch(frame -> frame.time == ReplayClip.BEFORE && frame.state.hp == 0));
+    assertTrue(shared.frames.stream().anyMatch(frame -> frame.time == 491 * 14 && frame.state.hit != null));
+    assertTrue(shared.frames.stream().anyMatch(frame -> frame.time == 493 * 14 && frame.state.shot != null));
+    assertTrue(shared.frames.stream().anyMatch(frame -> frame.time == shared.sceneChanges.get(0).time));
+    assertEquals(1001, clip.frames.size());
+    assertTrue(shared.frames.size() < clip.frames.size());
+    System.out.printf("Compacted dense death to %,d bytes with %,d of %,d samples%n",
+        data.length, shared.frames.size(), clip.frames.size());
+  }
+
+  @Test public void retriesARejectedUploadWithASmallerReplay() throws Exception {
+    var endpoint = HttpUrl.get("https://relay.example.test/events");
+    var uploads = new LinkedBlockingQueue<byte[]>();
+    var firstSize = new AtomicInteger();
+    var accepted = new LinkedBlockingQueue<byte[]>();
+    OkHttpClient http = new OkHttpClient.Builder().addInterceptor(chain -> {
+      var request = chain.request();
+      var response = new Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+          .body(ResponseBody.create(null, new byte[0]));
+      if ("POST".equals(request.method())) {
+        Buffer buffer = new Buffer();
+        request.body().writeTo(buffer);
+        byte[] data = buffer.readByteArray();
+        uploads.add(data);
+        if (!firstSize.compareAndSet(0, data.length) && data.length <= firstSize.get() / 2) {
+          accepted.add(data);
+          return response.code(204).message("No Content").build();
+        }
+        return response.code(413).message("Content Too Large").build();
+      }
+      return response.code(204).message("No Content").header("HCW-Cursor", "0").build();
+    }).build();
+    try (ReplayEngine sender = engine(new LinkedBlockingQueue<>())) {
+      sender.setRelayMode(http, endpoint, true, true);
+      recordDeathEndingAt(sender, "HCW Demo", KillCamRuntime.now());
+
+      byte[] initial = uploads.poll(3, TimeUnit.SECONDS);
+      assertNotNull(initial);
+      byte[] retry = accepted.poll(3, TimeUnit.SECONDS);
+      assertNotNull("Relay should accept the smaller upload", retry);
+      assertTrue(initial.length <= ReplayCodec.LIMIT);
+      assertTrue(retry.length <= initial.length / 2);
+      assertSame(retry, uploads.poll(3, TimeUnit.SECONDS));
+      assertTrue(ReplayCodec.validRelayPayload(ReplayCodec.decode(retry)));
+      assertNull(uploads.poll(250, TimeUnit.MILLISECONDS));
+      System.out.printf("HTTP 413 retry: %,d bytes to %,d bytes%n", initial.length, retry.length);
+    } finally {
+      http.dispatcher().executorService().shutdownNow();
+      http.connectionPool().evictAll();
+    }
+  }
+
+  @Test public void negotiatesPayloadLimitWithTheRelay() throws Exception {
+    var advertised = new AtomicReference<String>("20480");
+    var endpoint = HttpUrl.get("https://relay.example.test/events");
+    OkHttpClient http = new OkHttpClient.Builder().addInterceptor(chain -> {
+      var request = chain.request();
+      assertEquals("20480", request.header(ReplayRelay.MAX_PAYLOAD));
+      var response = new Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+          .code(204).message("No Content").header("HCW-Cursor", "0").body(ResponseBody.create(null, new byte[0]));
+      String limit = advertised.get();
+      if (limit != null) response.header(ReplayRelay.MAX_PAYLOAD, limit);
+      return response.build();
+    }).build();
+    try (ReplayRelay relay = new ReplayRelay(http, endpoint, data -> {})) {
+      assertEquals(ReplayCodec.LEGACY_RELAY_LIMIT, relay.payloadLimit());
+      waitForPayloadLimit(relay, ReplayCodec.LIMIT);
+      advertised.set(null);
+      waitForPayloadLimit(relay, ReplayCodec.LEGACY_RELAY_LIMIT);
+    } finally {
+      http.dispatcher().executorService().shutdownNow();
+      http.connectionPool().evictAll();
+    }
+  }
+
+  private static void waitForPayloadLimit(ReplayRelay relay, int limit) throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+    while (relay.payloadLimit() != limit && System.nanoTime() < deadline) {
+      relay.poll(KillCamRuntime.now());
+      Thread.sleep(10);
+    }
+    assertEquals(limit, relay.payloadLimit());
+  }
+
   @Test public void recordsPkFromTheKillerWithoutSharingTheirBank() throws IOException {
     ReplayClip local = ReplayFixture.pkClip(243);
     byte[] data = ReplayCodec.encodeForRelay(local, true);
@@ -234,15 +365,26 @@ public class ReplaySharingTest {
     }
   }
 
-  private static void recordDeathEndingAt(ReplayEngine engine, String player, long finishedAt) {
+  private static void recordDeathEndingAt(ReplayEngine engine, String player, long finishedAt)
+      throws InterruptedException {
     long deathAt = finishedAt - ReplayClip.AFTER;
     long start = deathAt - ReplayFixture.DEATH;
     for (int time = 0; time <= ReplayFixture.DEATH + ReplayClip.AFTER; time += 100) {
       KillCamRuntime.Sample sample = ReplayFixture.sample(time, 243);
       sample.name = player;
-      assertTrue(engine.observe(start + time, sample));
+      long sampleAt = start + time;
+      submitRecordedEvent(() -> engine.observe(sampleAt, sample));
     }
-    assertTrue(engine.confirm(finishedAt, deathAt));
+    submitRecordedEvent(() -> engine.confirm(finishedAt, deathAt));
+  }
+
+  private static void submitRecordedEvent(BooleanSupplier submit) throws InterruptedException {
+    // Synthetic replays arrive back-to-back rather than at RuneLite's sampling rate.
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+    while (!submit.getAsBoolean()) {
+      assertTrue("Replay worker did not drain its queue", System.nanoTime() < deadline);
+      Thread.sleep(1);
+    }
   }
 
   @Test public void sharesTheSameBankValueWithBothViewersAndKeepsTestsLocal() throws Exception {

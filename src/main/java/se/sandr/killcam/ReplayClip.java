@@ -21,6 +21,7 @@ final class ReplayClip {
   boolean test, normalWorld, localMotion;
   int revision, duration = LENGTH;
   ReplayStats stats;
+  int archiveTotalLevel;
   LocalBankValue.Report bank;
   Location origin;
   final List<Location> sceneChanges = new ArrayList<>();

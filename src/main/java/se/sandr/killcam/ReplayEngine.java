@@ -143,6 +143,11 @@ final class ReplayEngine implements AutoCloseable {
     if (!enabled) submit(() -> pending.removeIf(replay -> !replay.manual));
   }
 
+  ReplayArchiveClient archive() {
+    ReplayRelay transport = relay;
+    return transport == null || closed ? null : transport.archive;
+  }
+
   boolean hasRecentDeaths() { return !closed && recent.available(); }
 
   List<RecentDeaths.Death> visibleDeaths() {
@@ -363,18 +368,28 @@ final class ReplayEngine implements AutoCloseable {
       LOG.debug("HCW replay could not be cached", e);
       if (reportSize) listener.notice("HCW Kill Cam could not measure this replay: " + e.getMessage());
     }
-    publish(clip, version);
+    publish(clip, version, 0);
     enqueue(clip, now, CompletableFuture.completedFuture(true));
   }
 
-  private synchronized void publish(ReplayClip clip, long version) {
+  private synchronized void publish(ReplayClip clip, long version, int retryBudget) {
     if (closed || version != modeVersion || relay == null || !sending || !ReplayCodec.eligibleForRelay(clip)) return;
     if (clip.pkVictim != null && !relay.supportsPk()) return;
     try {
-      byte[] data = ReplayCodec.encodeForRelay(clip, relay.supportsPvp());
-      if (!relay.publish(data, sent -> {
-        if (sent) LOG.debug("HCW replay uploaded: {} event bytes", data.length);
-        else LOG.debug("HCW replay upload was rejected or failed");
+      int budget = retryBudget > 0 ? Math.min(relay.payloadLimit(), retryBudget) : relay.payloadLimit();
+      byte[] data = ReplayCodec.encodeForRelay(clip, relay.supportsPvp(), budget);
+      if (!relay.publish(data, clip.archiveTotalLevel, status -> {
+        if (status >= 200 && status < 300) {
+          LOG.debug("HCW replay uploaded: {} event bytes", data.length);
+        } else if (status == 413 && retryBudget == 0 && data.length > 2) {
+          int smallerBudget = data.length > ReplayCodec.LEGACY_RELAY_LIMIT
+              ? ReplayCodec.LEGACY_RELAY_LIMIT : data.length / 2;
+          LOG.debug("HCW relay rejected {} event bytes as too large, retrying at up to {} bytes",
+              data.length, smallerBudget);
+          submit(() -> publish(clip, version, smallerBudget));
+        } else {
+          LOG.debug("HCW replay upload was rejected or failed (status {})", status);
+        }
       })) LOG.debug("HCW replay upload is busy");
     } catch (IOException e) {
       LOG.debug("HCW replay could not be encoded for sharing", e);

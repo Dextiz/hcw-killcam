@@ -7,6 +7,7 @@ import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.IntConsumer;
 import okhttp3.Call;
 import okhttp3.Callback;
 import okhttp3.CookieJar;
@@ -27,10 +28,12 @@ final class ReplayRelay implements AutoCloseable {
   private static final String CURSOR = "HCW-Cursor";
   private static final String PVP = "HCW-PvP";
   private static final String PK = "HCW-PK";
+  static final String MAX_PAYLOAD = "HCW-Max-Payload";
   private static final long TEMPORARY_ERROR_DELAY_MS = 5_000;
   private static final int MAX_UPLOADS = 8;
   private final OkHttpClient http;
   private final HttpUrl endpoint;
+  final ReplayArchiveClient archive;
   private final Consumer<byte[]> receive;
   private final boolean loopback;
   private final String session = UUID.randomUUID().toString();
@@ -42,14 +45,17 @@ final class ReplayRelay implements AutoCloseable {
   private boolean reportedFailure;
   private boolean connected;
   private volatile int pvpVersion;
+  private volatile int payloadLimit = ReplayCodec.LEGACY_RELAY_LIMIT;
   private final Deque<Upload> uploads = new ArrayDeque<>();
 
   private static final class Upload {
     final byte[] bytes;
-    final Consumer<Boolean> result;
+    final int totalLevel;
+    final IntConsumer result;
 
-    Upload(byte[] bytes, Consumer<Boolean> result) {
+    Upload(byte[] bytes, int totalLevel, IntConsumer result) {
       this.bytes = bytes;
+      this.totalLevel = totalLevel;
       this.result = result;
     }
   }
@@ -58,6 +64,7 @@ final class ReplayRelay implements AutoCloseable {
     this.http = http.newBuilder().cookieJar(CookieJar.NO_COOKIES).followRedirects(false).followSslRedirects(false)
         .readTimeout(25, TimeUnit.SECONDS).retryOnConnectionFailure(false).build();
     this.endpoint = endpoint;
+    archive = new ReplayArchiveClient(this.http, endpoint);
     this.receive = receive;
     loopback = "127.0.0.1".equals(endpoint.host());
   }
@@ -73,11 +80,14 @@ final class ReplayRelay implements AutoCloseable {
 
   boolean supportsPk() { return pvpVersion >= 2; }
 
+  int payloadLimit() { return payloadLimit; }
+
   synchronized void poll(long now) {
     if (closed || listening != null || now < retryAt) return;
     HttpUrl url = endpoint.newBuilder().addQueryParameter("session", session)
         .addQueryParameter("after", Long.toString(cursor)).build();
-    listening = http.newCall(request(url).header(PVP, "1").header(PK, "1").build());
+    listening = http.newCall(request(url).header(PVP, "1").header(PK, "1")
+        .header(MAX_PAYLOAD, Integer.toString(ReplayCodec.LIMIT)).build());
     listening.enqueue(new Callback() {
       @Override public void onFailure(Call call, IOException e) {
         reportFailure(call, e.getClass().getSimpleName() + ": " + e.getMessage());
@@ -114,6 +124,8 @@ final class ReplayRelay implements AutoCloseable {
           synchronized (ReplayRelay.this) {
             if (!closed && listening == call) {
               pvpVersion = "1".equals(value.header(PK)) ? 2 : "1".equals(value.header(PVP)) ? 1 : 0;
+              payloadLimit = Integer.toString(ReplayCodec.LIMIT).equals(value.header(MAX_PAYLOAD))
+                  ? ReplayCodec.LIMIT : ReplayCodec.LEGACY_RELAY_LIMIT;
             }
             complete(call, next, bytes, false);
           }
@@ -151,9 +163,9 @@ final class ReplayRelay implements AutoCloseable {
     }
   }
 
-  synchronized boolean publish(byte[] bytes, Consumer<Boolean> result) {
+  synchronized boolean publish(byte[] bytes, int totalLevel, IntConsumer result) {
     if (closed || uploads.size() >= MAX_UPLOADS) return false;
-    uploads.addLast(new Upload(bytes, result));
+    uploads.addLast(new Upload(bytes, totalLevel, result));
     sendNext();
     return true;
   }
@@ -162,25 +174,27 @@ final class ReplayRelay implements AutoCloseable {
     if (sending != null || uploads.isEmpty()) return;
     Upload upload = uploads.removeFirst();
     HttpUrl url = endpoint.newBuilder().addQueryParameter("session", session).build();
-    sending = http.newCall(request(url).post(RequestBody.create(EVENTS, upload.bytes)).build());
+    Request.Builder request = request(url).header(ReplayArchiveClient.HEADER, "1");
+    if (upload.totalLevel > 0) request.header("HCW-Total-Level", Integer.toString(upload.totalLevel));
+    sending = http.newCall(request.post(RequestBody.create(EVENTS, upload.bytes)).build());
     sending.enqueue(new Callback() {
       @Override public void onFailure(Call call, IOException e) {
-        sent(call, false, upload.result);
+        sent(call, 0, upload.result);
       }
 
       @Override public void onResponse(Call call, Response response) {
         try (Response value = response) {
-          sent(call, value.isSuccessful() && url.equals(value.request().url()), upload.result);
+          sent(call, url.equals(value.request().url()) ? value.code() : 0, upload.result);
         }
       }
     });
   }
 
-  private synchronized void sent(Call call, boolean ok, Consumer<Boolean> result) {
+  private synchronized void sent(Call call, int status, IntConsumer result) {
     if (!closed && sending == call) {
       sending = null;
       sendNext();
-      result.accept(ok);
+      result.accept(status);
     }
   }
 
@@ -188,6 +202,7 @@ final class ReplayRelay implements AutoCloseable {
     closed = true;
     connected = false;
     uploads.clear();
+    archive.close();
     if (listening != null) listening.cancel();
     if (sending != null) sending.cancel();
   }

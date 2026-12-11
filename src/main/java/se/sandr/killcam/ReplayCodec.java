@@ -22,7 +22,8 @@ import se.sandr.killcam.KillCamRuntime.State;
 
 /** The original HCW event format, with Postcard integers and raw DEFLATE. */
 final class ReplayCodec {
-  static final int LIMIT = 8192;
+  static final int LEGACY_RELAY_LIMIT = 8 * 1024;
+  static final int LIMIT = 20 * 1024;
   private static final int RAW_LIMIT = 65536;
   static final int CROWD_LIMIT = 32768;
   private static final int CROWD_RAW_LIMIT = 262144;
@@ -44,19 +45,31 @@ final class ReplayCodec {
   }
 
   static byte[] encodeForRelay(ReplayClip clip, boolean includePvp) throws IOException {
+    return encodeForRelay(clip, includePvp, LIMIT);
+  }
+
+  static byte[] encodeForRelay(ReplayClip clip, boolean includePvp, int payloadLimit) throws IOException {
     check(eligibleForRelay(clip), "only confirmed HCW deaths can be shared");
+    check(payloadLimit > 0 && payloadLimit <= LIMIT, "invalid relay budget");
     Map<String, Integer> fighters = includePvp ? pvpFighters(clip) : Map.of();
-    for (int count = fighters.size(); count > 0; count--) {
-      try {
-        byte[] withFighters = encode(relayClip(clip, fighters, count));
-        if (withFighters.length <= LIMIT) return withFighters;
-      } catch (IOException cannotEncode) {
-        // Keep the most relevant tracks if including more would exceed the replay budget.
-      }
+    for (int count = fighters.size(); count >= 0; count--) {
+      byte[] data = fitRelay(relayClip(clip, fighters, count, 1), payloadLimit);
+      if (data != null) return data;
     }
-    byte[] compact = encode(relayClip(clip, Map.of(), 0));
-    check(compact.length <= LIMIT, "replay exceeds the relay budget");
-    return compact;
+    // A dense main track can exceed the budget even after removing secondary fighters.
+    for (int stride = 2; ; stride *= 2) {
+      byte[] data = fitRelay(relayClip(clip, Map.of(), 0, stride), payloadLimit);
+      if (data != null) return data;
+      if (stride >= clip.frames.size()) throw new IOException("replay exceeds the relay budget");
+    }
+  }
+
+  private static byte[] fitRelay(ReplayClip clip, int payloadLimit) {
+    try {
+      return encode(clip, payloadLimit);
+    } catch (IOException cannotEncode) {
+      return null;
+    }
   }
 
   private static Map<String, Integer> pvpFighters(ReplayClip clip) {
@@ -79,7 +92,7 @@ final class ReplayCodec {
     return opponentObserved ? fighters : Map.of();
   }
 
-  private static ReplayClip relayClip(ReplayClip clip, Map<String, Integer> fighters, int count) {
+  private static ReplayClip relayClip(ReplayClip clip, Map<String, Integer> fighters, int count, int stride) {
     ReplayClip shared = new ReplayClip();
     shared.name = clip.name;
     shared.pkVictim = clip.pkVictim;
@@ -89,10 +102,26 @@ final class ReplayCodec {
     shared.sceneChanges.addAll(clip.sceneChanges);
     shared.overheads.addAll(clip.overheads);
     Map<Integer, Integer> lookIndices = new HashMap<>();
-    for (ReplayClip.Frame frame : clip.frames)
-      shared.frames.add(new ReplayClip.Frame(frame.time, shareLook(clip, shared, lookIndices, frame.look), frame.state));
+    for (int i = 0; i < clip.frames.size(); i++) {
+      ReplayClip.Frame frame = clip.frames.get(i);
+      if (i % stride == 0 || i == clip.frames.size() - 1 || importantFrame(clip, frame, clip.frames.get(i - 1))) {
+        int look = shareLook(clip, shared, lookIndices, frame.look);
+        shared.frames.add(new ReplayClip.Frame(frame.time, look, frame.state));
+      }
+    }
     if (count > 0) shareFighters(clip, shared, lookIndices, fighters, count);
     return shared;
+  }
+
+  private static boolean importantFrame(ReplayClip clip, ReplayClip.Frame frame, ReplayClip.Frame previous) {
+    return frame.time == ReplayClip.BEFORE || frame.look != previous.look || frame.state.hit != null
+        || frame.state.shot != null || frame.state.visible != previous.state.visible
+        || npcModel(frame.state) != npcModel(previous.state)
+        || clip.sceneChanges.stream().anyMatch(location -> frame.time == location.time);
+  }
+
+  private static int npcModel(State state) {
+    return state.npc == null ? -1 : state.npc.id;
   }
 
   private static int shareLook(ReplayClip clip, ReplayClip shared, Map<Integer, Integer> indices, int index) {
@@ -144,6 +173,10 @@ final class ReplayCodec {
   }
 
   static byte[] encode(ReplayClip clip) throws IOException {
+    return encode(clip, LOCAL_LIMIT);
+  }
+
+  private static byte[] encode(ReplayClip clip, int budget) throws IOException {
     validate(clip);
     boolean objects = clip.arena.frames.stream().anyMatch(frame -> !frame.snapshot.props.isEmpty());
     int version = objects ? LOCAL_OBJECTS : !clip.arena.frames.isEmpty() ? LOCAL_ARENA : clip.localMotion ? LOCAL_MOTION
@@ -201,15 +234,22 @@ final class ReplayCodec {
     if (version >= LOCAL_ARENA) w.arena(clip.arena, objects);
     int limit = version >= LOCAL_ARENA ? LOCAL_LIMIT : version >= CROWD ? CROWD_LIMIT : LIMIT;
     check(w.out.size() <= rawLimit(version), "too many event bytes");
-    Deflater deflater = new Deflater(6, true);
+    byte[] raw = w.out.toByteArray();
+    byte[] wire = new byte[Math.min(budget, limit) + 1];
+    wire[0] = (byte) version;
+    int count = compress(raw, wire, Deflater.DEFAULT_COMPRESSION);
+    if (count < 0 && budget <= LIMIT) count = compress(raw, wire, Deflater.BEST_COMPRESSION);
+    check(count >= 0, "replay exceeds encoded size limit");
+    return java.util.Arrays.copyOf(wire, count);
+  }
+
+  private static int compress(byte[] raw, byte[] wire, int level) {
+    Deflater deflater = new Deflater(level, true);
     try {
-      deflater.setInput(w.out.toByteArray());
+      deflater.setInput(raw);
       deflater.finish();
-      byte[] wire = new byte[limit + 1];
-      wire[0] = (byte) version;
-      int count = 1 + deflater.deflate(wire, 1, limit);
-      check(deflater.finished() && count <= limit, "replay exceeds encoded size limit");
-      return java.util.Arrays.copyOf(wire, count);
+      int count = 1 + deflater.deflate(wire, 1, wire.length - 1);
+      return deflater.finished() && count < wire.length ? count : -1;
     } finally {
       deflater.end();
     }

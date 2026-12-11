@@ -175,6 +175,8 @@ final class ReplayRecorder {
     clip.pkVictim = pkVictim;
     clip.revision = marker.sample.revision;
     clip.stats = marker.sample.stats;
+    if (pkVictim != null) clip.archiveTotalLevel = marker.sample.pkVictimTotalLevel;
+    else if (clip.stats != null) clip.archiveTotalLevel = clip.stats.total;
     clip.bank = pkVictim == null ? marker.sample.bank : null;
     clip.test = marker.sample.test;
     clip.normalWorld = !marker.sample.hcw;

@@ -5,14 +5,18 @@ import java.io.InputStream;
 
 /** Bundled event replays available without a recorded death. */
 enum ReplayDemo {
-  GAUNTLET("gauntlet"),
-  DOOM("doom"),
-  OBOR("obor");
+  GAUNTLET("gauntlet", "Demo CG"),
+  DOOM("doom", "Demo Doom"),
+  OBOR("obor", "Demo Obor");
 
   private static final ReplayDemo[] ROTATION = values();
   private final String command;
+  final String displayName;
 
-  ReplayDemo(String command) { this.command = command; }
+  ReplayDemo(String command, String displayName) {
+    this.command = command;
+    this.displayName = displayName;
+  }
 
   static ReplayDemo named(String command) {
     if ("cg".equalsIgnoreCase(command)) return GAUNTLET;

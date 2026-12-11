@@ -41,6 +41,8 @@ final class ReplayWindow extends JPanel {
   private final JButton play = new ReplayButton();
   private final JLabel caption = new JLabel(TITLE);
   private final JButton closeButton = new ReplayButton();
+  private final JButton helpButton = new ReplayButton();
+  private final JPopupMenu controlsMenu = new JPopupMenu();
 
   private final class ReplayButton extends JButton {
     @Override
@@ -216,6 +218,40 @@ final class ReplayWindow extends JPanel {
     closeButton.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
     closeButton.addActionListener(e -> closeReplay());
 
+    helpButton.setText("?");
+    helpButton.setName("replay-controls");
+    helpButton.getAccessibleContext().setAccessibleName("Show replay controls");
+    helpButton.setToolTipText("Show replay controls");
+    helpButton.setFocusable(false);
+    helpButton.setMargin(new Insets(0, 0, 0, 0));
+    helpButton.setForeground(caption.getForeground());
+    helpButton.setBackground(caption.getBackground());
+    helpButton.setBorder(BorderFactory.createMatteBorder(0, 1, 1, 0, FRAME));
+    helpButton.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+
+    JLabel guide = new JLabel("<html><table cellspacing='4' cellpadding='0'>"
+        + "<tr><td><b>Drag the scene</b></td><td>Rotate camera</td></tr>"
+        + "<tr><td><b>Hold Shift + drag</b></td><td>Pan camera</td></tr>"
+        + "<tr><td><b>Scroll over the scene</b></td><td>Zoom</td></tr>"
+        + "<tr><td><b>Double-click middle button</b></td><td>Reset camera</td></tr>"
+        + "<tr><td><b>Play button</b></td><td>Play or pause</td></tr>"
+        + "<tr><td><b>Click or drag timeline</b></td><td>Seek</td></tr>"
+        + "<tr><td><b>Hold Alt + drag</b></td><td>Move replay window</td></tr>"
+        + "<tr><td><b>Alt + right-click</b></td><td>Reset window position</td></tr>"
+        + "<tr><td><b>Drag bottom-right corner</b></td><td>Resize window</td></tr>"
+        + "<tr><td><b>× or right-click the scene</b></td><td>Close replay</td></tr>"
+        + "</table></html>");
+    guide.setForeground(caption.getForeground());
+    controlsMenu.setBackground(caption.getBackground());
+    controlsMenu.setBorder(BorderFactory.createCompoundBorder(
+        BorderFactory.createLineBorder(FRAME), new EmptyBorder(5, 6, 5, 6)));
+    controlsMenu.add(guide);
+    helpButton.addActionListener(e -> {
+      if (controlsMenu.isVisible()) controlsMenu.setVisible(false);
+      else controlsMenu.show(helpButton, helpButton.getWidth() - controlsMenu.getPreferredSize().width,
+          helpButton.getHeight());
+    });
+
     JPanel grip = new JPanel() {
       @Override
       protected void paintComponent(Graphics g) {
@@ -244,7 +280,9 @@ final class ReplayWindow extends JPanel {
             viewport.setBounds(0, 0, getWidth(), getHeight());
             overlay.setBounds(margin, getHeight() - h - margin, getWidth() - 2 * margin, h);
             int closeSize = Math.min(closeButtonSize, Math.min(getWidth(), getHeight()));
-            int availableTitleWidth = getWidth() - closeSize - titleInsets.left - titleInsets.right;
+            int helpSize = helpButton.isVisible() ? Math.min(26, getWidth() - closeSize) : 0;
+            int headerWidth = getWidth() - closeSize - helpSize;
+            int availableTitleWidth = headerWidth - titleInsets.left - titleInsets.right;
             Font titleFont = largeTitle;
             while (titleFont.getSize() > MIN_TITLE_FONT_SIZE
                 && caption.getFontMetrics(titleFont).stringWidth(caption.getText()) > availableTitleWidth) {
@@ -255,8 +293,9 @@ final class ReplayWindow extends JPanel {
             caption.setBounds(
                 0,
                 0,
-                Math.min(getWidth() - closeSize, labelSize.width),
+                Math.min(headerWidth, labelSize.width),
                 Math.min(getHeight(), labelSize.height));
+            helpButton.setBounds(headerWidth, 0, helpSize, closeSize);
             closeButton.setBounds(getWidth() - closeSize, 0, closeSize, closeSize);
             int gripSize = Math.min(GRIP_SIZE, Math.min(getWidth(), getHeight()));
             grip.setBounds(getWidth() - gripSize, getHeight() - gripSize, gripSize, gripSize);
@@ -265,6 +304,7 @@ final class ReplayWindow extends JPanel {
     layers.add(viewport, JLayeredPane.DEFAULT_LAYER);
     layers.add(overlay, JLayeredPane.PALETTE_LAYER);
     layers.add(caption, JLayeredPane.MODAL_LAYER);
+    layers.add(helpButton, JLayeredPane.MODAL_LAYER);
     layers.add(closeButton, JLayeredPane.MODAL_LAYER);
     layers.add(grip, JLayeredPane.DRAG_LAYER);
     add(layers, BorderLayout.CENTER);
@@ -281,7 +321,7 @@ final class ReplayWindow extends JPanel {
             updateHover(e);
           }
         };
-    for (Component c : new Component[] {viewport, overlay, play, timeline, caption, closeButton, grip, this})
+    for (Component c : new Component[] {viewport, overlay, play, timeline, caption, helpButton, closeButton, grip, this})
       c.addMouseListener(hover);
 
     MouseAdapter placement = new MouseAdapter() {
@@ -611,6 +651,15 @@ final class ReplayWindow extends JPanel {
         });
   }
 
+  void setHelpHidden(boolean hidden) {
+    SwingUtilities.invokeLater(() -> {
+      if (hidden) controlsMenu.setVisible(false);
+      helpButton.setVisible(!hidden);
+      revalidate();
+      repaint();
+    });
+  }
+
   void setReplayArea(int area) {
     SwingUtilities.invokeLater(
         () -> {
@@ -681,6 +730,7 @@ final class ReplayWindow extends JPanel {
   }
 
   private void dismiss() {
+    controlsMenu.setVisible(false);
     if (popup != null) {
       finishMove();
       finishResize();
