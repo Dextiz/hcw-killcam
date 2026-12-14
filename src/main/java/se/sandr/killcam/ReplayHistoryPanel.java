@@ -30,6 +30,7 @@ import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
 import javax.swing.JLabel;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
 import javax.swing.JToggleButton;
@@ -91,6 +92,7 @@ final class ReplayHistoryPanel extends PluginPanel {
   private List<UUID> displayed = List.of();
   private boolean closed;
   private boolean busy;
+  private boolean reloadSaved;
   private String message;
 
   ReplayHistoryPanel(ReplayEngine replays, FavoriteReplays favorites,
@@ -202,13 +204,13 @@ final class ReplayHistoryPanel extends PluginPanel {
       row.showDelivery(at, state);
       if (state == RecentDeaths.Delivery.FAILED) {
         row.allowRetry(() -> {
-          row.retry.setVisible(false);
+          row.uploadButton.setVisible(false);
           row.showDelivery(at, RecentDeaths.Delivery.SENDING);
           Timer done = new Timer(1500, event -> row.showDelivery(at, RecentDeaths.Delivery.SENT));
           done.setRepeats(false);
           done.start();
         });
-        row.retry.setToolTipText("Simulate a successful retry locally");
+        row.uploadButton.setToolTipText("Simulate a successful retry locally");
       }
       examples.add(row);
     }
@@ -264,7 +266,10 @@ final class ReplayHistoryPanel extends PluginPanel {
           saved.clear();
           for (FavoriteReplays.Entry entry : loaded) saved.put(entry.id, entry);
           busy = false;
-          refresh();
+          if (reloadSaved) {
+            reloadSaved = false;
+            updateFavorites(() -> {});
+          } else refresh();
         });
       } catch (IOException | UncheckedIOException e) {
         LOG.debug("Could not update saved HCW replays", e);
@@ -369,6 +374,42 @@ final class ReplayHistoryPanel extends PluginPanel {
     }
   }
 
+  void ownDeathSaved(FavoriteReplays.Entry entry) {
+    if (closed) return;
+    if (busy) {
+      reloadSaved = true;
+      return;
+    }
+    if (saved.replace(entry.id, entry) == null) {
+      var previous = new LinkedHashMap<>(saved);
+      saved.clear();
+      saved.put(entry.id, entry);
+      saved.putAll(previous);
+    }
+    if (!archiveView.isSelected()) refresh();
+  }
+
+  static String shareWarning(FavoriteReplays.Entry entry, boolean includeBank) {
+    String when = REPLAY_TIME.format(Instant.ofEpochMilli(entry.receivedAt).atZone(ZoneId.systemDefault()));
+    return "Share " + entry.displayName + "’s death from " + when + "?\n\n"
+        + "Our server will receive your character name and can link it to your IP address.\n"
+        + "Other plugin users can see your name, gear, location, total level and up to\n"
+        + "14 seconds of gameplay. "
+        + (includeBank ? "Your bank estimate is included if recorded." : "Your bank value is excluded.")
+        + "\n\nThe replay can appear in Recent deaths for up to 24 hours. Viewers can keep a copy."
+        + (includeBank ? "" : "\nViewer only stays on. Future deaths will not be shared automatically.");
+  }
+
+  private void askToShare(FavoriteReplays.Entry entry) {
+    ReplayEngine.SavedShare offer = replays.offerShare(entry);
+    if (closed || busy || offer == null) return;
+    String[] choices = {entry.delivery == RecentDeaths.Delivery.FAILED ? "Try again" : "Share this replay", "Cancel"};
+    int answer = JOptionPane.showOptionDialog(this, shareWarning(entry, offer.includeBank), "Share this death?",
+        JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE, null, choices, choices[1]);
+    offer.answer(answer == 0 && !closed && saved.get(entry.id) == entry);
+    if (!closed) refresh();
+  }
+
   void deliveryChanged(RecentDeaths.Death entry) {
     if (closed) return;
     if (isShowing() && !archiveView.isSelected()) refresh();
@@ -390,8 +431,8 @@ final class ReplayHistoryPanel extends PluginPanel {
     String mode = replays.uploadMode();
     uploads.setText("Uploads · " + mode);
     uploads.setToolTipText("Sharing on".equals(mode) ? "Eligible HCW deaths and PKs can be shared. Demos stay local."
-        : "Viewer only".equals(mode) ? "You can watch shared replays. Your gameplay is not recorded."
-        : "Recordings stay on this device. No uploads.");
+        : "Viewer only".equals(mode) ? "Your HCW deaths are saved locally. Share requires confirmation."
+        : "Your HCW deaths stay on this device until you remove the star. No uploads.");
   }
 
   private void refresh() {
@@ -417,6 +458,12 @@ final class ReplayHistoryPanel extends PluginPanel {
           entry.pk, entry.receivedAt, null, () -> playFavorite.accept(entry),
           () -> updateFavorites(() -> favorites.remove(entry)));
       if (entry.delivery != null) row.showDelivery(entry.receivedAt, entry.delivery);
+      if (replays.sharing(entry.id)) {
+        row.showDelivery(entry.receivedAt, RecentDeaths.Delivery.SENDING);
+        row.starButton.setEnabled(false);
+      } else if (!busy && replays.canShare(entry)) {
+        row.allowShare(entry.delivery == RecentDeaths.Delivery.FAILED, () -> askToShare(entry));
+      }
     }
     for (RecentDeaths.Death death : recent) {
       if (!saved.containsKey(death.id))
@@ -425,10 +472,11 @@ final class ReplayHistoryPanel extends PluginPanel {
             () -> { if (session == replays.session()) updateFavorites(() -> favorites.save(death)); });
     }
     for (RecentDeaths.Death death : recent) {
-      if (death.delivery != null) {
+      if (death.delivery != null && !replays.sharing(death.id)) {
         ReplayRow row = rows.get(death.id);
         row.showDelivery(death.receivedAt, death.delivery);
-        if (replays.canRetry(death)) row.allowRetry(() -> replays.retry(death.id));
+        if ((!saved.containsKey(death.id) || death.ownTotal < 0) && replays.canRetry(death))
+          row.allowRetry(() -> replays.retry(death.id));
       }
     }
     status.setText(message != null ? message : ids.isEmpty() ? "No deaths yet" : " ");
@@ -474,8 +522,8 @@ final class ReplayHistoryPanel extends PluginPanel {
     private final JLabel time = new JLabel();
     private final JButton playButton = new JButton("Play");
     private final JButton starButton = new JButton("☆");
-    private final JButton retry = new JButton("Retry upload");
-    private Runnable retryUpload;
+    private final JButton uploadButton = new JButton();
+    private Runnable uploadAction;
     private final DateTimeFormatter shortTime = DateTimeFormatter.ofPattern("HH:mm");
     private Runnable playReplay;
     private Runnable saveReplay;
@@ -508,13 +556,13 @@ final class ReplayHistoryPanel extends PluginPanel {
       actions.add(playButton, BorderLayout.CENTER);
       if (canSave) actions.add(starButton, BorderLayout.EAST);
       add(actions, BorderLayout.EAST);
-      retry.setMargin(new Insets(1, 4, 1, 4));
-      retry.setVisible(false);
-      retry.addActionListener(event -> {
-        retry.setEnabled(false);
-        retryUpload.run();
+      uploadButton.setMargin(new Insets(1, 4, 1, 4));
+      uploadButton.setVisible(false);
+      uploadButton.addActionListener(event -> {
+        uploadButton.setEnabled(false);
+        if (uploadAction != null) uploadAction.run();
       });
-      add(retry, BorderLayout.SOUTH);
+      add(uploadButton, BorderLayout.SOUTH);
       playButton.addActionListener(event -> {
         message = null;
         refresh();
@@ -538,15 +586,25 @@ final class ReplayHistoryPanel extends PluginPanel {
           : delivery == RecentDeaths.Delivery.SENT ? new Color(0x9bd59c) : Color.LIGHT_GRAY);
     }
 
+    void allowShare(boolean failed, Runnable action) {
+      enableUpload(failed ? "Try again" : "Share", "Review what will be shared before uploading this death", action);
+    }
+
     void allowRetry(Runnable action) {
-      retryUpload = action;
-      retry.setEnabled(true);
-      retry.setVisible(true);
+      enableUpload("Try again", "Retry this upload", action);
+    }
+
+    private void enableUpload(String title, String hint, Runnable action) {
+      uploadButton.setText(title);
+      uploadButton.setToolTipText(hint);
+      uploadAction = action;
+      uploadButton.setEnabled(true);
+      uploadButton.setVisible(true);
     }
 
     void showReplay(UUID id, String player, boolean pk, long at, String detail, Runnable play, Runnable save) {
-      retry.setVisible(false);
-      retryUpload = null;
+      uploadButton.setVisible(false);
+      uploadAction = null;
       time.setForeground(Color.LIGHT_GRAY);
       saveReplay = save;
       boolean favorite = saved.containsKey(id);

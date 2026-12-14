@@ -56,7 +56,9 @@ final class ReplayEngine implements AutoCloseable {
   private volatile long memoryRetryAt = Long.MIN_VALUE;
   private long lastObservation = Long.MIN_VALUE; // Only accessed on the client thread.
   private volatile ReplayRelay relay;
-  private volatile boolean recording = true;
+  private volatile FavoriteReplays favorites;
+  private volatile String localPlayerName;
+  private volatile SavedShare activeShare;
   private volatile boolean automaticEnabled;
   private volatile boolean automaticPaused;
   private volatile boolean sending;
@@ -98,6 +100,7 @@ final class ReplayEngine implements AutoCloseable {
     void death();
     void notice(String message);
     default void deliveryChanged(RecentDeaths.Death entry) {}
+    default void ownDeathSaved(FavoriteReplays.Entry entry) {}
     default CompletableFuture<Boolean> acceptsDeath(DeathBroadcast.Death death) {
       return CompletableFuture.completedFuture(true);
     }
@@ -119,14 +122,15 @@ final class ReplayEngine implements AutoCloseable {
     worker.scheduleWithFixedDelay(this::tick, 0, 20, TimeUnit.MILLISECONDS);
   }
 
-  synchronized void setRelayMode(OkHttpClient http, HttpUrl endpoint, boolean send, boolean record) {
+  synchronized void setRelayMode(OkHttpClient http, HttpUrl endpoint, boolean send, FavoriteReplays store) {
     if (closed) return;
-    long version = modeVersion + 1;
     ReplayRelay previous = relay;
     relay = null;
     if (previous != null) previous.close();
+    activeShare = null;
+    localPlayerName = null;
+    favorites = store;
     sending = send;
-    recording = record;
     try {
       worker.execute(() -> {
         recorder.reset();
@@ -135,7 +139,7 @@ final class ReplayEngine implements AutoCloseable {
         manualPending = retryPending = null;
         if (scene != null && automaticScene) end();
         for (RecentDeaths.Death entry : recent.visibleDeaths(KillCamRuntime.now())) {
-          if (entry.upload != null) {
+          if (entry.upload != null || entry.delivery == RecentDeaths.Delivery.SENDING) {
             entry.upload = null;
             if (entry.delivery == RecentDeaths.Delivery.SENDING) setDelivery(entry, RecentDeaths.Delivery.PRIVATE);
           }
@@ -145,7 +149,7 @@ final class ReplayEngine implements AutoCloseable {
     } catch (RejectedExecutionException stopped) {
       return;
     }
-    modeVersion = version;
+    modeVersion++;
     if (endpoint != null) {
       relay = new ReplayRelay(http, endpoint);
     }
@@ -167,7 +171,7 @@ final class ReplayEngine implements AutoCloseable {
   }
 
   String uploadMode() {
-    if (!recording) return "Viewer only";
+    if (!sending && relay != null && !closed) return "Viewer only";
     return sending && relay != null && !closed ? "Sharing on" : "Local only";
   }
 
@@ -178,7 +182,17 @@ final class ReplayEngine implements AutoCloseable {
 
   long session() { return sessionVersion; }
 
-  void setClientRevision(int revision) { clientRevision = revision; }
+  void setClientRevision(int revision) {
+    clientRevision = revision;
+    if (revision == 0) localPlayerName = null;
+  }
+
+  // This name is used locally to restrict the Share action to the recorded character.
+  void localPlayerName(String name) {
+    localPlayerName = favorites == null || name == null ? null : RecentDeaths.playerKey(name);
+  }
+
+  boolean automaticSharing() { return sending && relay != null && !closed; }
 
   boolean hasRecentDeaths() { return !closed && clearedSession == sessionVersion && recent.available(); }
 
@@ -282,8 +296,8 @@ final class ReplayEngine implements AutoCloseable {
 
   // Keep the rolling timeline at roughly game-tick resolution under pressure.
   boolean captureDue(long now, boolean event) {
-    return recording && (event || !lowOnMemory() || lastObservation == Long.MIN_VALUE
-        || now < lastObservation || now - lastObservation >= 500);
+    return event || !lowOnMemory() || lastObservation == Long.MIN_VALUE
+        || now < lastObservation || now - lastObservation >= 500;
   }
 
   boolean observe(long now, KillCamRuntime.Sample sample, String pkVictim) {
@@ -291,7 +305,7 @@ final class ReplayEngine implements AutoCloseable {
     boolean marker = sample.death || sample.test || pkVictim != null;
     if (!captureDue(now, marker || sample.crowdShot != null || sample.state.hit != null || sample.state.shot != null)) return false;
     boolean accepted = submit(() -> {
-      if (version != modeVersion || !recording) return;
+      if (version != modeVersion) return;
       for (ReplayRecorder pk : pkRecorders) pk.sample(now, sample);
       if (pkVictim != null && sending && pkRecorders.size() < MAX_PK_RECORDINGS) {
         ReplayRecorder pk = recorder.forkForPk(now, sample, pkVictim);
@@ -310,14 +324,13 @@ final class ReplayEngine implements AutoCloseable {
 
   void pulse(long now) {
     long version = modeVersion;
-    if (recording) submit(() -> finish(now, version), TaskKind.CAPTURE);
+    submit(() -> finish(now, version), TaskKind.CAPTURE);
   }
 
   boolean confirm(long now, long death) {
     long version = modeVersion;
-    if (!recording) return false;
     return submit(() -> {
-      if (version != modeVersion || !recording) return;
+      if (version != modeVersion) return;
       recorder.confirm(now, death);
       finish(now, version);
     }, TaskKind.DEATH);
@@ -325,9 +338,8 @@ final class ReplayEngine implements AutoCloseable {
 
   void leave(long now) {
     long version = modeVersion;
-    if (!recording) return;
     submit(() -> {
-      if (version != modeVersion || !recording) return;
+      if (version != modeVersion) return;
       recorder.leave(now);
       for (ReplayRecorder pk : pkRecorders) pk.leave(now);
       finish(now, version);
@@ -337,6 +349,8 @@ final class ReplayEngine implements AutoCloseable {
   synchronized void clear() {
     if (closed) return;
     long version = ++sessionVersion;
+    activeShare = null;
+    localPlayerName = null;
     if (relay != null) {
       relay.resetSubscription();
       relay.cancelUploads();
@@ -366,12 +380,15 @@ final class ReplayEngine implements AutoCloseable {
   }
 
   void onBroadcast(ChatMessage event, String localPlayer) {
-    ReplayRelay transport = relay;
-    if (transport == null || clientRevision == 0) return;
     String line = DeathBroadcast.announcement(event);
-    DeathBroadcast.Death death = line == null ? null : DeathBroadcast.parse(line);
-    if (death == null) return;
-    int timestamp = event.getTimestamp();
+    if (line != null) onBroadcast(DeathBroadcast.parse(line), event.getTimestamp(), localPlayer);
+  }
+
+  void onBroadcast(DeathBroadcast.Death death, int timestamp, String localPlayer) {
+    ReplayRelay transport = relay;
+    // RuneLite can deliver the announcement while a map is loading. Keep its arrival
+    // order in the relay queue until tick() sees the client revision again.
+    if (death == null || transport == null) return;
     long now = KillCamRuntime.now();
     boolean ownDeath = localPlayer != null
         && RecentDeaths.playerKey(localPlayer).equals(RecentDeaths.playerKey(death.player));
@@ -430,7 +447,7 @@ final class ReplayEngine implements AutoCloseable {
   }
 
   private void finish(long now, long version) {
-    if (version != modeVersion || !recording) return;
+    if (version != modeVersion) return;
     ReplayClip clip = recorder.finish(now);
     if (clip != null) finishClip(clip, now, version);
     var pendingPk = pkRecorders.iterator();
@@ -445,9 +462,12 @@ final class ReplayEngine implements AutoCloseable {
   private void finishClip(ReplayClip clip, long now, long version) {
     long expiresAt = now + RecentDeaths.RETENTION_MS;
     RecentDeaths.Death entry = null;
+    FavoriteReplays store = favorites;
+    boolean save = store != null && clip.isOwnDeath();
     try {
       byte[] data = ReplayCodec.encode(clip);
-      entry = new RecentDeaths.Death(UUID.randomUUID(), clip, data, System.currentTimeMillis(), expiresAt, true);
+      entry = new RecentDeaths.Death(UUID.randomUUID(), clip, data, System.currentTimeMillis(), expiresAt, true, save);
+      if (save && automaticSharing() && version == modeVersion) entry.delivery = RecentDeaths.Delivery.SENDING;
       if (reportSize || (!clip.test && !clip.normalWorld)) recent.remember(entry);
       LOG.debug("HCW replay captured in {} event bytes", data.length);
       if (clip.localMotion && !clip.arena.frames.isEmpty()) {
@@ -465,10 +485,128 @@ final class ReplayEngine implements AutoCloseable {
       LOG.debug("HCW replay could not be cached", e);
       if (reportSize) listener.notice("HCW Kill Cam could not measure this replay: " + e.getMessage());
     }
+    if (save) {
+      try {
+        if (entry == null) throw new IOException("Replay too large for local storage");
+        listener.ownDeathSaved(store.save(entry));
+      } catch (IOException | java.io.UncheckedIOException e) {
+        LOG.debug("Could not save own HCW death", e);
+        listener.notice(entry == null ? "HCW Kill Cam could not save this death."
+            : "HCW Kill Cam could not save this death permanently. Try the star in Death replays.");
+      }
+    }
+    // Local retention is independent of permission to upload and of the relay response.
     publish(clip, entry, version);
     if (entry != null) enqueue(entry, now);
     else if (automaticEnabled && !automaticPaused && !lowOnMemory() && scene == null && pending.isEmpty())
       pending.addLast(new PendingReplay(clip, null, expiresAt, false));
+  }
+
+  boolean canShare(FavoriteReplays.Entry entry) {
+    return activeShare == null && currentOwner(entry);
+  }
+
+  private boolean currentOwner(FavoriteReplays.Entry entry) {
+    if (!entry.shareable() || closed || favorites == null || relay == null
+        || sessionVersion != clearedSession || clientRevision <= 0
+        || !RecentDeaths.playerKey(entry.displayName).equals(localPlayerName)) return false;
+    RecentDeaths.Death live = recent.get(entry.id, KillCamRuntime.now());
+    return live == null || live.delivery == RecentDeaths.Delivery.PRIVATE || live.delivery == RecentDeaths.Delivery.FAILED;
+  }
+
+  boolean sharing(UUID id) {
+    SavedShare share = activeShare;
+    return share != null && share.entry.id.equals(id);
+  }
+
+  synchronized SavedShare offerShare(FavoriteReplays.Entry entry) {
+    return canShare(entry) ? new SavedShare(entry) : null;
+  }
+
+  // Created before the modal dialog opens. Consent cannot cross a mode switch or logout.
+  final class SavedShare {
+    private final FavoriteReplays.Entry entry;
+    private final FavoriteReplays store = favorites;
+    final boolean includeBank = sending;
+    private final long version = modeVersion, session = sessionVersion;
+    private boolean answered;
+    private ReplayUpload upload;
+
+    private SavedShare(FavoriteReplays.Entry entry) { this.entry = entry; }
+
+    private boolean valid() {
+      return version == modeVersion && session == sessionVersion && currentOwner(entry);
+    }
+
+    void answer(boolean accepted) {
+      synchronized (ReplayEngine.this) {
+        if (answered) return;
+        answered = true;
+        if (!accepted || activeShare != null || !valid()) return;
+        activeShare = this;
+        if (submit(this::prepare)) return;
+        activeShare = null;
+      }
+      listener.notice("HCW Kill Cam is busy. Please try Share again.");
+    }
+
+    private void prepare() {
+      boolean started = false;
+      try {
+        ReplayRelay transport = relay;
+        if (transport == null || !valid() || !canPlay()) return;
+        ReplayClip clip;
+        try {
+          clip = store.openForSharing(entry);
+        } catch (IOException | java.io.UncheckedIOException e) {
+          LOG.debug("Could not read the selected HCW death", e);
+          listener.notice("Could not open this saved death. Nothing was uploaded.");
+          return;
+        }
+        // An older recording may include a bank estimate from a different sharing mode.
+        if (!includeBank) clip.bank = null;
+        upload = ReplayUpload.prepare(clip, version, session, transport.capabilities(), entry.id);
+        if (!valid()) return;
+        startUpload(upload, null);
+        started = true;
+      } catch (IOException e) {
+        LOG.debug("Could not prepare the selected HCW death", e);
+        completeSavedShare(this, false);
+      } finally {
+        if (!started) release();
+      }
+    }
+
+    private void release() {
+      synchronized (ReplayEngine.this) {
+        if (activeShare == this) activeShare = null;
+      }
+    }
+  }
+
+  private void finishSavedShare(ReplayUpload upload, boolean accepted) {
+    SavedShare share = activeShare;
+    if (share != null && share.upload == upload) completeSavedShare(share, accepted);
+  }
+
+  private void completeSavedShare(SavedShare share, boolean accepted) {
+    if (share != activeShare) return;
+    RecentDeaths.Delivery status = accepted ? RecentDeaths.Delivery.SENT : RecentDeaths.Delivery.FAILED;
+    RecentDeaths.Death recentEntry = recent.get(share.entry.id, KillCamRuntime.now());
+    if (recentEntry != null) recentEntry.delivery = status;
+    try {
+      FavoriteReplays.Entry saved = share.store.updateOwnDelivery(share.entry, status);
+      if (saved != null) {
+        listener.ownDeathSaved(saved);
+        if (!accepted) listener.notice(UPLOAD_FAILED);
+      }
+    } catch (IOException | java.io.UncheckedIOException e) {
+      LOG.debug("Could not persist viewer upload status", e);
+      listener.notice(accepted ? "Shared, but the saved replay status could not be updated."
+          : "Upload failed. Your saved replay is still local.");
+    } finally {
+      share.release();
+    }
   }
 
   private void publish(ReplayClip clip, RecentDeaths.Death entry, long version) {
@@ -477,7 +615,8 @@ final class ReplayEngine implements AutoCloseable {
     if (closed || version != modeVersion || transport == null || !sending || session != sessionVersion
         || !ReplayCodec.eligibleForRelay(clip)) return;
     try {
-      ReplayUpload upload = ReplayUpload.prepare(clip, version, session, transport.capabilities());
+      ReplayUpload upload = ReplayUpload.prepare(clip, version, session, transport.capabilities(),
+          entry == null ? UUID.randomUUID() : entry.id);
       if (entry != null) entry.upload = upload;
       startUpload(upload, entry);
     } catch (IOException e) {
@@ -486,19 +625,38 @@ final class ReplayEngine implements AutoCloseable {
     }
   }
 
+  private static final String UPLOAD_FAILED =
+      "HCW Kill Cam upload failed. Your death is saved locally. Open Death replays and select Try again.";
+
   private void setDelivery(RecentDeaths.Death entry, RecentDeaths.Delivery state) {
     if (entry.delivery == state) return;
     entry.delivery = state;
-    listener.deliveryChanged(entry);
+    FavoriteReplays store = favorites;
+    if (entry.ownTotal < 0 || store == null) {
+      listener.deliveryChanged(entry);
+      return;
+    }
+    try {
+      FavoriteReplays.Entry saved = store.updateDelivery(entry);
+      if (saved != null) {
+        listener.ownDeathSaved(saved);
+        if (state == RecentDeaths.Delivery.FAILED) listener.notice(UPLOAD_FAILED);
+      }
+    } catch (IOException | java.io.UncheckedIOException e) {
+      LOG.debug("Could not update saved death status", e);
+      listener.notice("HCW Kill Cam could not update the upload status on this device.");
+    }
   }
 
   private boolean current(ReplayUpload upload) {
-    return upload != null && !closed && sending && relay != null && upload.mode == modeVersion
-        && upload.session == sessionVersion && sessionVersion == clearedSession;
+    SavedShare share = activeShare;
+    return upload != null && !closed && relay != null && upload.mode == modeVersion
+        && upload.session == sessionVersion && sessionVersion == clearedSession
+        && (sending || share != null && share.upload == upload);
   }
 
   boolean canRetry(RecentDeaths.Death entry) {
-    return entry.delivery == RecentDeaths.Delivery.FAILED && current(entry.upload)
+    return sending && entry.delivery == RecentDeaths.Delivery.FAILED && current(entry.upload)
         && entry.expiresAt > KillCamRuntime.now();
   }
 
@@ -536,6 +694,7 @@ final class ReplayEngine implements AutoCloseable {
       case SENT:
       case FAILED:
       case REJECTED:
+        if (entry == null) finishSavedShare(upload, action == ReplayUpload.Action.SENT);
         if (entry != null) {
           if (action != ReplayUpload.Action.FAILED) entry.upload = null;
           setDelivery(entry, action == ReplayUpload.Action.SENT
@@ -557,7 +716,10 @@ final class ReplayEngine implements AutoCloseable {
       } catch (RejectedExecutionException stopped) {
         // Shutdown revoked this session.
       }
-    }) && entry != null) setDelivery(entry, RecentDeaths.Delivery.FAILED);
+    })) {
+      if (entry != null) setDelivery(entry, RecentDeaths.Delivery.FAILED);
+      else finishSavedShare(upload, false);
+    }
   }
 
   private void receive(ReplayRelay.Event event) {
@@ -744,6 +906,8 @@ final class ReplayEngine implements AutoCloseable {
 
   @Override public synchronized void close() {
     closed = true;
+    activeShare = null;
+    localPlayerName = null;
     if (relay != null) relay.close();
     recent.close();
     worker.shutdownNow();

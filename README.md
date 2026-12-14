@@ -4,6 +4,12 @@ HCW Kill Cam is a standalone RuneLite plugin that reconstructs your own Hardcore
 
 **Install** · [HCW Kill Cam on the RuneLite Plugin Hub](https://runelite.net/plugin-hub/show/hcw-killcam).
 
+## What's new in 1.1.1
+
+- Your confirmed HCW deaths are saved on this device in every mode. They survive a restart and stay until you remove the star.
+- In **Viewer only**, click **Share** and confirm to upload one saved death without your bank estimate. Future deaths stay private. If an upload fails, use **Try again** in the sidebar.
+- The plugin now recognizes more in-game death announcements and handles duplicate or out-of-order events, including announcements that arrive while the respawn area loads.
+
 ## What's new in 1.1.0
 
 - **Death replays** shows whether your replay was shared. If the relay is temporarily unavailable, you can retry from the sidebar after the automatic attempts finish.
@@ -53,11 +59,11 @@ The plugin redraws the scene inside RuneLite using terrain, models, sprites and 
 
 In a local test, a simulated death with a respawn used 994 bytes. A synthetic fight with ten NPCs and ten other players used 2,513 bytes. These measurements exclude HTTP overhead. The amount of movement, effects and equipment changes affects the size.
 
-The **Death replays** sidebar shows the upload status for your own recordings. **Shared** means the relay acknowledged the upload with HTTP 204. It does not confirm that anyone watched the replay. A temporary connection failure or HTTP 408, 429 or 5xx triggers up to two retries at five-second intervals. If those fail, **Retry upload** is available while you remain logged in with sharing enabled and the replay is still in local history. Logging out or changing sharing mode cancels pending uploads.
+The **Death replays** sidebar shows the upload status for your own recordings. **Shared** means the relay acknowledged the upload with HTTP 204. It does not confirm that anyone watched the replay. A temporary connection failure or HTTP 408, 429 or 5xx triggers up to two retries at five-second intervals. If delivery fails, the sidebar shows **Failed**. Click **Try again** and confirm to resend a saved death. The button is available after a restart when you log back in with the recorded character and connect in either online mode. Failed uploads never resume automatically after logout. You can retry a PK while it remains in session history with sharing enabled. Logging out or changing sharing mode cancels pending uploads.
 
 The relay can serve a compatible version of a complete replay to older clients. A replay with a missing lead-in requires version 1.1. Older favorites and the three bundled demos still play locally.
 
-The server sees the connecting IP and receives a randomly generated session ID. **Viewer only** requests shared replays. A shared upload can include character names, gear and location. The author's own death replay can include their estimated bank value. Live autoplay uses a matching in-game death announcement on the viewer's client.
+The server sees the connecting IP and receives a randomly generated session ID. **Viewer only** requests shared replays and never uploads your deaths automatically. A shared upload can include character names, gear and location. The author's own death replay can include their estimated bank value. Live autoplay uses a matching in-game death announcement on the viewer's client.
 
 ### Recent deaths
 
@@ -65,23 +71,35 @@ The live relay keeps shared uploads for up to 24 hours. This includes new upload
 
 ## Recording and privacy
 
-On a Hardcore World, the plugin keeps a rolling buffer in memory unless you select **Viewer only**. If you leave both online modes off, your own confirmed death replays stay on this device. A local `ActorDeath` marks the event and the game's Hardcore Death Choice interface confirms that the death counts. A safe death or a death on an ordinary world produces no replay.
+On a Hardcore World, the plugin keeps a rolling buffer in memory. In all modes, the plugin automatically saves your own confirmed HCW deaths on this device before trying to upload them. These local copies survive logout and restart. Remove the star beside a replay to delete its saved copy. Turning on sharing later does not upload previously saved deaths.
+
+The plugin checks for two of three signals on the same Hardcore World. It looks for a local death (`ActorDeath` or the game's own death message), the Hardcore Death Choice interface and a game announcement naming your character. These can arrive in any order. Repeated signals count once. A death announcement alone, player chat or a death on an ordinary world cannot trigger a recording.
 
 The clip records the local player's appearance, movement and health. It can include up to 10 nearby NPCs and 10 other players, with their movements, attack animations and projectiles. RuneLite cache assets provide the scene, equipment, models, hitsplats and overhead icons. The camera and playback controls affect the replay window only.
 
-Session history stays in memory for up to one hour. Session history and queued replays clear on logout or plugin shutdown. The star in the **Death replays** sidebar saves the selected clip on this device until you unstar it. Saved clips can contain the same details shown in the replay, including the estimated bank value.
+The separate session history stays in memory for up to one hour. Session history and queued replays clear on logout or plugin shutdown. The star in the **Death replays** sidebar saves the selected clip on this device until you unstar it. Saved clips can contain the same details shown in the replay, including the estimated bank value.
 
 ## Death replay sharing
 
 On first start, choose **Accept sharing** or **Viewer only** in the **Death Replay Sharing** dialog. **Accept sharing** covers live sharing and up to 24 hours in the replay history. Closing the dialog leaves both options off. You can turn either option on later in the plugin settings.
 
-**Death Replay Sharing** and **Viewer only** are opt-in modes and are mutually exclusive. Sharing uploads a compact log of gameplay events when the game confirms the loss of Hardcore status or announces your PvP kill on a Hardcore World. A killer-perspective replay requires the plugin to have observed the announced victim in combat during the preceding seven seconds. A clip covers up to seven seconds before and seven seconds after the event. It includes the sender's character name, equipment, location and gameplay events. A clip from the killer's perspective also includes the victim's name. Only a clip of the sender's own death includes their estimated bank value. The plugin only shares other player tracks when it can match the PvP opponent to an observed fighter. A matched PvP replay can show gear, movement, animations and projectiles from up to ten other players involved in the fight. The opponent's track is prioritized within the replay size limit. The plugin uses observed targeting, combat activity and projectiles to select other fighters. These extra player tracks contain no character names. This selection is a best effort. Gear and location may still be recognizable. The demos and test replays stay local. The standard development launcher runs without a connection to the live relay.
+**Death Replay Sharing** and **Viewer only** are opt-in modes and are mutually exclusive. Sharing uploads a compact log of gameplay events when the game confirms the loss of Hardcore status or announces your PvP kill on a Hardcore World. A killer-perspective replay requires the plugin to have observed the announced victim in combat during the preceding seven seconds. A clip covers up to seven seconds before and seven seconds after the event. It includes the sender's character name, equipment, location and gameplay events. A clip from the killer's perspective also includes the victim's name. Only a clip of the sender's own death can include their estimated bank value. The plugin only shares other player tracks when it can match the PvP opponent to an observed fighter. A matched PvP replay can show gear, movement, animations and projectiles from up to ten other players involved in the fight. The opponent's track is prioritized within the replay size limit. The plugin uses observed targeting, combat activity and projectiles to select other fighters. These extra player tracks contain no character names. This selection is a best effort. Gear and location may still be recognizable. The demos and test replays stay local. The standard development launcher runs without a connection to the live relay.
 
 The client's estimate comes from the last bank it saw in that session. In sharing mode, the client can download a common price list from the VPS without sending item IDs or quantities. The replay contains only the estimated total and a flag for missing prices. Everyone who receives it sees the same amount beside the coins icon. If the player hasn't opened their bank or the client can't estimate a value, the card displays `null`.
 
 When playing a shared Hardcore Worlds death, clients look up the replay subject's public HCW Hiscores on the VPS. The response supplies total level, highest skill and best-ranked boss with kill count and rank. The lookup sends the replay subject's name. It excludes the viewer's own character in **Viewer only** and is disabled for local playback, demos and ordinary-world tests.
 
-**Viewer only** lets RuneLite open incoming clips without recording your gameplay or sending your character name. Both online modes connect to our VPS over HTTPS, so it can see the connection's IP address. Viewers connect through the VPS and do not receive each other's addresses. Connected clients have 30 seconds to retrieve a replay from the live feed. The separate 24-hour archive caches up to 64 replays in memory and loads older entries from disk as needed.
+### Viewer only
+
+**Viewer only** lets you watch shared replays and automatically saves your own confirmed HCW deaths on this device. It never uploads your deaths automatically. It does not record your bank estimate or killer-perspective PKs.
+
+- To share one death, log in with the recorded character, open **Death replays** and click **Share**. Review the warning and choose **Share this replay** or **Cancel**. Our server can link your character name to your IP address. Other plugin users can see your name, gear, location, total level when available and up to 14 seconds of gameplay. They can save their own copies.
+- If an upload fails, click **Try again** and confirm. Viewer only excludes the bank estimate even when you retry a death originally captured with sharing enabled. The saved copy stays intact.
+- Confirmation applies to one replay and its automatic delivery retries. Future deaths stay private. A replay shared later can appear in **Recent deaths** for up to 24 hours after upload. Live playback still needs a matching in-game death announcement.
+
+### Relay and history
+
+Both online modes connect to our VPS over HTTPS, so it can see the connection's IP address. Viewers connect through the VPS and do not receive each other's addresses. Connected clients have 30 seconds to retrieve a replay from the live feed. The separate 24-hour archive caches up to 64 replays in memory and loads older entries from disk as needed.
 
 Open **Recent deaths** in the **Death replays** sidebar to browse clips shared in the last 24 hours. Sort by newest, highest total level or highest estimated bank value. Replays with missing values appear after those with known values. It works in **Viewer only** and **Death Replay Sharing**. The list follows your death filters and downloads the replay when you click **Play** or the star. The replay can include the same details as the live clip, including the estimated bank value. The relay archives only clips sent with consent for 24-hour sharing. The archive stores up to 2,048 clips and removes expired clips automatically. It lists uploads received by the relay. Live autoplay still uses the death broadcast your client receives in game.
 
@@ -89,7 +107,7 @@ When enabled, automatic playback waits for the viewer's RuneLite client to recei
 
 **All deaths** is selected by default. Choose **Clan deaths**, **Friend deaths**, or both to show deaths of players in those lists. **Min Total level** filters by the deceased player's total level.
 
-**Auto play deaths** is off by default. Right-click a matching death message and choose **Play Kill Cam**, or click **Play** in the **Death replays** sidebar. Use the star beside each replay to save or remove it. Enable **Auto play deaths** in the plugin settings to open new matching replays automatically. **Pause automatic replays** temporarily holds up to 64 matching clips for up to three hours while autoplay is enabled. Turning off autoplay clears that queue. Recent replays remain available in the sidebar for one hour. The renderer budgets 32 MiB for scene assets. If playback runs out of memory before the first frame, the plugin waits five seconds and makes up to two more attempts before moving on. Death capture continues at a reduced sampling rate during that pause. If the player model cannot load, you can retry from the sidebar.
+**Auto play deaths** is off by default. Right-click a matching death message and choose **Play Kill Cam**, or click **Play** in the **Death replays** sidebar. Use the star beside each replay to save or remove it. Enable **Auto play deaths** in the plugin settings to open new matching replays automatically. **Pause automatic replays** temporarily holds up to 64 matching clips for up to three hours while autoplay is enabled. Turning off autoplay clears that queue. Unstarred replays remain in the session history for up to one hour. The renderer budgets 32 MiB for scene assets. If playback runs out of memory before the first frame, the plugin waits five seconds and makes up to two more attempts before moving on. Death capture continues at a reduced sampling rate during that pause. If the player model cannot load, you can retry from the sidebar.
 
 ## Development
 

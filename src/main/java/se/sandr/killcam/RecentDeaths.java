@@ -34,12 +34,19 @@ final class RecentDeaths {
     final ReplayStats stats;
     final byte[] data;
     final boolean fromRelay;
+    // Only the local recorder can mark a confirmed death of this player. Zero is an unknown level.
+    final int ownTotal;
     volatile Delivery delivery;
     volatile ReplayUpload upload;
     volatile boolean visible;
 
     Death(UUID id, ReplayClip clip, byte[] data, long receivedAt, long expiresAt, boolean visible) {
+      this(id, clip, data, receivedAt, expiresAt, visible, false);
+    }
+
+    Death(UUID id, ReplayClip clip, byte[] data, long receivedAt, long expiresAt, boolean visible, boolean ownDeath) {
       this.id = id;
+      ownTotal = ownDeath && clip.isOwnDeath() ? clip.archiveTotalLevel : -1;
       displayName = clip.deceased();
       player = playerKey(displayName);
       revision = clip.revision;
@@ -49,7 +56,7 @@ final class RecentDeaths {
       stats = clip.stats;
       this.data = data;
       fromRelay = clip.fromRelay;
-      delivery = fromRelay ? null : Delivery.LOCAL;
+      delivery = fromRelay ? null : ownTotal >= 0 ? Delivery.PRIVATE : Delivery.LOCAL;
       this.visible = visible;
     }
 

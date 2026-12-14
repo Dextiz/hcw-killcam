@@ -1,6 +1,7 @@
 package se.sandr.killcam;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -9,6 +10,27 @@ import net.runelite.api.events.ChatMessage;
 import org.junit.Test;
 
 public class DeathBroadcastTest {
+  static final String RAW_LOSS =
+      "@mes_hl_ora@Test\u00a0Hero(1.8k) was killed by a 23 damage hit in Misthalin.</col>";
+
+  @Test public void normalizesRawOrangeSystemColourWithoutTrustingChat() {
+    String line = RAW_LOSS;
+    var raw = new ChatMessage(null, ChatMessageType.GAMEMESSAGE, "", line, "", 100);
+    assertEquals("Test Hero", DeathBroadcast.announcedPlayer(raw));
+    assertTrue(DeathBroadcast.fresh(raw, 101000));
+    assertFalse(DeathBroadcast.fresh(raw, 165000));
+    assertEquals("Test Hero", DeathBroadcast.announcedPlayer(
+        new ChatMessage(null, ChatMessageType.BROADCAST, "", "[12:34:56] " + line, "", 100)));
+    assertEquals(DeathBroadcast.plain(line), DeathBroadcast.plain(line.replace("@mes_hl_ora@", "<col=ff981f>")));
+    assertNull(DeathBroadcast.announcedPlayer(new ChatMessage(null, ChatMessageType.CLAN_CHAT, "", line, "", 100)));
+    assertNull(DeathBroadcast.announcedPlayer(new ChatMessage(null, ChatMessageType.PUBLICCHAT, "", line, "", 100)));
+    assertNull(DeathBroadcast.announcedPlayer(new ChatMessage(null, ChatMessageType.GAMEMESSAGE, "", line, "Other", 100)));
+    assertNull(DeathBroadcast.announcedPlayer(new ChatMessage(null, ChatMessageType.GAMEMESSAGE, "", line, "", 0)));
+    assertNull(DeathBroadcast.player(DeathBroadcast.plain(line.replace("@mes_hl_ora@", "@unknown@"))));
+    String pk = "@mes_hl_ora@Rival killed Test\u00a0Hero(1.8k) with a 23 damage hit in the Wilderness.</col>";
+    assertEquals("Rival", DeathBroadcast.killer(DeathBroadcast.plain(pk)));
+  }
+
   @Test public void recognizesAbbreviatedTotalsInGameDeathText() {
     assertEquals("Example", DeathBroadcast.player(DeathBroadcast.plain(
         "22:47 <col=ef6b15>Example(1.3k) was killed by a 68 damage hit in Varlamore.</col>")));

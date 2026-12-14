@@ -76,6 +76,48 @@ public class FavoriteReplaysTest {
     assertFalse(root.join("saved-replays", "123_" + recent.id + ".meta").exists());
   }
 
+  @Test public void onlyMarkedLocalDeathsCanBeSharedAndTheFileIsRechecked() throws Exception {
+    Filepath root = Filepath.Unchecked.getRooted(folder.getRoot().toPath());
+    FavoriteReplays store = new FavoriteReplays(() -> root);
+    ReplayClip clip = ReplayFixture.clip(243);
+    clip.localMotion = clip.rich = true;
+    byte[] data = ReplayCodec.encode(clip);
+    UUID id = UUID.randomUUID();
+    var old = store.save(new RecentDeaths.Death(id, clip, data, 100, 0, true));
+    assertFalse(old.shareable());
+    assertThrows(java.io.IOException.class, () -> store.openForSharing(old));
+    var privateDeath = store.save(new RecentDeaths.Death(id, clip, data, 100, 0, true, true));
+    assertTrue(privateDeath.shareable());
+    assertTrue(store.openForSharing(privateDeath).isOwnDeath());
+    Filepath file = root.join("saved-replays", "100_" + id + ".hcw");
+    file.write(ReplayCodec.encodeForRelay(clip, true, ReplayCodec.LIMIT, true));
+    assertThrows(java.io.IOException.class, () -> store.openForSharing(privateDeath));
+    clip.name = "Other";
+    file.write(ReplayCodec.encode(clip));
+    assertThrows(java.io.IOException.class, () -> store.openForSharing(privateDeath));
+    file.write(data);
+    root.join("saved-replays", "100_" + id + ".meta").deleteIfExists();
+    assertThrows(java.io.IOException.class, () -> store.openForSharing(privateDeath));
+    assertFalse(store.load().get(0).shareable());
+    store.remove(privateDeath);
+    assertThrows(java.io.IOException.class, () -> store.openForSharing(privateDeath));
+
+    clip.fromRelay = true;
+    assertFalse(clip.isOwnDeath());
+    clip.fromRelay = false;
+    clip.test = true;
+    assertFalse(clip.isOwnDeath());
+    clip.test = false;
+    clip.normalWorld = true;
+    assertFalse(clip.isOwnDeath());
+    clip.normalWorld = false;
+    clip.bank = new LocalBankValue.Report(500, false);
+    assertTrue(clip.isOwnDeath());
+    clip.bank = null;
+    clip.pkVictim = "Opponent";
+    assertFalse(clip.isOwnDeath());
+  }
+
   @Test public void listingDoesNotDecodeFavoritesAndLegacyFilesGetALabelOnPlay() throws Exception {
     Filepath root = Filepath.Unchecked.getRooted(folder.getRoot().toPath());
     FavoriteReplays favorites = new FavoriteReplays(() -> root);

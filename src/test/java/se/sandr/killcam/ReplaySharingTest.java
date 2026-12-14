@@ -24,7 +24,9 @@ import okhttp3.Protocol;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
 import okio.Buffer;
+import net.runelite.client.util.Filepath;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 public class ReplaySharingTest {
   @Test public void keepsLegacyReplaysAndUnavailableBankValuesReadable() throws IOException {
@@ -212,7 +214,7 @@ public class ReplaySharingTest {
       return response.code(204).message("No Content").header("HCW-Cursor", "0").build();
     }).build();
     try (ReplayEngine sender = engine(new LinkedBlockingQueue<>())) {
-      sender.setRelayMode(http, endpoint, true, true);
+      sender.setRelayMode(http, endpoint, true, null);
       recordDeathEndingAt(sender, "HCW Demo", KillCamRuntime.now());
 
       byte[] initial = uploads.poll(3, TimeUnit.SECONDS);
@@ -233,8 +235,10 @@ public class ReplaySharingTest {
 
   private static final class DelayedRelay implements AutoCloseable {
     final CountDownLatch handshake = new CountDownLatch(1);
+    final CountDownLatch subscribed = new CountDownLatch(2);
     final LinkedBlockingQueue<byte[]> posts = new LinkedBlockingQueue<>();
     final LinkedBlockingQueue<String> ids = new LinkedBlockingQueue<>();
+    final LinkedBlockingQueue<String> totals = new LinkedBlockingQueue<>();
     final OkHttpClient http;
 
     DelayedRelay(boolean rich, int... results) {
@@ -247,6 +251,7 @@ public class ReplaySharingTest {
           Buffer buffer = new Buffer();
           request.body().writeTo(buffer);
           ids.add(request.header("HCW-Upload-Id"));
+          totals.add(String.valueOf(request.header("HCW-Total-Level")));
           posts.add(buffer.readByteArray());
           int index = count.getAndIncrement();
           return response.code(index < results.length ? results[index] : 204).build();
@@ -257,13 +262,14 @@ public class ReplaySharingTest {
           Thread.currentThread().interrupt();
           throw new IOException(stopped);
         }
+        subscribed.countDown();
         if (rich) response.header("HCW-Rich", "1").header("HCW-Max-Payload", "20480");
         return response.code(204).header("HCW-Cursor", "0").header("HCW-PK", "1").build();
       }).build();
     }
 
     void connect(ReplayEngine sender, boolean sharing) {
-      sender.setRelayMode(http, HttpUrl.get("https://relay.example.test/events"), sharing, sharing);
+      sender.setRelayMode(http, HttpUrl.get("https://relay.example.test/events"), sharing, null);
     }
 
     @Override public void close() {
@@ -491,6 +497,269 @@ public class ReplaySharingTest {
     }
   }
 
+  private static void connectViewer(ReplayEngine viewer, DelayedRelay relay, FavoriteReplays store) {
+    viewer.setRelayMode(relay.http, HttpUrl.get("https://relay.example.test/events"), false, store);
+    viewer.setClientRevision(243);
+    viewer.localPlayerName("hcw_demo");
+  }
+
+  private static RecentDeaths.Death recordPrivateDeath(ReplayEngine viewer) throws Exception {
+    var death = recordOwnDeath(viewer, null);
+    assertEquals(RecentDeaths.Delivery.PRIVATE, death.delivery);
+    return death;
+  }
+
+  private static RecentDeaths.Death recordOwnDeath(ReplayEngine viewer, LocalBankValue.Report bank) throws Exception {
+    int before = viewer.visibleDeaths().size();
+    long end = KillCamRuntime.now(), start = end - ReplayClip.AFTER - ReplayFixture.DEATH;
+    for (int t = ReplayFixture.DEATH - 1000; t <= ReplayFixture.DEATH + ReplayClip.AFTER; t += 100) {
+      var sample = ReplayFixture.sample(t, 243);
+      sample.rich = true;
+      if (sample.death) {
+        sample.stats = new ReplayStats(1678, 99, null, null, 0, 0);
+        sample.bank = bank;
+      }
+      assertTrue(viewer.observe(start + t, sample));
+    }
+    assertTrue(viewer.confirm(end, end - ReplayClip.AFTER));
+    awaitCondition(() -> viewer.visibleDeaths().size() == before + 1);
+    return viewer.visibleDeaths().get(0);
+  }
+
+  private static FavoriteReplays.Entry savedDeath(FavoriteReplays store, RecentDeaths.Death death)
+      throws Exception {
+    var saved = new AtomicReference<FavoriteReplays.Entry>();
+    awaitCondition(() -> {
+      try {
+        for (var entry : store.load()) if (entry.id.equals(death.id)) saved.set(entry);
+      } catch (IOException e) {
+        throw new AssertionError(e);
+      }
+      return saved.get() != null;
+    });
+    return saved.get();
+  }
+
+  @Test public void localModeSavesWithoutARelayAndNeverUploadsOldDeathsOnOptIn() throws Exception {
+    TemporaryFolder folder = new TemporaryFolder();
+    folder.create();
+    Filepath root = Filepath.Unchecked.getRooted(folder.getRoot().toPath());
+    var store = new FavoriteReplays(() -> root);
+    try (var relay = new DelayedRelay(true); var engine = engine(new LinkedBlockingQueue<>())) {
+      engine.setRelayMode(relay.http, null, false, store);
+      var saved = savedDeath(store, recordPrivateDeath(engine));
+      assertEquals("Local only", engine.uploadMode());
+      assertNull(engine.offerShare(saved));
+      engine.setRelayMode(relay.http, HttpUrl.get("https://relay.example.test/events"), true, store);
+      engine.setClientRevision(243);
+      engine.localPlayerName("HCW Demo");
+      assertTrue(engine.canShare(saved));
+      assertTrue(relay.posts.isEmpty());
+      var next = recordOwnDeath(engine, new LocalBankValue.Report(500, false));
+      assertEquals(RecentDeaths.Delivery.SENDING, next.delivery);
+      var pending = savedDeath(store, next);
+      assertFalse(engine.canShare(pending));
+      relay.handshake.countDown();
+      assertNotNull(relay.posts.poll(3, TimeUnit.SECONDS));
+      assertEquals(next.id.toString(), relay.ids.remove());
+      awaitCondition(() -> next.delivery == RecentDeaths.Delivery.SENT);
+      awaitCondition(() -> {
+        try {
+          return store.load().stream().anyMatch(e -> e.id.equals(next.id) && e.delivery == RecentDeaths.Delivery.SENT);
+        } catch (IOException e) {
+          throw new AssertionError(e);
+        }
+      });
+      assertEquals(2, store.load().size());
+      assertTrue(store.openForSharing(saved).isOwnDeath());
+      assertTrue(relay.posts.isEmpty());
+    } finally {
+      folder.delete();
+    }
+  }
+
+  @Test public void automaticFailureSurvivesRestartAndRetryRespectsCurrentMode() throws Exception {
+    for (boolean sharing : new boolean[] {true, false}) {
+      TemporaryFolder folder = new TemporaryFolder();
+      folder.create();
+      Filepath root = Filepath.Unchecked.getRooted(folder.getRoot().toPath());
+      var store = new FavoriteReplays(() -> root);
+      try (var relay = new DelayedRelay(true, 400, 204)) {
+        var endpoint = HttpUrl.get("https://relay.example.test/events");
+        relay.handshake.countDown();
+        try (var engine = engine(new LinkedBlockingQueue<>())) {
+          engine.setRelayMode(relay.http, endpoint, true, store);
+          engine.setClientRevision(243);
+          engine.localPlayerName("HCW Demo");
+          var death = recordOwnDeath(engine, new LocalBankValue.Report(500, false));
+          var sent = relay.posts.poll(3, TimeUnit.SECONDS);
+          assertNotNull(sent);
+          assertEquals(500, ReplayCodec.decode(sent).bank.gp);
+          awaitCondition(() -> death.delivery == RecentDeaths.Delivery.FAILED);
+          assertTrue(engine.canShare(savedDeath(store, death)));
+        }
+        var reopened = new FavoriteReplays(() -> root);
+        var saved = reopened.load().get(0);
+        assertEquals(RecentDeaths.Delivery.FAILED, saved.delivery);
+        assertEquals(500, reopened.open(saved).bank.gp);
+        try (var engine = engine(new LinkedBlockingQueue<>())) {
+          engine.setRelayMode(relay.http, endpoint, sharing, reopened);
+          engine.setClientRevision(243);
+          engine.localPlayerName("HCW Demo");
+          assertTrue(engine.visibleDeaths().isEmpty());
+          engine.offerShare(saved).answer(false);
+          assertTrue(relay.posts.isEmpty());
+          var offer = engine.offerShare(saved);
+          assertEquals(sharing, offer.includeBank);
+          offer.answer(true);
+          byte[] bytes = relay.posts.poll(3, TimeUnit.SECONDS);
+          assertNotNull(bytes);
+          var retry = ReplayCodec.decode(bytes);
+          assertEquals(sharing, retry.bank != null);
+          assertEquals(relay.ids.remove(), relay.ids.remove());
+          awaitCondition(() -> !engine.sharing(saved.id));
+          var sent = reopened.load().get(0);
+          assertEquals(RecentDeaths.Delivery.SENT, sent.delivery);
+          assertEquals(500, reopened.open(sent).bank.gp);
+          assertFalse(engine.canShare(sent));
+          assertTrue(relay.posts.isEmpty());
+        }
+      } finally {
+        folder.delete();
+      }
+    }
+  }
+
+  @Test public void viewerAutomaticallySavesAndCanShareOneDeathAfterRestart() throws Exception {
+    TemporaryFolder folder = new TemporaryFolder();
+    folder.create();
+    Filepath root = Filepath.Unchecked.getRooted(folder.getRoot().toPath());
+    try (var relay = new DelayedRelay(true)) {
+      FavoriteReplays store = new FavoriteReplays(() -> root);
+      try (var viewer = engine(new LinkedBlockingQueue<>())) {
+        connectViewer(viewer, relay, store);
+        var death = recordPrivateDeath(viewer);
+        var saved = savedDeath(store, death);
+        assertTrue(saved.shareable());
+        assertTrue(viewer.canShare(saved));
+        assertNull(store.open(saved).bank);
+        var canceled = viewer.offerShare(saved);
+        canceled.answer(false);
+        canceled.answer(true);
+        assertNull(death.upload);
+        assertFalse(viewer.canRetry(death));
+        var loggedOut = viewer.offerShare(saved);
+        viewer.clear();
+        loggedOut.answer(true);
+        assertTrue(viewer.visibleDeaths().isEmpty());
+      }
+      assertTrue(relay.posts.isEmpty());
+      var reopened = new FavoriteReplays(() -> root);
+      var entry = reopened.load().get(0);
+      try (var viewer = engine(new LinkedBlockingQueue<>())) {
+        connectViewer(viewer, relay, reopened);
+        viewer.localPlayerName("Someone else");
+        assertNull(viewer.offerShare(entry));
+        viewer.localPlayerName("HCW Demo");
+        var oldDialog = viewer.offerShare(entry);
+        connectViewer(viewer, relay, reopened);
+        oldDialog.answer(true);
+        assertTrue(relay.posts.isEmpty());
+        var confirmed = viewer.offerShare(entry);
+        var duplicate = viewer.offerShare(entry);
+        confirmed.answer(true);
+        confirmed.answer(true);
+        duplicate.answer(true);
+        assertNull(viewer.offerShare(entry));
+        awaitCondition(() -> viewer.sharing(entry.id));
+        relay.handshake.countDown();
+        byte[] bytes = relay.posts.poll(3, TimeUnit.SECONDS);
+        assertNotNull(bytes);
+        var shared = ReplayCodec.decode(bytes);
+        assertEquals("HCW Demo", shared.name);
+        assertTrue(ReplayCodec.validRelayPayload(shared));
+        assertTrue(shared.publicTrack);
+        assertNull(shared.bank);
+        assertEquals("1678", relay.totals.poll());
+        awaitCondition(() -> !viewer.sharing(entry.id));
+        assertEquals("Viewer only", viewer.uploadMode());
+        var sent = reopened.load().get(0);
+        assertEquals(RecentDeaths.Delivery.SENT, sent.delivery);
+        assertNull(viewer.offerShare(sent));
+        assertThrows(IOException.class, () -> reopened.openForSharing(entry));
+        assertFalse(reopened.open(sent).publicTrack);
+        reopened.remove(sent);
+        assertTrue(store.load().isEmpty());
+        savedDeath(reopened, recordPrivateDeath(viewer));
+        assertTrue(relay.posts.isEmpty());
+      }
+    } finally {
+      folder.delete();
+    }
+  }
+
+  @Test public void incompatibleRelayLeavesPrivateDeathAvailableForRetryWithoutPosting() throws Exception {
+    TemporaryFolder folder = new TemporaryFolder();
+    folder.create();
+    Filepath root = Filepath.Unchecked.getRooted(folder.getRoot().toPath());
+    var store = new FavoriteReplays(() -> root);
+    try (var relay = new DelayedRelay(false); var viewer = engine(new LinkedBlockingQueue<>())) {
+      connectViewer(viewer, relay, store);
+      relay.handshake.countDown();
+      assertTrue(relay.subscribed.await(3, TimeUnit.SECONDS));
+      var death = recordPrivateDeath(viewer);
+      var entry = savedDeath(store, death);
+      assertTrue(store.open(entry).availableFrom > 0);
+      viewer.offerShare(entry).answer(true);
+      awaitCondition(() -> !viewer.sharing(entry.id));
+      assertTrue(relay.posts.isEmpty());
+      var failed = store.load().get(0);
+      assertEquals(RecentDeaths.Delivery.FAILED, failed.delivery);
+      assertTrue(viewer.canShare(failed));
+      assertEquals(entry.displayName, store.open(failed).name);
+    } finally {
+      folder.delete();
+    }
+  }
+
+  @Test public void viewerMustConfirmAgainAfterRefusalAndLogoutCancelsPendingShare() throws Exception {
+    TemporaryFolder folder = new TemporaryFolder();
+    folder.create();
+    Filepath root = Filepath.Unchecked.getRooted(folder.getRoot().toPath());
+    var store = new FavoriteReplays(() -> root);
+    try (var relay = new DelayedRelay(true, 400, 204); var viewer = engine(new LinkedBlockingQueue<>())) {
+      connectViewer(viewer, relay, store);
+      var death = recordPrivateDeath(viewer);
+      var entry = savedDeath(store, death);
+      viewer.offerShare(entry).answer(true);
+      awaitCondition(() -> viewer.sharing(entry.id));
+      viewer.clear();
+      relay.handshake.countDown();
+      assertFalse(viewer.sharing(entry.id));
+      assertTrue(relay.posts.isEmpty());
+      assertTrue(store.load().get(0).shareable());
+      connectViewer(viewer, relay, store);
+      awaitCondition(() -> viewer.canShare(entry));
+      viewer.offerShare(entry).answer(true);
+      assertNotNull(relay.posts.poll(3, TimeUnit.SECONDS));
+      awaitCondition(() -> !viewer.sharing(entry.id));
+      var failed = store.load().get(0);
+      assertEquals(RecentDeaths.Delivery.FAILED, failed.delivery);
+      assertFalse(viewer.canRetry(death));
+      viewer.retry(death.id);
+      viewer.offerShare(failed).answer(false);
+      assertTrue(relay.posts.isEmpty());
+      viewer.offerShare(failed).answer(true);
+      assertNotNull(relay.posts.poll(3, TimeUnit.SECONDS));
+      awaitCondition(() -> !viewer.sharing(entry.id));
+      assertEquals(RecentDeaths.Delivery.SENT, store.load().get(0).delivery);
+      assertEquals(relay.ids.remove(), relay.ids.remove());
+      assertTrue(relay.posts.isEmpty());
+    } finally {
+      folder.delete();
+    }
+  }
+
   private static void waitForPayloadLimit(ReplayRelay relay, int limit) throws InterruptedException {
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
     while (relay.payloadLimit() != limit && System.nanoTime() < deadline) {
@@ -529,7 +798,7 @@ public class ReplaySharingTest {
     try (ReplayEngine viewer = engine(watchedClips)) {
       viewer.setAutomaticEnabled(true);
       viewer.setAutomaticPaused(true);
-      viewer.setRelayMode(client(stored, uploads, true), endpoint, false, false);
+      viewer.setRelayMode(client(stored, uploads, true), endpoint, false, null);
       assertNull(watchedClips.poll(250, TimeUnit.MILLISECONDS));
       assertFalse(viewer.hasRecentDeaths());
       viewer.onBroadcast(new ChatMessage(null, ChatMessageType.BROADCAST, "",
@@ -566,7 +835,7 @@ public class ReplaySharingTest {
     var stored = new AtomicReference<>(ReplayCodec.encodeForRelay(ReplayFixture.clip(243)));
     var endpoint = HttpUrl.get("https://relay.example.test/events");
     try (ReplayEngine viewer = engine(clips)) {
-      viewer.setRelayMode(client(stored, new AtomicInteger(), true), endpoint, false, false);
+      viewer.setRelayMode(client(stored, new AtomicInteger(), true), endpoint, false, null);
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
       while (!viewer.hasRecentDeaths() && System.nanoTime() < deadline) Thread.sleep(10);
       assertTrue(viewer.hasRecentDeaths());
@@ -750,7 +1019,7 @@ public class ReplaySharingTest {
       try (var viewer = new ReplayEngine(listener(watched), false, clock::get)) {
         viewer.allocationFailed();
         viewer.setAutomaticEnabled(true);
-        viewer.setRelayMode(http, HttpUrl.get("https://relay.example.test/events"), false, false);
+        viewer.setRelayMode(http, HttpUrl.get("https://relay.example.test/events"), false, null);
         if (broadcastFirst) viewer.onBroadcast(broadcast(ChatMessageType.BROADCAST, "HCW Demo"));
         served.countDown();
         assertTrue(advanced.await(4, TimeUnit.SECONDS));
@@ -834,7 +1103,7 @@ public class ReplaySharingTest {
     try (var viewer = new ReplayEngine(listener(played), false, clock::get)) {
       viewer.allocationFailed();
       viewer.setAutomaticEnabled(true);
-      viewer.setRelayMode(http, HttpUrl.get("https://relay.example.test/events"), false, false);
+      viewer.setRelayMode(http, HttpUrl.get("https://relay.example.test/events"), false, null);
       viewer.onBroadcast(broadcast(ChatMessageType.BROADCAST, replay.name));
       assertTrue(oldDelivered.await(3, TimeUnit.SECONDS));
       viewer.setClientRevision(0);
@@ -972,6 +1241,70 @@ public class ReplaySharingTest {
     }
   }
 
+  @Test public void earlyChoiceAndDuplicateDeathSaveOnceAndLateRawAnnouncementPlaysOnce() throws Exception {
+    var folder = new TemporaryFolder();
+    folder.create();
+    var root = Filepath.Unchecked.getRooted(folder.getRoot().toPath());
+    var store = new FavoriteReplays(() -> root);
+    var endpoint = HttpUrl.get("https://relay.example.test/events");
+    var stored = new AtomicReference<byte[]>();
+    var uploads = new AtomicInteger();
+    var viewerUploads = new AtomicInteger();
+    var sender = client(stored, uploads, false);
+    var receiver = client(stored, viewerUploads, true);
+    var watched = new LinkedBlockingQueue<ReplayClip>();
+    try (var shared = engine(new LinkedBlockingQueue<>()); var viewer = engine(watched)) {
+      viewer.setAutomaticEnabled(true);
+      viewer.setRelayMode(receiver, endpoint, false, null);
+      shared.setRelayMode(sender, endpoint, true, store);
+      var loss = new DeathConfirmation();
+      long start = KillCamRuntime.now() - ReplayFixture.DEATH - ReplayClip.AFTER;
+      long fatal = start + ReplayFixture.DEATH;
+      for (int t = 0; t <= ReplayFixture.DEATH + ReplayClip.AFTER; t += 100) {
+        var sample = ReplayFixture.sample(t, 243);
+        sample.name = "Test Hero";
+        sample.rich = true;
+        long time = start + t;
+        if (time == fatal - 100) loss.signal(sample.name, sample.world, DeathConfirmation.Signal.CHOICE, time);
+        if (sample.death) {
+          loss.signal(sample.name, sample.world, DeathConfirmation.Signal.DEATH, time);
+          assertTrue(loss.needsMarker(time));
+          sample.stats = new ReplayStats(1835, 99, null, null, 0, 0);
+        }
+        assertTrue(shared.observe(time, sample));
+        if (sample.death) loss.marked(time);
+        if (time == fatal + 100) {
+          loss.signal(sample.name, sample.world, DeathConfirmation.Signal.DEATH, time);
+          assertFalse(loss.needsMarker(time));
+          assertEquals(fatal, loss.ready(time));
+          assertTrue(shared.confirm(time, loss.ready(time)));
+          loss.confirmed();
+        }
+      }
+      awaitCondition(viewer::hasRecentDeaths);
+      assertTrue(viewer.visibleDeaths().isEmpty());
+      var event = new ChatMessage(null, ChatMessageType.GAMEMESSAGE, "", DeathBroadcastTest.RAW_LOSS, "",
+          (int) (System.currentTimeMillis() / 1000));
+      viewer.onBroadcast(event);
+      viewer.onBroadcast(event);
+      var incoming = watched.poll(4, TimeUnit.SECONDS);
+      assertNotNull(incoming);
+      assertTrue(incoming.fromRelay);
+      assertEquals("Test Hero", incoming.name);
+      assertEquals(ReplayClip.LENGTH, incoming.duration);
+      assertEquals(1, viewer.visibleDeaths().size());
+      assertEquals(1, uploads.get());
+      assertEquals(0, viewerUploads.get());
+      var reopened = new FavoriteReplays(() -> root);
+      assertEquals(1, reopened.load().size());
+      assertEquals("Test Hero", reopened.open(reopened.load().get(0)).name);
+    } finally {
+      sender.dispatcher().executorService().shutdown();
+      receiver.dispatcher().executorService().shutdown();
+      folder.delete();
+    }
+  }
+
   @Test public void sharesTheSameBankValueWithBothViewersAndKeepsTestsLocal() throws Exception {
     HttpUrl endpoint = HttpUrl.get("https://relay.example.test/events");
     AtomicReference<byte[]> stored = new AtomicReference<>();
@@ -988,12 +1321,12 @@ public class ReplaySharingTest {
       shared.setAutomaticEnabled(true);
       viewer.setAutomaticEnabled(true);
       otherViewer.setAutomaticEnabled(true);
-      viewer.setRelayMode(watcher, endpoint, false, false);
-      otherViewer.setRelayMode(watcher, endpoint, false, false);
-      shared.setRelayMode(sender, endpoint, true, true);
+      viewer.setRelayMode(watcher, endpoint, false, null);
+      otherViewer.setRelayMode(watcher, endpoint, false, null);
+      shared.setRelayMode(sender, endpoint, true, null);
       long start = KillCamRuntime.now();
-      assertFalse(viewer.observe(start, ReplayFixture.sample(0, 243)));
-      assertFalse(viewer.confirm(start, start));
+      assertTrue(viewer.observe(start, ReplayFixture.sample(0, 243)));
+      assertTrue(viewer.confirm(start, start));
 
       for (int t = 0; t <= ReplayFixture.DEATH + ReplayClip.AFTER; t += 100) {
         KillCamRuntime.Sample sample = ReplayFixture.sample(t, 243);

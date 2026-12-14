@@ -10,9 +10,9 @@ import se.sandr.killcam.KillCamRuntime.OverheadData;
 import se.sandr.killcam.KillCamRuntime.Sample;
 import se.sandr.killcam.KillCamRuntime.State;
 
-/** Keeps the pre-death buffer and releases real deaths only after RuneLite sees the loss dialog. */
+/** Keeps the pre-death buffer until a local HCW loss has been confirmed. */
 final class ReplayRecorder {
-  private static final long CONFIRM_WINDOW = 60000;
+  static final long CONFIRM_WINDOW = 60000;
   private final Deque<Observation> history = new ArrayDeque<>();
   private final List<ReplayClip.Location> sceneChanges = new ArrayList<>();
   private Observation marker;

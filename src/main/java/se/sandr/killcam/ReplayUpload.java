@@ -12,7 +12,7 @@ final class ReplayUpload {
   private static final int MAX_RETRIES = 2;
 
   final long mode, session;
-  private final UUID id = UUID.randomUUID();
+  private final UUID id;
   private final int total;
   private byte[] bytes;
   private boolean waitingForRelay, reduced;
@@ -21,16 +21,22 @@ final class ReplayUpload {
 
   static ReplayUpload prepare(ReplayClip clip, long mode, long session, ReplayRelay.Capabilities known)
       throws IOException {
+    return prepare(clip, mode, session, known, UUID.randomUUID());
+  }
+
+  static ReplayUpload prepare(ReplayClip clip, long mode, long session, ReplayRelay.Capabilities known, UUID id)
+      throws IOException {
     if (known != null && clip.pkVictim != null && !known.pk) throw new IOException("Relay lacks PK support");
     // Only complete deaths have a legacy fallback before the first handshake.
     boolean wait = known == null && (clip.pkVictim != null || clip.availableFrom > 0);
     int limit = known != null ? known.limit : wait ? ReplayCodec.LIMIT : ReplayCodec.LEGACY_RELAY_LIMIT;
     byte[] filtered = ReplayCodec.encodeForRelay(clip, wait || known != null && known.pvp, limit,
         wait || known != null && known.rich);
-    return new ReplayUpload(mode, session, clip.archiveTotalLevel, filtered, wait);
+    return new ReplayUpload(mode, session, clip.archiveTotalLevel, filtered, wait, id);
   }
 
-  private ReplayUpload(long mode, long session, int total, byte[] bytes, boolean wait) {
+  private ReplayUpload(long mode, long session, int total, byte[] bytes, boolean wait, UUID id) {
+    this.id = id;
     this.mode = mode;
     this.session = session;
     this.total = total;

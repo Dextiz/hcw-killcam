@@ -304,6 +304,64 @@ public class ReplayReleaseTest {
     return null;
   }
 
+  @Test public void sidebarOffersShareOnlyForTheCurrentViewersPrivateDeath() throws Exception {
+    var folder = new org.junit.rules.TemporaryFolder();
+    folder.create();
+    var root = net.runelite.client.util.Filepath.Unchecked.getRooted(folder.getRoot().toPath());
+    var favorites = new FavoriteReplays(() -> root);
+    AtomicInteger posts = new AtomicInteger();
+    var http = new OkHttpClient.Builder().addInterceptor(chain -> {
+      var request = chain.request();
+      if ("POST".equals(request.method())) posts.incrementAndGet();
+      return new Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+          .code(204).header("HCW-Cursor", "0").message("OK").body(ResponseBody.create(null, new byte[0])).build();
+    }).build();
+    try (var engine = new ReplayEngine(new Listener())) {
+      engine.setRelayMode(http, HttpUrl.get("https://relay.example.test/events"), false, favorites);
+      engine.setClientRevision(243);
+      ReplayClip clip = detailed(ReplayFixture.clip(243));
+      var death = new RecentDeaths.Death(java.util.UUID.randomUUID(), clip, ReplayCodec.encode(clip),
+          123456, Long.MAX_VALUE, true, true);
+      var entry = favorites.save(death);
+      var failed = favorites.updateOwnDelivery(entry, RecentDeaths.Delivery.FAILED);
+      var sent = favorites.updateOwnDelivery(failed, RecentDeaths.Delivery.SENT);
+      SwingUtilities.invokeAndWait(() -> {
+        ReplayHistoryPanel panel = new ReplayHistoryPanel(engine, favorites, null, null, null,
+            demo -> {}, () -> false, hidden -> {});
+        try {
+          engine.localPlayerName("Other");
+          panel.ownDeathSaved(entry);
+          assertNull(visibleText(panel, "Share"));
+          engine.localPlayerName(clip.name);
+          panel.ownDeathSaved(entry);
+          assertNotNull(visibleText(panel, "Uploads · Viewer only"));
+          assertNotNull(visibleText(panel, "★"));
+          assertNotNull(visibleText(panel, " · Local only"));
+          assertNotNull(visibleText(panel, "Share"));
+          assertNull(visibleText(panel, "Try again"));
+          String warning = ReplayHistoryPanel.shareWarning(entry, false);
+          for (String phrase : List.of(clip.name, "character name", "IP address", "24 hours", "Viewer only"))
+            assertTrue(warning.contains(phrase));
+          panel.ownDeathSaved(failed);
+          assertNotNull(visibleText(panel, " · Failed"));
+          assertNotNull(visibleText(panel, "Try again"));
+          assertNull(visibleText(panel, "Share"));
+          panel.ownDeathSaved(sent);
+          assertNull(visibleText(panel, "Try again"));
+          assertNull(visibleText(panel, "Share"));
+          assertNotNull(visibleText(panel, " · Shared"));
+          assertEquals(0, posts.get());
+        } finally {
+          panel.close();
+        }
+      });
+    } finally {
+      http.dispatcher().executorService().shutdownNow();
+      http.connectionPool().evictAll();
+      folder.delete();
+    }
+  }
+
   @Test public void devPreviewNeverQueuesAReplayOrRevivesAnUpload() throws Exception {
     try (ReplayEngine engine = new ReplayEngine(new Listener())) {
       SwingUtilities.invokeAndWait(() -> {
@@ -311,12 +369,12 @@ public class ReplayReleaseTest {
             demo -> {}, () -> false, hidden -> {});
         try {
           assertNotNull(visibleText(panel, "Uploads · Local only"));
-          assertNull(visibleText(panel, "Retry upload"));
+          assertNull(visibleText(panel, "Try again"));
           panel.addUploadPreview(() -> {});
           for (RecentDeaths.Delivery state : RecentDeaths.Delivery.values())
             assertNotNull(visibleText(panel, " · " + state.label));
-          ((JButton) visibleText(panel, "Retry upload")).doClick(0);
-          assertNull(visibleText(panel, "Retry upload"));
+          ((JButton) visibleText(panel, "Try again")).doClick(0);
+          assertNull(visibleText(panel, "Try again"));
           assertNull(visibleText(panel, " · Failed"));
           assertTrue(engine.visibleDeaths().isEmpty());
           assertNull(engine.archive());
@@ -342,7 +400,7 @@ public class ReplayReleaseTest {
           .code(status).message("Mock").body(ResponseBody.create(null, new byte[0])).build();
     }).build();
     try (ReplayEngine engine = new ReplayEngine(new Listener())) {
-      engine.setRelayMode(client, HttpUrl.get("https://relay.example.test/events"), true, true);
+      engine.setRelayMode(client, HttpUrl.get("https://relay.example.test/events"), true, null);
       assertEquals("Sharing on", engine.uploadMode());
       record(engine);
       String id = posts.poll(4, TimeUnit.SECONDS);

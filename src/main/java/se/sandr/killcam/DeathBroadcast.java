@@ -18,12 +18,15 @@ final class DeathBroadcast {
       Pattern.CASE_INSENSITIVE);
   private static final Pattern KILLED = Pattern.compile(
       "^" + NAME + LEVEL + " was killed(?:[ .!].*)?$", Pattern.CASE_INSENSITIVE);
+  private static final Pattern ORANGE = Pattern.compile("^@mes_hl_ora@\\s*", Pattern.CASE_INSENSITIVE);
   private static final Pattern CHAT_TIME = Pattern.compile("^\\[?\\d{1,2}:\\d{2}(?::\\d{2})?\\]?\\s+");
 
   static String plain(String line) {
     if (line == null) return "";
     String text = Text.removeTags(line).replace('\u00a0', ' ').strip();
-    return CHAT_TIME.matcher(text).replaceFirst("");
+    // RuneLite can expose the game's leading colour token before converting it to a <col> tag.
+    text = CHAT_TIME.matcher(text).replaceFirst("");
+    return ORANGE.matcher(text).replaceFirst("");
   }
 
   static String player(String plainLine) {
@@ -70,6 +73,11 @@ final class DeathBroadcast {
         || (event.getName() != null && !event.getName().isBlank())
         || (event.getSender() != null && !event.getSender().isBlank())) return null;
     return plain(event.getMessage());
+  }
+
+  // Replayed chat history must not confirm or display a new loss.
+  static boolean fresh(ChatMessage event, long nowMillis) {
+    return Math.abs(nowMillis / 1000 - event.getTimestamp()) <= 15;
   }
 
   static String announcedPlayer(ChatMessage event) {

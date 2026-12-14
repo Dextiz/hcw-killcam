@@ -23,7 +23,7 @@ public interface KillCamConfig extends Config {
   @ConfigItem(
       keyName = SHARING_KEY,
       name = "Death Replay Sharing",
-      description = "Share confirmed HCW deaths and your announced PKs. "
+      description = "Keep your HCW deaths locally and share them and your announced PKs automatically. "
           + "Replays include names from the announcement, gear, location and gameplay. Your death can include a bank estimate.",
       warning = RELAY_WARNING,
       position = 3)
@@ -34,7 +34,7 @@ public interface KillCamConfig extends Config {
   @ConfigItem(
       keyName = VIEWER_ONLY_KEY,
       name = "Viewer only",
-      description = "Watch other players’ replays from the relay without capturing or sharing your own gameplay.",
+      description = "Watch shared replays. Your HCW deaths stay on this device until you remove them. Sharing requires confirmation.",
       warning = RELAY_WARNING,
       position = 4)
   default boolean viewerOnly() {
