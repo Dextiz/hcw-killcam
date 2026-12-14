@@ -119,9 +119,7 @@ final class ReplayCodec {
 
   private static void shareCrowd(ReplayClip source, ReplayClip shared, Map<String, Integer> fighters,
       int limit, int stride, Map<Integer, Integer> npcKeys) {
-    Map<Integer, Integer> looks = new HashMap<>();
-    for (int i = 0; i < shared.looks.size(); i++) looks.put(source.looks.indexOf(shared.looks.get(i)), i);
-    boolean visible = false;
+    Map<Integer, Integer> looks = sharedLookIndices(source, shared);
     for (int i = 0; i < source.crowd.frames.size(); i++) {
       ReplayCrowd.Frame frame = source.crowd.frames.get(i);
       if (i % stride != 0 && i + 1 < source.crowd.frames.size() && frame.time != ReplayClip.BEFORE
@@ -147,9 +145,7 @@ final class ReplayCodec {
           members.add(new ReplayCrowd.Member(id, ~look, member.actor));
         }
       }
-      if (!members.isEmpty() || visible)
-        shared.crowd.frames.add(new ReplayCrowd.Frame(frame.time, members.toArray(new ReplayCrowd.Member[0])));
-      visible = !members.isEmpty();
+      shared.crowd.addVisibleFrame(frame.time, members);
     }
   }
 
@@ -161,7 +157,18 @@ final class ReplayCodec {
     check(rich || clip.availableFrom == 0, "partial replay requires version 15");
     boolean compatible = (rich || !clip.rich) && (pvp || clip.crowd.empty());
     if (compatible && payload.length <= budget) return payload;
-    byte[] bytes = compactShared(clip, budget, rich && clip.rich, pvp);
+    return reduced(clip, budget, rich && clip.rich, pvp);
+  }
+
+  // An HTTP 413 retry can only remove detail from the already negotiated public track.
+  static byte[] reduceUpload(byte[] payload, int budget) throws IOException {
+    ReplayClip clip = decode(payload);
+    check(validRelayPayload(clip) && budget > 0 && budget < payload.length, "invalid reduced upload");
+    return reduced(clip, budget, clip.rich, !clip.crowd.empty());
+  }
+
+  private static byte[] reduced(ReplayClip clip, int budget, boolean rich, boolean pvp) throws IOException {
+    byte[] bytes = compactShared(clip, budget, rich, pvp);
     check(bytes != null, "replay exceeds the relay budget");
     return bytes;
   }
@@ -179,17 +186,14 @@ final class ReplayCodec {
       copy.rich = copy.localMotion = copy.publicTrack = rich;
       copy.availableFrom = clip.availableFrom;
       if (pvp && (stride == 1 || rich && stride <= 8)) {
-        Map<Integer, Integer> looks = new HashMap<>();
-        for (int i = 0; i < copy.looks.size(); i++) looks.put(clip.looks.indexOf(copy.looks.get(i)), i);
-        boolean any = false;
+        Map<Integer, Integer> looks = sharedLookIndices(clip, copy);
         for (ReplayCrowd.Frame frame : clip.crowd.frames) {
           List<ReplayCrowd.Member> players = new ArrayList<>();
           for (ReplayCrowd.Member actor : frame.members) {
             if (actor.model < 0 && (stride == 1 || actor.key == 0)) players.add(new ReplayCrowd.Member(actor.key,
                 ~shareLook(clip, copy, looks, ~actor.model), actor.actor));
           }
-          if (!players.isEmpty()) any = true;
-          if (any) copy.crowd.frames.add(new ReplayCrowd.Frame(frame.time, players.toArray(new ReplayCrowd.Member[0])));
+          copy.crowd.addVisibleFrame(frame.time, players);
         }
       }
       byte[] bytes = fitRelay(copy, budget);
@@ -258,6 +262,12 @@ final class ReplayCodec {
     return state.npc == null ? -1 : state.npc.id;
   }
 
+  private static Map<Integer, Integer> sharedLookIndices(ReplayClip source, ReplayClip shared) {
+    Map<Integer, Integer> indices = new HashMap<>();
+    for (int i = 0; i < shared.looks.size(); i++) indices.put(source.looks.indexOf(shared.looks.get(i)), i);
+    return indices;
+  }
+
   private static int shareLook(ReplayClip clip, ReplayClip shared, Map<Integer, Integer> indices, int index) {
     return indices.computeIfAbsent(index, original -> {
       int next = shared.looks.size();
@@ -268,7 +278,6 @@ final class ReplayCodec {
 
   private static void shareFighters(ReplayClip clip, ReplayClip shared, Map<Integer, Integer> looks,
       Map<String, Integer> fighters, int count) {
-    boolean visible = false;
     for (ReplayCrowd.Frame frame : clip.crowd.frames) {
       List<ReplayCrowd.Member> members = new ArrayList<>();
       boolean[] included = new boolean[count];
@@ -279,9 +288,7 @@ final class ReplayCodec {
         members.add(new ReplayCrowd.Member(index, ~look, member.actor));
         included[index] = true;
       }
-      if (!members.isEmpty() || visible)
-        shared.crowd.frames.add(new ReplayCrowd.Frame(frame.time, members.toArray(new ReplayCrowd.Member[0])));
-      visible = !members.isEmpty();
+      shared.crowd.addVisibleFrame(frame.time, members);
     }
     if (!shared.crowd.frames.isEmpty()) {
       for (ReplayCrowd.Shot shot : clip.crowd.shots) {

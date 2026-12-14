@@ -18,7 +18,9 @@ import java.util.function.Supplier;
 import net.runelite.api.Animation;
 import net.runelite.api.Client;
 import net.runelite.api.DynamicObject;
+import net.runelite.api.Model;
 import net.runelite.api.NPC;
+import net.runelite.api.Renderable;
 import net.runelite.api.NPCComposition;
 import net.runelite.api.ObjectComposition;
 import net.runelite.api.PlayerComposition;
@@ -70,6 +72,54 @@ public class ReplayObjectsTest {
     wall.set(null);
     capture.changed(closed);
     assertEquals(List.of(Prop.absent(first.key)), capture.sample(client, view, point, 0, world));
+  }
+
+  @Test public void detectsSilentAnimationChangesAndReusesUnchangedProps() {
+    WorldPoint world = new WorldPoint(3220, 3221, 0);
+    LocalPoint point = new LocalPoint(20 * 128 + 64, 21 * 128 + 64, 0);
+    AtomicInteger reads = new AtomicInteger(), frame = new AtomicInteger(1);
+    var animation = stub(Animation.class, Map.of("getId", () -> 32));
+    var dynamic = stub(DynamicObject.class, Map.of("getAnimation", () -> animation, "getAnimFrame", frame::get));
+    var model = new AtomicReference<Renderable>(stub(Model.class, Map.of()));
+    var tiles = new Tile[1][48][48];
+    for (int i = 0; i < 2; i++) {
+      int id = i;
+      var wall = stub(WallObject.class, Map.of("getId", () -> 200 + id, "getConfig", () -> 0,
+          "getLocalLocation", () -> point, "getZ", () -> -176, "getRenderable1", () -> {
+            reads.incrementAndGet();
+            return id == 0 ? dynamic : model.get();
+          }));
+      tiles[0][20 + i][21] = stub(Tile.class, Map.of("getWallObject", () -> wall));
+    }
+    var scene = stub(Scene.class, Map.of("getTiles", () -> tiles));
+    var view = stub(WorldView.class, Map.of("getScene", () -> scene, "getBaseX", () -> 3200,
+        "getBaseY", () -> 3200));
+    var client = stub(Client.class, Map.of());
+    var capture = new ReplayObjectsCapture();
+    var initial = capture.sample(client, view, point, 0, world);
+    assertEquals(1, initial.size());
+    reads.set(0);
+    assertSame(initial, capture.sample(client, view, point, 0, world));
+    assertEquals(2, reads.get());
+
+    model.set(dynamic); // no spawn or change event
+    var both = capture.sample(client, view, point, 0, world);
+    assertEquals(2, both.size());
+    assertSame(initial.get(0), both.get(0));
+    reads.set(0);
+    assertSame(both, capture.sample(client, view, point, 0, world));
+    assertEquals(2, reads.get());
+    frame.set(8);
+    var moved = capture.sample(client, view, point, 0, world);
+    assertEquals(8, moved.get(1).frame);
+    assertEquals(1, both.get(1).frame);
+    model.set(null);
+    var removed = capture.sample(client, view, point, 0, world);
+    assertSame(moved.get(0), removed.get(0));
+    assertEquals(Prop.absent(moved.get(1).key), removed.get(1));
+    assertSame(removed, capture.sample(client, view, point, 0, world));
+    capture.reset();
+    assertEquals(1, capture.sample(client, view, point, 0, world).size());
   }
 
   @Test public void changingOneWallDoesNotReadUnchangedTiles() {

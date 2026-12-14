@@ -226,10 +226,6 @@ final class ReplayRelay implements AutoCloseable {
     }
   }
 
-  synchronized boolean publish(byte[] bytes, int totalLevel, IntConsumer result) {
-    return publish(bytes, totalLevel, UUID.randomUUID(), result);
-  }
-
   synchronized void cancelUploads() {
     uploads.clear();
     if (sending != null) sending.cancel();

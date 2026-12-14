@@ -139,7 +139,7 @@ public class ReplayReleaseTest {
       KillCamRuntime.Sample sample = ReplayFixture.sample(i, 243);
       sample.rich = true;
       sample.crowd = new ReplayCrowd.Observation[] {
-        new ReplayCrowd.Observation(17, -1, sample.look, sample.state.actor, i > 7600 ? "Someone" : null)
+        new ReplayCrowd.Observation(17, -1, sample.look, sample.state.actor, i > 7600 ? "Someone" : null, i)
       };
       recorder.sample(i, sample);
     }
@@ -154,6 +154,82 @@ public class ReplayReleaseTest {
     assertNull(recent.latest(null, 243, 5000));
     assertNull(recent.get(entry.id, 5000));
     assertEquals(List.of(), recent.visibleDeaths(5000));
+  }
+
+  @Test public void compactTracksKeepOneDisappearanceAndTheNextArrival() throws Exception {
+    ReplayClip rich = ReplayCodec.decode(ReplayCodec.encodeForRelay(
+        detailed(ReplayFixture.multiPvpClip(243)), true, 20480, true));
+    ReplayCrowd.Member player = rich.crowd.frames.stream().flatMap(f -> Arrays.stream(f.members))
+        .filter(m -> m.model < 0).findFirst().orElseThrow();
+    ReplayCrowd.Member npc = new ReplayCrowd.Member(30, 260, player.actor);
+    rich.crowd.frames.clear();
+    for (int i = 0; i < 10; i++) {
+      ReplayCrowd.Member actor = i == 2 || i == 6 ? player : npc;
+      rich.crowd.frames.add(new ReplayCrowd.Frame(i * 100, new ReplayCrowd.Member[]{actor}));
+    }
+    ReplayClip compact = ReplayCodec.decode(ReplayCodec.legacyCopy(rich, 8192));
+    assertArrayEquals(new int[]{200, 300, 600, 700},
+        compact.crowd.frames.stream().mapToInt(f -> f.time).toArray());
+    assertEquals(0, compact.crowd.frames.get(compact.crowd.frameAt(550)).members.length);
+    assertEquals(1, compact.crowd.frames.get(compact.crowd.frameAt(600)).members.length);
+    assertEquals(0, compact.crowd.frames.get(compact.crowd.frameAt(900)).members.length);
+  }
+
+  @Test public void oversizedLocalDeathRetainsItsClipWhenFirstFrameRunsOutOfMemory() throws Exception {
+    AtomicLong clock = new AtomicLong();
+    var loading = new LinkedBlockingQueue<ReplayEngine.Assets>();
+    var opened = new LinkedBlockingQueue<String>();
+    var attempts = new AtomicInteger();
+    var raw = new LinkedBlockingQueue<ReplayClip>();
+    var notices = new LinkedBlockingQueue<String>();
+    var listener = new Listener() {
+      @Override public void notice(String notice) { notices.add(notice); }
+      @Override public void loadAssets(ReplayEngine.Assets assets, CacheRequest request, ReplayClip clip) {
+        attempts.incrementAndGet();
+        raw.add(clip);
+        loading.add(assets);
+      }
+      @Override public void open(int id, ReplayClip clip, boolean cached) { opened.add(clip.name); }
+    };
+    try (var engine = new ReplayEngine(listener, false, clock::get)) {
+      engine.setAutomaticEnabled(true);
+      var random = new java.util.Random(117);
+      long end = KillCamRuntime.now(), death = end - ReplayClip.AFTER;
+      for (int t = 0; t <= ReplayFixture.DEATH + ReplayClip.AFTER; t += 100) {
+        var sample = ReplayFixture.sample(t, 243);
+        sample.rich = true;
+        var props = new java.util.ArrayList<ReplayArena.Prop>();
+        for (int i = 0; i < ReplayArena.MAX_PROPS; i++) {
+          int x = 3216 + i % 16, y = 3217 + i / 16;
+          var key = new ReplayArena.PropKey(x, y, 1000 + i, 10);
+          props.add(new ReplayArena.Prop(key, 1000 + i, x * 128 + random.nextInt(128),
+              y * 128 + random.nextInt(128), random.nextInt(1024), random.nextInt(2048),
+              random.nextInt(1024), random.nextInt(128)));
+        }
+        sample.arena = new ReplayArena.Snapshot(List.of(), List.of(), List.of(), props);
+        assertTrue(engine.observe(death - ReplayFixture.DEATH + t, sample));
+      }
+      assertTrue(engine.confirm(end, death));
+      var first = loading.poll(5, TimeUnit.SECONDS);
+      assertNotNull(first);
+      var original = raw.remove();
+      assertTrue(assertThrows(IOException.class, () -> ReplayCodec.encode(original))
+          .getMessage().contains("size limit"));
+      assertTrue(engine.visibleDeaths().isEmpty());
+      first.exhausted();
+      // Wait until the worker has released the scene and scheduled its retry.
+      assertEquals(ReplayEngine.LOW_MEMORY_NOTICE, notices.poll(3, TimeUnit.SECONDS));
+      clock.set(4999);
+      assertNull(loading.poll(100, TimeUnit.MILLISECONDS));
+      clock.set(5000);
+      var second = loading.poll(3, TimeUnit.SECONDS);
+      assertNotNull(second);
+      assertSame(original, raw.remove());
+      ReplayFixture.loadPlayer(second);
+      assertTrue(second.ready());
+      assertEquals("HCW Demo", opened.poll(3, TimeUnit.SECONDS));
+      assertEquals(2, attempts.get());
+    }
   }
 
   @Test public void richPkPreservesSubjectWithNoBank() throws Exception {

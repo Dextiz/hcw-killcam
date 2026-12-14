@@ -74,7 +74,7 @@ public class ReplaySharingTest {
       if (time <= death) {
         sample.crowd = new ReplayCrowd.Observation[] {
             new ReplayCrowd.Observation(12, -1, sample.look, sample.state.actor),
-            new ReplayCrowd.Observation(25, -1, gear, sample.state.npc.actor, "PK Fighter"),
+            new ReplayCrowd.Observation(25, -1, gear, sample.state.npc.actor, "PK Fighter", time),
             new ReplayCrowd.Observation(33, 260, null, sample.state.npc.actor)
         };
         if (time == death - 300)
@@ -277,7 +277,7 @@ public class ReplaySharingTest {
       throws InterruptedException {
     long end = KillCamRuntime.now(), start = end - ReplayClip.AFTER - ReplayFixture.DEATH;
     for (int t = pk ? 0 : ReplayFixture.DEATH - 1000; t <= ReplayFixture.DEATH + ReplayClip.AFTER; t += 100) {
-      var sample = pk ? ReplayFixture.pkSample(t, 243) : ReplayFixture.sample(t, 243);
+      var sample = pk ? ReplayFixture.pkSample(t, 243, start + t) : ReplayFixture.sample(t, 243);
       sample.rich = true;
       assertTrue(sender.observe(start + t, sample, pk && t == ReplayFixture.DEATH ? "Mega Hard" : null));
     }
@@ -327,6 +327,90 @@ public class ReplaySharingTest {
         else assertEquals(RecentDeaths.Delivery.PRIVATE, death.delivery);
       }
     }
+  }
+
+  @Test public void handshakeDeadlineWinsEvenIfReplyArrivedBetweenWorkerTicks() throws Exception {
+    ReplayClip clip = ReplayFixture.pkClip(243);
+    clip.rich = clip.localMotion = true;
+    var request = new okhttp3.Request.Builder().url("https://relay.example.test/events").build();
+    var response = new Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+        .code(204).message("OK").header("HCW-Rich", "1").header("HCW-PK", "1").build();
+    var known = new ReplayRelay.Capabilities(response);
+    for (long elapsed : new long[]{29_999, 30_000, 30_001}) {
+      ReplayUpload upload = ReplayUpload.prepare(clip, 3, 5, null);
+      upload.begin(1000);
+      assertEquals(ReplayUpload.Action.WAIT, upload.next(null, 30_900));
+      assertEquals(elapsed < 30_000 ? ReplayUpload.Action.SEND : ReplayUpload.Action.FAILED,
+          upload.next(known, 1000 + elapsed));
+      if (elapsed >= 30_000) {
+        upload.begin(32_000);
+        assertEquals(ReplayUpload.Action.SEND, upload.next(known, 32_000));
+      }
+    }
+  }
+
+  @Test public void modeChangeRevokesRetryWithoutRewritingFailedStatus() throws Exception {
+    AtomicLong clock = new AtomicLong();
+    try (var relay = new DelayedRelay(true);
+         ReplayEngine sender = new ReplayEngine(listener(new LinkedBlockingQueue<>()), false, clock::get)) {
+      relay.connect(sender, true);
+      var death = recordWhileNegotiating(sender, false);
+      clock.set(30_001);
+      awaitCondition(() -> sender.canRetry(death));
+      relay.connect(sender, false);
+      awaitCondition(() -> death.upload == null);
+      relay.handshake.countDown();
+      sender.retry(death.id);
+      assertNull(relay.posts.poll(350, TimeUnit.MILLISECONDS));
+      assertEquals(RecentDeaths.Delivery.FAILED, death.delivery);
+      assertFalse(sender.canRetry(death));
+    }
+  }
+
+  @Test public void uploadRetriesOnlyTransientFailuresAndStopsAfterTwo() throws Exception {
+    ReplayUpload upload = ReplayUpload.prepare(ReplayFixture.clip(243), 1, 1, null);
+    for (int status : new int[]{0, 408, 429, 500, 502, 599}) {
+      upload.begin(0);
+      assertEquals(ReplayUpload.Action.RETRY_LATER, upload.response(status));
+      assertEquals(ReplayUpload.Action.RETRY_LATER, upload.response(status));
+      assertEquals(ReplayUpload.Action.FAILED, upload.response(status));
+    }
+    upload.begin(0);
+    assertEquals(ReplayUpload.Action.REJECTED, upload.response(403));
+    assertEquals(ReplayUpload.Action.REJECTED, upload.response(200));
+    assertEquals(ReplayUpload.Action.SENT, upload.response(204));
+  }
+
+  @Test public void reusingACrowdSampleCannotExtendTheSevenSecondCombatWindow() {
+    long death = ReplayFixture.DEATH;
+    long start = death - ReplayClip.BEFORE;
+    for (long at : new long[]{start - 50, start - 1, start, start + 10}) {
+      ReplayRecorder recorder = new ReplayRecorder();
+      // A new game event references the same 100 ms crowd snapshot.
+      var first = ReplayFixture.pkSample(0, 243, at);
+      recorder.sample(at, first);
+      var reused = ReplayFixture.sample(0, 243);
+      reused.crowd = first.crowd;
+      recorder.sample(start + 20, reused);
+      var announcement = ReplayFixture.sample(0, 243);
+      assertEquals(at >= start, recorder.forkForPk(death, announcement, "Mega Hard") != null);
+    }
+  }
+
+  @Test public void staleFighterCannotUnlockPlayerTracksForTheVictim() throws Exception {
+    ReplayRecorder recorder = new ReplayRecorder();
+    for (int t = 0; t <= ReplayFixture.DEATH + ReplayClip.AFTER; t += 100) {
+      var sample = ReplayFixture.sample(t, 243);
+      sample.rich = true;
+      if (t == 600) sample.crowd = ReplayFixture.pkSample(t, 243, 550).crowd;
+      recorder.sample(t, sample);
+    }
+    recorder.nameKiller(ReplayFixture.DEATH, "HCW Demo", "Mega Hard");
+    recorder.confirm(ReplayFixture.DEATH, ReplayFixture.DEATH);
+    ReplayClip local = recorder.finish(ReplayFixture.DEATH + ReplayClip.AFTER);
+    assertFalse(local.crowd.empty());
+    assertTrue(local.combatants.isEmpty());
+    assertTrue(ReplayCodec.decode(ReplayCodec.encodeForRelay(local, true, 20480, true)).crowd.empty());
   }
 
   @Test public void handshakeTimeoutAllowsManualRetryButNoAutomaticLatePost() throws Exception {

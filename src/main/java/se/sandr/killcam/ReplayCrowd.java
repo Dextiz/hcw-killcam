@@ -18,22 +18,34 @@ final class ReplayCrowd {
 
   boolean empty() { return frames.isEmpty() && shots.isEmpty(); }
 
+  // One empty frame ends the previous group. Further empty frames carry no change.
+  void addVisibleFrame(int time, List<Member> visible) {
+    if (visible.isEmpty() && (frames.isEmpty() || frames.get(frames.size() - 1).members.length == 0)) return;
+    frames.add(new Frame(time, visible.toArray(new Member[0])));
+  }
+
   static final class Observation {
     final int key, npc;
     final CacheRequest.Look look;
     final ActorData actor;
     final String combatant;
+    final long observedAt;
 
     Observation(int key, int npc, CacheRequest.Look look, ActorData actor) {
-      this(key, npc, look, actor, null);
+      this(key, npc, look, actor, null, Long.MIN_VALUE);
     }
 
-    Observation(int key, int npc, CacheRequest.Look look, ActorData actor, String combatant) {
+    Observation(int key, int npc, CacheRequest.Look look, ActorData actor, String combatant, long observedAt) {
       this.key = key;
       this.npc = npc;
       this.look = look;
       this.actor = actor;
       this.combatant = combatant;
+      this.observedAt = observedAt;
+    }
+
+    boolean foughtBetween(long start, long end) {
+      return combatant != null && observedAt >= start && observedAt <= end;
     }
   }
 

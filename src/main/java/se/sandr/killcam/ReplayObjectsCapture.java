@@ -34,6 +34,7 @@ final class ReplayObjectsCapture {
   private final Map<Integer, Boolean> doorIds = new HashMap<>();
   private final Set<PropKey> tracked = new LinkedHashSet<>();
   private Map<PropKey, List<Part>> nearby = Map.of();
+  private final List<Part> probes = new ArrayList<>(), watched = new ArrayList<>();
   private List<Prop> currentProps = List.of();
   private Scene scene;
   private WorldPoint center;
@@ -43,6 +44,8 @@ final class ReplayObjectsCapture {
 
   void reset() {
     tracked.clear();
+    probes.clear();
+    watched.clear();
     nearby = Map.of();
     currentProps = List.of();
     scene = null;
@@ -88,27 +91,59 @@ final class ReplayObjectsCapture {
       baseX = view.getBaseX();
       baseY = view.getBaseY();
     }
-    if (rescan || !changedTiles.isEmpty() || center == null || center.distanceTo(world) > 4)
+    if (rescan || !changedTiles.isEmpty() || center == null || center.distanceTo(world) > 4) {
       refresh(client, view, position, plane, world);
-    for (Map.Entry<PropKey, List<Part>> entry : nearby.entrySet()) {
-      if (tracked.size() >= ReplayArena.MAX_PROPS) break;
-      for (Part part : entry.getValue()) {
-        if (part.renderable() instanceof DynamicObject) {
-          tracked.add(entry.getKey());
-          break;
+      indexParts();
+    }
+    // Static objects can start animating without a spawn event. Keep checking those references,
+    // but read each already tracked model only once when sampling its state.
+    int count = tracked.size();
+    for (int i = 0; i < probes.size(); i++) {
+      Part part = probes.get(i);
+      if (part.startedAnimating()) {
+        track(part.key);
+        if (tracked.size() == ReplayArena.MAX_PROPS) break;
+      }
+    }
+    if (count != tracked.size()) indexParts();
+
+    // A snapshot can outlive this tick. Reuse unchanged immutable props and copy on first change.
+    int size = watched.size();
+    List<Prop> next = null;
+    for (int i = 0; i < size; i++) {
+      Prop old = i < currentProps.size() ? currentProps.get(i) : null;
+      Prop prop = watched.get(i).state(client, baseX, baseY, old);
+      if (next == null && prop != old) {
+        next = new ArrayList<>(size);
+        for (int j = 0; j < i; j++) next.add(currentProps.get(j));
+      }
+      if (next != null) next.add(prop);
+    }
+    if (next != null) currentProps = List.copyOf(next);
+    else if (size < currentProps.size()) currentProps = List.copyOf(currentProps.subList(0, size));
+    return currentProps;
+  }
+
+  private void indexParts() {
+    probes.clear();
+    watched.clear();
+    if (tracked.size() < ReplayArena.MAX_PROPS) {
+      for (Map.Entry<PropKey, List<Part>> entry : nearby.entrySet()) {
+        if (!tracked.contains(entry.getKey())) {
+          List<Part> parts = entry.getValue();
+          for (int i = 0; i < parts.size(); i++) probes.add(parts.get(i));
         }
       }
     }
-    List<Prop> props = new ArrayList<>();
     for (PropKey key : tracked) {
       List<Part> parts = nearby.get(key);
-      if (parts == null) props.add(Prop.absent(key));
-      else for (Part part : parts) props.add(part.state(client, key, baseX, baseY));
-      if (props.size() >= ReplayArena.MAX_PROPS) break;
+      if (parts == null) watched.add(new Part(key, null, 0, 0));
+      else for (Part part : parts) {
+        watched.add(part);
+        if (watched.size() == ReplayArena.MAX_PROPS) return;
+      }
+      if (watched.size() == ReplayArena.MAX_PROPS) return;
     }
-    if (props.size() > ReplayArena.MAX_PROPS) props.subList(ReplayArena.MAX_PROPS, props.size()).clear();
-    if (!props.equals(currentProps)) currentProps = List.copyOf(props);
-    return currentProps;
   }
 
   private void refresh(Client client, WorldView view, LocalPoint position, int plane, WorldPoint world) {
@@ -163,29 +198,42 @@ final class ReplayObjectsCapture {
     if (tiles == null || plane < 0 || plane >= tiles.length || tiles[plane] == null) return result;
     Tile[][] level = tiles[plane];
     int sx = point.getSceneX(), sy = point.getSceneY();
-    for (int x = Math.max(0, sx - RANGE); x < level.length && x <= sx + RANGE; x++) {
-      for (int y = Math.max(0, sy - RANGE); y < level[x].length && y <= sy + RANGE; y++) {
-        if (changed != null && !changed.get(index(x - sx, y - sy))) continue;
-        Tile tile = level[x][y];
-        if (tile == null) continue;
-        int wx = view.getBaseX() + x, wy = view.getBaseY() + y;
-        WallObject wall = tile.getWallObject();
-        if (wall != null) put(result, wx, wy, wall, wall.getConfig(), wall.getRenderable2() != null);
-        DecorativeObject decoration = tile.getDecorativeObject();
-        if (decoration != null) {
-          put(result, wx, wy, decoration, decoration.getConfig(), decoration.getRenderable2() != null);
-        }
-        GroundObject ground = tile.getGroundObject();
-        if (ground != null) put(result, wx, wy, ground, ground.getConfig(), false);
-        GameObject[] objects = tile.getGameObjects();
-        if (objects == null) continue;
-        for (GameObject object : objects) {
-          if (object != null && object.getSceneMinLocation().getX() == x && object.getSceneMinLocation().getY() == y)
-            put(result, wx, wy, object, object.getConfig(), false);
-        }
+    int baseX = view.getBaseX(), baseY = view.getBaseY();
+    if (changed != null) {
+      int width = 2 * RANGE + 1;
+      for (int bit = changed.nextSetBit(0); bit >= 0; bit = changed.nextSetBit(bit + 1)) {
+        int x = sx - RANGE + bit / width, y = sy - RANGE + bit % width;
+        if (x >= 0 && x < level.length && level[x] != null && y >= 0 && y < level[x].length)
+          scanTile(result, level[x][y], x, y, baseX + x, baseY + y);
+      }
+    } else {
+      for (int x = Math.max(0, sx - RANGE); x < level.length && x <= sx + RANGE; x++) {
+        if (level[x] == null) continue;
+        for (int y = Math.max(0, sy - RANGE); y < level[x].length && y <= sy + RANGE; y++)
+          scanTile(result, level[x][y], x, y, baseX + x, baseY + y);
       }
     }
     return result;
+  }
+
+  private static void scanTile(Map<PropKey, List<Part>> result, Tile tile, int x, int y, int wx, int wy) {
+    if (tile == null) return;
+    WallObject wall = tile.getWallObject();
+    if (wall != null) put(result, wx, wy, wall, wall.getConfig(), wall.getRenderable2() != null);
+    DecorativeObject decoration = tile.getDecorativeObject();
+    if (decoration != null) {
+      put(result, wx, wy, decoration, decoration.getConfig(), decoration.getRenderable2() != null);
+    }
+    GroundObject ground = tile.getGroundObject();
+    if (ground != null) put(result, wx, wy, ground, ground.getConfig(), false);
+    GameObject[] objects = tile.getGameObjects();
+    if (objects == null) return;
+    for (GameObject object : objects) {
+      if (object == null) continue;
+      net.runelite.api.Point origin = object.getSceneMinLocation();
+      if (origin != null && origin.getX() == x && origin.getY() == y)
+        put(result, wx, wy, object, object.getConfig(), false);
+    }
   }
 
   private static void put(Map<PropKey, List<Part>> result, int x, int y, TileObject object, int config,
@@ -195,18 +243,31 @@ final class ReplayObjectsCapture {
     PropKey key = new PropKey(x, y, object.getId(), type);
     int yaw = (config >> 6 & 3) * 512;
     if (type == 11) yaw += 256;
-    Part first = new Part(object, 0, yaw);
-    result.put(key, twoParts ? List.of(first, new Part(object, 1, (yaw + 512) & 2047)) : List.of(first));
+    Part first = new Part(key, object, 0, yaw);
+    result.put(key, twoParts ? List.of(first, new Part(key, object, 1, (yaw + 512) & 2047)) : List.of(first));
   }
 
   private static final class Part {
+    final PropKey key;
     final TileObject object;
     final int part, yaw;
 
-    Part(TileObject object, int part, int yaw) {
+    Part(PropKey key, TileObject object, int part, int yaw) {
+      this.key = key;
       this.object = object;
       this.part = part;
       this.yaw = yaw;
+    }
+
+    private Class<?> staticType;
+
+    // Remember the type only. Keeping a reference to the model could retain old scene data.
+    boolean startedAnimating() {
+      Renderable model = renderable();
+      if (model == null || model.getClass() == staticType) return false;
+      if (model instanceof DynamicObject) return true;
+      staticType = model.getClass();
+      return false;
     }
 
     Renderable renderable() {
@@ -220,10 +281,15 @@ final class ReplayObjectsCapture {
       return part == 0 ? decoration.getRenderable() : decoration.getRenderable2();
     }
 
-    Prop state(Client client, PropKey key, int baseX, int baseY) {
+    private Prop absent(Prop old) {
+      return old != null && old.model == -1 && key.equals(old.key) ? old : Prop.absent(key);
+    }
+
+    Prop state(Client client, int baseX, int baseY, Prop old) {
+      if (object == null) return absent(old);
       Renderable model = renderable();
       LocalPoint position = object.getLocalLocation();
-      if (model == null || position == null) return Prop.absent(key);
+      if (model == null || position == null) return absent(old);
       int sequence = -1, frame = 0, id = key.id;
       if (model instanceof DynamicObject) {
         DynamicObject dynamic = (DynamicObject) model;
@@ -232,7 +298,7 @@ final class ReplayObjectsCapture {
           ObjectComposition base = client.getObjectDefinition(key.id);
           if (base != null && base.getImpostorIds() != null) {
             current = base.getImpostor();
-            if (current == null) return Prop.absent(key);
+            if (current == null) return absent(old);
           }
         }
         if (current != null) id = current.getId();
@@ -249,7 +315,10 @@ final class ReplayObjectsCapture {
         x += part == 0 ? decoration.getXOffset() : decoration.getXOffset2();
         y += part == 0 ? decoration.getYOffset() : decoration.getYOffset2();
       }
-      return new Prop(key, id, x, y, -object.getZ(), yaw, sequence, frame);
+      int height = -object.getZ();
+      if (old != null && old.model == id && old.x == x && old.y == y && old.height == height
+          && old.yaw == yaw && old.sequence == sequence && old.frame == frame && key.equals(old.key)) return old;
+      return new Prop(key, id, x, y, height, yaw, sequence, frame);
     }
   }
 }

@@ -93,7 +93,7 @@ final class ReplayCrowdCapture {
         if (player == projectileFighter || targeting && (player.getHealthRatio() >= 0 || local.getHealthRatio() >= 0))
           combatant = player.getName();
       }
-      observed.add(new ReplayCrowd.Observation(keys.get(actor), npc, look, KillCamRuntime.ActorData.from(actor), combatant));
+      observed.add(new ReplayCrowd.Observation(keys.get(actor), npc, look, KillCamRuntime.ActorData.from(actor), combatant, now));
     }
     projectileFighter = null;
     snapshot = observed.toArray(new ReplayCrowd.Observation[0]);

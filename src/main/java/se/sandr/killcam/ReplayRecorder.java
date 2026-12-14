@@ -92,9 +92,12 @@ final class ReplayRecorder {
 
   ReplayRecorder forkForPk(long now, Sample sample, String victim) {
     String key = RecentDeaths.playerKey(victim);
-    boolean observed = history.stream().filter(event -> event.time >= now - ReplayClip.BEFORE)
+    // Several game events can reuse one crowd sample. Reuse must never extend the PK window.
+    long start = now - ReplayClip.BEFORE;
+    boolean observed = history.stream().filter(event -> event.time >= start && event.time <= now)
         .anyMatch(event -> event.sample.crowd != null && java.util.Arrays.stream(event.sample.crowd)
-            .anyMatch(actor -> actor.combatant != null && key.equals(RecentDeaths.playerKey(actor.combatant))));
+            .anyMatch(actor -> actor.foughtBetween(start, event.time)
+                && key.equals(RecentDeaths.playerKey(actor.combatant))));
     if (!observed || !sample.hcw) return null;
     ReplayRecorder pk = new ReplayRecorder();
     pk.history.addAll(history);
@@ -278,7 +281,7 @@ final class ReplayRecorder {
           int index = outfit(clip, observation.look, ReplayClip.MAX_LOOKS - ReplayClip.LEGACY_MAX_LOOKS);
           if (index < 0) continue;
           model = ~index;
-          if (observation.combatant != null && event.time >= start && time <= ReplayClip.BEFORE)
+          if (time <= ReplayClip.BEFORE && observation.foughtBetween(start, event.time))
             clip.combatants.put(observation.key, RecentDeaths.playerKey(observation.combatant));
         }
         members.add(new ReplayCrowd.Member(observation.key, model, observation.actor));

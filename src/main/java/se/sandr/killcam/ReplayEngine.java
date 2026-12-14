@@ -28,7 +28,6 @@ final class ReplayEngine implements AutoCloseable {
   private static final int MAX_PENDING = 64;
   private static final long QUEUE_RETENTION_MS = TimeUnit.HOURS.toMillis(3);
   private static final int MAX_PK_RECORDINGS = 8;
-  private static final long NEGOTIATION_TIMEOUT_MS = 30_000;
   private static final long MIB = 1024L * 1024;
   private static final long ASSET_BUDGET = 32 * MIB;
   private static final long QUEUED_ASSET_BUDGET = 2 * MIB;
@@ -76,14 +75,14 @@ final class ReplayEngine implements AutoCloseable {
   private ReplayDemo nextDemo = ReplayDemo.first();
 
   private static final class PendingReplay {
-    final ReplayClip manualClip;
+    final ReplayClip directClip;
     final RecentDeaths.Death entry;
     final long expiresAt;
     final boolean manual;
     int attempts;
 
-    PendingReplay(ReplayClip manualClip, RecentDeaths.Death entry, long expiresAt, boolean manual) {
-      this.manualClip = manualClip;
+    PendingReplay(ReplayClip directClip, RecentDeaths.Death entry, long expiresAt, boolean manual) {
+      this.directClip = directClip;
       this.entry = entry;
       this.expiresAt = expiresAt;
       this.manual = manual;
@@ -138,7 +137,7 @@ final class ReplayEngine implements AutoCloseable {
         for (RecentDeaths.Death entry : recent.visibleDeaths(KillCamRuntime.now())) {
           if (entry.upload != null) {
             entry.upload = null;
-            setDelivery(entry, RecentDeaths.Delivery.PRIVATE);
+            if (entry.delivery == RecentDeaths.Delivery.SENDING) setDelivery(entry, RecentDeaths.Delivery.PRIVATE);
           }
         }
         announcements.clear();
@@ -478,17 +477,9 @@ final class ReplayEngine implements AutoCloseable {
     if (closed || version != modeVersion || transport == null || !sending || session != sessionVersion
         || !ReplayCodec.eligibleForRelay(clip)) return;
     try {
-      ReplayRelay.Capabilities known = transport.capabilities();
-      if (known != null && clip.pkVictim != null && !known.pk) throw new IOException("Relay lacks PK support");
-      // Complete deaths can use the legacy fallback even if the first poll is down.
-      boolean wait = known == null && (clip.pkVictim != null || clip.availableFrom > 0);
-      int limit = known != null ? known.limit : wait ? ReplayCodec.LIMIT : ReplayCodec.LEGACY_RELAY_LIMIT;
-      byte[] bytes = ReplayCodec.encodeForRelay(clip, wait || known != null && known.pvp, limit,
-          wait || known != null && known.rich);
-      ReplayUpload upload = new ReplayUpload(version, session, clip.archiveTotalLevel, bytes);
-      upload.waitingForRelay = wait;
+      ReplayUpload upload = ReplayUpload.prepare(clip, version, session, transport.capabilities());
       if (entry != null) entry.upload = upload;
-      startUpload(upload, entry, clock.getAsLong() + NEGOTIATION_TIMEOUT_MS);
+      startUpload(upload, entry);
     } catch (IOException e) {
       if (entry != null) setDelivery(entry, RecentDeaths.Delivery.FAILED);
       LOG.debug("HCW replay could not be encoded for sharing", e);
@@ -514,73 +505,54 @@ final class ReplayEngine implements AutoCloseable {
   void retry(UUID id) {
     submit(() -> {
       RecentDeaths.Death entry = recent.get(id, KillCamRuntime.now());
-      if (entry == null || !canRetry(entry)) return;
-      ReplayUpload upload = entry.upload;
-      upload.retries = 0;
-      startUpload(upload, entry, clock.getAsLong() + NEGOTIATION_TIMEOUT_MS);
+      if (entry != null && canRetry(entry)) startUpload(entry.upload, entry);
     });
   }
 
-  private void startUpload(ReplayUpload upload, RecentDeaths.Death entry, long deadline) {
-    ReplayRelay transport = relay;
-    if (transport == null || !current(upload)) return;
-    if (upload.waitingForRelay) {
-      ReplayRelay.Capabilities known = transport.capabilities();
-      if (known == null) {
-        if (clock.getAsLong() >= deadline) {
-          if (entry != null) setDelivery(entry, RecentDeaths.Delivery.FAILED);
-          return;
-        }
-        if (entry != null) setDelivery(entry, RecentDeaths.Delivery.SENDING);
-        worker.schedule(() -> startUpload(upload, entry, deadline), 250, TimeUnit.MILLISECONDS);
-        return;
-      }
-      try {
-        upload.bytes = ReplayCodec.adaptUpload(upload.bytes, known.limit, known.rich, known.pvp, known.pk);
-        upload.waitingForRelay = false;
-      } catch (IOException incompatible) {
-        if (entry != null) {
-          entry.upload = null;
-          setDelivery(entry, RecentDeaths.Delivery.FAILED);
-        }
-        return;
-      }
-    }
-    send(upload, entry);
+  private void startUpload(ReplayUpload upload, RecentDeaths.Death entry) {
+    upload.begin(clock.getAsLong());
+    if (entry != null) setDelivery(entry, RecentDeaths.Delivery.SENDING);
+    advanceUpload(upload, entry);
   }
 
+  private void advanceUpload(ReplayUpload upload, RecentDeaths.Death entry) {
+    ReplayRelay transport = relay;
+    if (transport == null || !current(upload)) return;
+    applyUpload(upload, entry, upload.next(transport.capabilities(), clock.getAsLong()));
+  }
+
+  private void applyUpload(ReplayUpload upload, RecentDeaths.Death entry, ReplayUpload.Action action) {
+    if (!current(upload) || entry != null && entry.upload != upload) return;
+    switch (action) {
+      case WAIT:
+        worker.schedule(() -> advanceUpload(upload, entry), ReplayUpload.POLL_MS, TimeUnit.MILLISECONDS);
+        break;
+      case RETRY_LATER:
+        worker.schedule(() -> send(upload, entry), ReplayUpload.RETRY_MS, TimeUnit.MILLISECONDS);
+        break;
+      case SEND:
+        send(upload, entry);
+        break;
+      case SENT:
+      case FAILED:
+      case REJECTED:
+        if (entry != null) {
+          if (action != ReplayUpload.Action.FAILED) entry.upload = null;
+          setDelivery(entry, action == ReplayUpload.Action.SENT
+              ? RecentDeaths.Delivery.SENT : RecentDeaths.Delivery.FAILED);
+        }
+        break;
+    }
+  }
+
+  // Serialize the final permission check and POST with mode changes and logout.
   private synchronized void send(ReplayUpload upload, RecentDeaths.Death entry) {
     if (!current(upload) || entry != null && (entry.upload != upload || entry.expiresAt <= KillCamRuntime.now())) return;
-    if (entry != null) setDelivery(entry, RecentDeaths.Delivery.SENDING);
-    if (!relay.publish(upload.bytes, upload.total, upload.id, status -> {
+    if (!upload.publish(relay, status -> {
       try {
         worker.execute(() -> {
-          if (!current(upload) || entry != null && entry.upload != upload) return;
-          if (status == 204) {
-            if (entry != null) {
-              entry.upload = null;
-              setDelivery(entry, RecentDeaths.Delivery.SENT);
-            }
-            return;
-          }
-          if (status == 413 && !upload.reduced && upload.bytes.length > 2) {
-            int budget = upload.bytes.length > ReplayCodec.LEGACY_RELAY_LIMIT
-                ? ReplayCodec.LEGACY_RELAY_LIMIT : upload.bytes.length / 2;
-            try {
-              upload.bytes = ReplayCodec.adaptUpload(upload.bytes, budget, true, true, true);
-              upload.reduced = true;
-              send(upload, entry);
-              return;
-            } catch (IOException tooLarge) {
-              LOG.debug("Could not reduce HCW replay further", tooLarge);
-            }
-          }
-          if (ReplayUpload.temporary(status) && upload.retries++ < 2) {
-            worker.schedule(() -> send(upload, entry), 5, TimeUnit.SECONDS);
-          } else if (entry != null) {
-            if (!ReplayUpload.temporary(status)) entry.upload = null;
-            setDelivery(entry, RecentDeaths.Delivery.FAILED);
-          }
+          if (current(upload) && (entry == null || entry.upload == upload))
+            applyUpload(upload, entry, upload.response(status));
         });
       } catch (RejectedExecutionException stopped) {
         // Shutdown revoked this session.
@@ -668,7 +640,7 @@ final class ReplayEngine implements AutoCloseable {
         preparingReplay = ready;
         ReplayClip clip;
         try {
-          clip = ready.entry == null ? ready.manualClip : ReplayCodec.decode(ready.entry.data);
+          clip = ready.entry == null ? ready.directClip : ReplayCodec.decode(ready.entry.data);
           if (ready.entry != null) {
             clip.stats = ready.entry.stats;
             clip.fromRelay = ready.entry.fromRelay;
@@ -749,8 +721,9 @@ final class ReplayEngine implements AutoCloseable {
 
   private void retainPreparingReplay() {
     if (preparingReplay == null || ++preparingReplay.attempts > 2) return;
+    // An oversized local replay may only have its in-memory clip. The same retry cap applies.
     if (preparingReplay.manual) manualPending = preparingReplay;
-    else if (automaticEnabled && preparingReplay.entry != null) retryPending = preparingReplay;
+    else if (automaticEnabled) retryPending = preparingReplay;
   }
 
   private void end() {

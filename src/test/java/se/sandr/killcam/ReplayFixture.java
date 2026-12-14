@@ -95,6 +95,10 @@ final class ReplayFixture {
   }
 
   static KillCamRuntime.Sample pkSample(int time, int revision) {
+    return pkSample(time, revision, time);
+  }
+
+  static KillCamRuntime.Sample pkSample(int time, int revision, long observedAt) {
     KillCamRuntime.Sample sample = sample(time, revision);
     sample.death = false;
     sample.state.hp = 42;
@@ -103,7 +107,7 @@ final class ReplayFixture {
       CacheRequest.Look opponent = sample(0, revision).look;
       opponent.slots[3] = 2048 + 4151;
       sample.crowd = new ReplayCrowd.Observation[] {
-          new ReplayCrowd.Observation(25, -1, opponent, sample.state.npc.actor, "Mega Hard")
+          new ReplayCrowd.Observation(25, -1, opponent, sample.state.npc.actor, "Mega Hard", observedAt)
       };
     }
     return sample;
