@@ -9,7 +9,7 @@ HCW Kill Cam is a standalone RuneLite plugin that reconstructs your own Hardcore
 - **Death replays** shows whether your replay was shared. If the relay is temporarily unavailable, you can retry from the sidebar after the automatic attempts finish.
 - A death just after login can still be replayed. The timeline shows how much of the opening seven seconds was available.
 - Replays follow the player with a standard camera. Movement between tiles, attacks, equipment changes, boss transformations and arena effects use the recorded event timing.
-- Busy fights and repeated playback use fewer temporary objects. The plugin spreads model loading across game ticks.
+- Busy fights and repeated playback use fewer temporary objects. The plugin reuses matching animation poses, loads the map in smaller steps and scales replay frames on a worker thread.
 
 ## Interactive demos
 
@@ -22,7 +22,6 @@ The three demos are available in the **Death replays** sidebar. Click **Play** b
 https://github.com/user-attachments/assets/cbd9e27e-0387-4878-8d7f-b6c16e8cd544
 
 [Download the 26-second MP4](docs/media/obor-demo.mp4). This recording shows the development build, including the experimental boss and bank stats.
-
 
 ## Doom and Dragons replays
 
@@ -62,7 +61,7 @@ The server sees the connecting IP and receives a randomly generated session ID. 
 
 ### Recent deaths
 
-When the 24-hour archive is enabled, the relay keeps opted-in uploads for up to 24 hours. **Recent deaths** loads up to 40 entries of metadata per page and sorts them on the server. The plugin downloads the replay payload when you press **Play** or the star. The star saves a copy on your device until you remove it, even after the relay expires the original.
+The live relay keeps shared uploads for up to 24 hours. This includes new uploads from older versions with **Death Replay Sharing** enabled. **Recent deaths** loads up to 40 entries of metadata per page and sorts them on the server. The plugin downloads the replay payload when you press **Play** or the star. The star saves a copy on your device until you remove it, even after the relay expires the original.
 
 ## Recording and privacy
 
@@ -76,7 +75,7 @@ Session history stays in memory for up to one hour. Session history and queued r
 
 On first start, choose **Accept sharing** or **Viewer only** in the **Death Replay Sharing** dialog. **Accept sharing** covers live sharing and up to 24 hours in the replay history. Closing the dialog leaves both options off. You can turn either option on later in the plugin settings.
 
-**Death Replay Sharing** and **Viewer only** are opt-in modes and are mutually exclusive. Sharing uploads a compact log of gameplay events when the game confirms the loss of Hardcore status or announces your PvP kill on a Hardcore World. A killer-perspective replay requires the plugin to have observed the announced victim in combat during the preceding seven seconds. A clip covers up to seven seconds before and seven seconds after the event. It includes the sender's character name, equipment, location and gameplay events. A clip from the killer's perspective also includes the victim's name. Only a clip of the sender's own death includes their estimated bank value. The plugin only shares other player tracks when it can match the PvP opponent to an observed fighter. A matched PvP replay can show gear, movement, animations and projectiles from up to ten other players involved in the fight. The opponent's track is prioritized within the replay size limit. The plugin uses observed targeting, combat activity and projectiles to select other fighters. These extra player tracks contain no character names. This selection is a best effort. Gear and location may still be recognizable. The demo and development test replays never upload, and development builds do not connect to the live relay.
+**Death Replay Sharing** and **Viewer only** are opt-in modes and are mutually exclusive. Sharing uploads a compact log of gameplay events when the game confirms the loss of Hardcore status or announces your PvP kill on a Hardcore World. A killer-perspective replay requires the plugin to have observed the announced victim in combat during the preceding seven seconds. A clip covers up to seven seconds before and seven seconds after the event. It includes the sender's character name, equipment, location and gameplay events. A clip from the killer's perspective also includes the victim's name. Only a clip of the sender's own death includes their estimated bank value. The plugin only shares other player tracks when it can match the PvP opponent to an observed fighter. A matched PvP replay can show gear, movement, animations and projectiles from up to ten other players involved in the fight. The opponent's track is prioritized within the replay size limit. The plugin uses observed targeting, combat activity and projectiles to select other fighters. These extra player tracks contain no character names. This selection is a best effort. Gear and location may still be recognizable. The demos and test replays stay local. The standard development launcher runs without a connection to the live relay.
 
 The client's estimate comes from the last bank it saw in that session. In sharing mode, the client can download a common price list from the VPS without sending item IDs or quantities. The replay contains only the estimated total and a flag for missing prices. Everyone who receives it sees the same amount beside the coins icon. If the player hasn't opened their bank or the client can't estimate a value, the card displays `null`.
 
