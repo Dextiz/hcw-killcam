@@ -1,8 +1,7 @@
 package se.sandr.killcam;
 
-import java.io.ByteArrayOutputStream;
-import java.io.DataOutputStream;
 import java.io.IOException;
+import java.lang.ref.SoftReference;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -29,8 +28,10 @@ final class ReplayEngine implements AutoCloseable {
   private static final int MAX_PENDING = 64;
   private static final long QUEUE_RETENTION_MS = TimeUnit.HOURS.toMillis(3);
   private static final int MAX_PK_RECORDINGS = 8;
+  private static final long NEGOTIATION_TIMEOUT_MS = 30_000;
   private static final long MIB = 1024L * 1024;
   private static final long ASSET_BUDGET = 32 * MIB;
+  private static final long QUEUED_ASSET_BUDGET = 2 * MIB;
   private static final long TERRAIN_BUDGET = 24 * MIB;
   private static final long MEMORY_RETRY_MS = 5000;
   static final String LOW_MEMORY_NOTICE = "RuneLite is low on memory. Try playing this replay again shortly.";
@@ -44,7 +45,9 @@ final class ReplayEngine implements AutoCloseable {
   private final AtomicInteger tasks = new AtomicInteger();
   private final ReplayRecorder recorder = new ReplayRecorder();
   private final List<ReplayRecorder> pkRecorders = new ArrayList<>();
-  private ReplayRaster raster;
+  // Reserve the frame buffers before optional models. The JVM can reclaim them independently
+  // even when a mesh is being decoded and both threads still have the scene on their stack.
+  private volatile SoftReference<ReplayRaster> raster;
   private final RecentDeaths recent = new RecentDeaths();
   private final Deque<PendingReplay> pending = new ArrayDeque<>();
   private final ReplayAnnouncements<RecentDeaths.Death> announcements = new ReplayAnnouncements<>();
@@ -57,11 +60,12 @@ final class ReplayEngine implements AutoCloseable {
   private volatile boolean recording = true;
   private volatile boolean automaticEnabled;
   private volatile boolean automaticPaused;
-  private boolean sending;
+  private volatile boolean sending;
   private volatile long modeVersion;
   private volatile long sessionVersion, clearedSession;
   private volatile int clientRevision = -1;
-  private PendingReplay preparingReplay;
+  private PendingReplay preparingReplay, manualPending, retryPending;
+  private volatile long autoVersion;
   private volatile boolean closed;
   private volatile ReplayScene scene;
   private ReplayPlayback playback;
@@ -76,14 +80,13 @@ final class ReplayEngine implements AutoCloseable {
     final RecentDeaths.Death entry;
     final long expiresAt;
     final boolean manual;
-    final CompletableFuture<Boolean> allowed;
+    int attempts;
 
-    PendingReplay(ReplayClip manualClip, RecentDeaths.Death entry, long expiresAt, boolean manual, CompletableFuture<Boolean> allowed) {
+    PendingReplay(ReplayClip manualClip, RecentDeaths.Death entry, long expiresAt, boolean manual) {
       this.manualClip = manualClip;
       this.entry = entry;
       this.expiresAt = expiresAt;
       this.manual = manual;
-      this.allowed = allowed;
     }
   }
 
@@ -95,6 +98,7 @@ final class ReplayEngine implements AutoCloseable {
     void end();
     void death();
     void notice(String message);
+    default void deliveryChanged(RecentDeaths.Death entry) {}
     default CompletableFuture<Boolean> acceptsDeath(DeathBroadcast.Death death) {
       return CompletableFuture.completedFuture(true);
     }
@@ -129,6 +133,14 @@ final class ReplayEngine implements AutoCloseable {
         recorder.reset();
         pkRecorders.clear();
         pending.clear();
+        manualPending = retryPending = null;
+        if (scene != null && automaticScene) end();
+        for (RecentDeaths.Death entry : recent.visibleDeaths(KillCamRuntime.now())) {
+          if (entry.upload != null) {
+            entry.upload = null;
+            setDelivery(entry, RecentDeaths.Delivery.PRIVATE);
+          }
+        }
         announcements.clear();
       });
     } catch (RejectedExecutionException stopped) {
@@ -144,13 +156,20 @@ final class ReplayEngine implements AutoCloseable {
 
   synchronized void setAutomaticEnabled(boolean enabled) {
     if (closed || automaticEnabled == enabled) return;
+    autoVersion++;
     automaticEnabled = enabled;
     if (!enabled) {
       worker.execute(() -> {
-        pending.removeIf(replay -> !replay.manual);
+        pending.clear();
+        retryPending = null;
         if (scene != null && automaticScene && playback == null) end();
       });
     }
+  }
+
+  String uploadMode() {
+    if (!recording) return "Viewer only";
+    return sending && relay != null && !closed ? "Sharing on" : "Local only";
   }
 
   ReplayArchiveClient archive() {
@@ -178,7 +197,7 @@ final class ReplayEngine implements AutoCloseable {
 
   void playHistoryDeath(RecentDeaths.Death death, int revision) {
     submit(() -> {
-      if (death.expiresAt > KillCamRuntime.now()) playAgain(death, revision);
+      if (death.visible && death.expiresAt > KillCamRuntime.now()) playAgain(death, revision);
     });
   }
 
@@ -231,6 +250,7 @@ final class ReplayEngine implements AutoCloseable {
     if (!canPlay()) return;
     try {
       ReplayClip clip = ReplayCodec.decode(death.data);
+      clip.fromRelay = death.fromRelay;
       clip.stats = death.stats;
       clip.revision = revision;
       prioritize(clip, Math.min(death.expiresAt, KillCamRuntime.now() + RecentDeaths.RETENTION_MS));
@@ -250,9 +270,7 @@ final class ReplayEngine implements AutoCloseable {
   private void prioritize(ReplayClip clip, long expiresAt) {
     if (!canPlay()) return;
     if (scene != null) end();
-    pending.removeIf(replay -> replay.manual);
-    if (pending.size() >= MAX_PENDING) pending.removeLast();
-    pending.addFirst(new PendingReplay(clip, null, expiresAt, true, CompletableFuture.completedFuture(true)));
+    manualPending = new PendingReplay(clip, null, expiresAt, true);
   }
 
   boolean observe(long now, KillCamRuntime.Sample sample) {
@@ -283,7 +301,7 @@ final class ReplayEngine implements AutoCloseable {
       boolean marked = recorder.sample(now, sample);
       if (sample.test && reportSize) {
         listener.notice(marked ? "HCW Kill Cam test marked. Keep fighting for 7 seconds."
-            : "HCW Kill Cam test unavailable. Allow 7 seconds of gameplay or let the current recording finish.");
+            : "HCW Kill Cam test unavailable. Let the current recording finish.");
       }
       finish(now, version);
     }, marker ? TaskKind.DEATH : TaskKind.CAPTURE);
@@ -320,7 +338,10 @@ final class ReplayEngine implements AutoCloseable {
   synchronized void clear() {
     if (closed) return;
     long version = ++sessionVersion;
-    if (relay != null) relay.resetSubscription();
+    if (relay != null) {
+      relay.resetSubscription();
+      relay.cancelUploads();
+    }
     lastObservation = Long.MIN_VALUE;
     // Logout must run even when ordinary work admission is saturated.
     worker.execute(() -> {
@@ -328,6 +349,7 @@ final class ReplayEngine implements AutoCloseable {
       pkRecorders.clear();
       recent.clear();
       pending.clear();
+      manualPending = retryPending = null;
       announcements.clear();
       end();
       clearedSession = version;
@@ -444,37 +466,126 @@ final class ReplayEngine implements AutoCloseable {
       LOG.debug("HCW replay could not be cached", e);
       if (reportSize) listener.notice("HCW Kill Cam could not measure this replay: " + e.getMessage());
     }
-    publish(clip, version, 0);
-    if (entry != null) enqueue(entry, now, CompletableFuture.completedFuture(true));
+    publish(clip, entry, version);
+    if (entry != null) enqueue(entry, now);
     else if (automaticEnabled && !automaticPaused && !lowOnMemory() && scene == null && pending.isEmpty())
-      pending.addLast(new PendingReplay(clip, null, expiresAt, false, CompletableFuture.completedFuture(true)));
+      pending.addLast(new PendingReplay(clip, null, expiresAt, false));
   }
 
-  private synchronized void publish(ReplayClip clip, long version, int retryBudget) {
-    if (closed || version != modeVersion || relay == null || !sending || !ReplayCodec.eligibleForRelay(clip)) return;
+  private void publish(ReplayClip clip, RecentDeaths.Death entry, long version) {
+    ReplayRelay transport = relay;
     long session = clearedSession;
-    if (session != sessionVersion || clip.pkVictim != null && !relay.supportsPk()) return;
+    if (closed || version != modeVersion || transport == null || !sending || session != sessionVersion
+        || !ReplayCodec.eligibleForRelay(clip)) return;
     try {
-      int budget = retryBudget > 0 ? Math.min(relay.payloadLimit(), retryBudget) : relay.payloadLimit();
-      byte[] data = ReplayCodec.encodeForRelay(clip, relay.supportsPvp(), budget);
-      if (!relay.publish(data, clip.archiveTotalLevel, status -> {
-        if (status >= 200 && status < 300) {
-          LOG.debug("HCW replay uploaded: {} event bytes", data.length);
-        } else if (status == 413 && retryBudget == 0 && data.length > 2) {
-          int smallerBudget = data.length > ReplayCodec.LEGACY_RELAY_LIMIT
-              ? ReplayCodec.LEGACY_RELAY_LIMIT : data.length / 2;
-          LOG.debug("HCW relay rejected {} event bytes as too large, retrying at up to {} bytes",
-              data.length, smallerBudget);
-          submit(() -> {
-            if (session == sessionVersion) publish(clip, version, smallerBudget);
-          });
-        } else {
-          LOG.debug("HCW replay upload was rejected or failed (status {})", status);
-        }
-      })) LOG.debug("HCW replay upload is busy");
+      ReplayRelay.Capabilities known = transport.capabilities();
+      if (known != null && clip.pkVictim != null && !known.pk) throw new IOException("Relay lacks PK support");
+      // Complete deaths can use the legacy fallback even if the first poll is down.
+      boolean wait = known == null && (clip.pkVictim != null || clip.availableFrom > 0);
+      int limit = known != null ? known.limit : wait ? ReplayCodec.LIMIT : ReplayCodec.LEGACY_RELAY_LIMIT;
+      byte[] bytes = ReplayCodec.encodeForRelay(clip, wait || known != null && known.pvp, limit,
+          wait || known != null && known.rich);
+      ReplayUpload upload = new ReplayUpload(version, session, clip.archiveTotalLevel, bytes);
+      upload.waitingForRelay = wait;
+      if (entry != null) entry.upload = upload;
+      startUpload(upload, entry, clock.getAsLong() + NEGOTIATION_TIMEOUT_MS);
     } catch (IOException e) {
+      if (entry != null) setDelivery(entry, RecentDeaths.Delivery.FAILED);
       LOG.debug("HCW replay could not be encoded for sharing", e);
     }
+  }
+
+  private void setDelivery(RecentDeaths.Death entry, RecentDeaths.Delivery state) {
+    if (entry.delivery == state) return;
+    entry.delivery = state;
+    listener.deliveryChanged(entry);
+  }
+
+  private boolean current(ReplayUpload upload) {
+    return upload != null && !closed && sending && relay != null && upload.mode == modeVersion
+        && upload.session == sessionVersion && sessionVersion == clearedSession;
+  }
+
+  boolean canRetry(RecentDeaths.Death entry) {
+    return entry.delivery == RecentDeaths.Delivery.FAILED && current(entry.upload)
+        && entry.expiresAt > KillCamRuntime.now();
+  }
+
+  void retry(UUID id) {
+    submit(() -> {
+      RecentDeaths.Death entry = recent.get(id, KillCamRuntime.now());
+      if (entry == null || !canRetry(entry)) return;
+      ReplayUpload upload = entry.upload;
+      upload.retries = 0;
+      startUpload(upload, entry, clock.getAsLong() + NEGOTIATION_TIMEOUT_MS);
+    });
+  }
+
+  private void startUpload(ReplayUpload upload, RecentDeaths.Death entry, long deadline) {
+    ReplayRelay transport = relay;
+    if (transport == null || !current(upload)) return;
+    if (upload.waitingForRelay) {
+      ReplayRelay.Capabilities known = transport.capabilities();
+      if (known == null) {
+        if (clock.getAsLong() >= deadline) {
+          if (entry != null) setDelivery(entry, RecentDeaths.Delivery.FAILED);
+          return;
+        }
+        if (entry != null) setDelivery(entry, RecentDeaths.Delivery.SENDING);
+        worker.schedule(() -> startUpload(upload, entry, deadline), 250, TimeUnit.MILLISECONDS);
+        return;
+      }
+      try {
+        upload.bytes = ReplayCodec.adaptUpload(upload.bytes, known.limit, known.rich, known.pvp, known.pk);
+        upload.waitingForRelay = false;
+      } catch (IOException incompatible) {
+        if (entry != null) {
+          entry.upload = null;
+          setDelivery(entry, RecentDeaths.Delivery.FAILED);
+        }
+        return;
+      }
+    }
+    send(upload, entry);
+  }
+
+  private synchronized void send(ReplayUpload upload, RecentDeaths.Death entry) {
+    if (!current(upload) || entry != null && (entry.upload != upload || entry.expiresAt <= KillCamRuntime.now())) return;
+    if (entry != null) setDelivery(entry, RecentDeaths.Delivery.SENDING);
+    if (!relay.publish(upload.bytes, upload.total, upload.id, status -> {
+      try {
+        worker.execute(() -> {
+          if (!current(upload) || entry != null && entry.upload != upload) return;
+          if (status == 204) {
+            if (entry != null) {
+              entry.upload = null;
+              setDelivery(entry, RecentDeaths.Delivery.SENT);
+            }
+            return;
+          }
+          if (status == 413 && !upload.reduced && upload.bytes.length > 2) {
+            int budget = upload.bytes.length > ReplayCodec.LEGACY_RELAY_LIMIT
+                ? ReplayCodec.LEGACY_RELAY_LIMIT : upload.bytes.length / 2;
+            try {
+              upload.bytes = ReplayCodec.adaptUpload(upload.bytes, budget, true, true, true);
+              upload.reduced = true;
+              send(upload, entry);
+              return;
+            } catch (IOException tooLarge) {
+              LOG.debug("Could not reduce HCW replay further", tooLarge);
+            }
+          }
+          if (ReplayUpload.temporary(status) && upload.retries++ < 2) {
+            worker.schedule(() -> send(upload, entry), 5, TimeUnit.SECONDS);
+          } else if (entry != null) {
+            if (!ReplayUpload.temporary(status)) entry.upload = null;
+            setDelivery(entry, RecentDeaths.Delivery.FAILED);
+          }
+        });
+      } catch (RejectedExecutionException stopped) {
+        // Shutdown revoked this session.
+      }
+    }) && entry != null) setDelivery(entry, RecentDeaths.Delivery.FAILED);
   }
 
   private void receive(ReplayRelay.Event event) {
@@ -485,6 +596,7 @@ final class ReplayEngine implements AutoCloseable {
     try {
       ReplayClip clip = ReplayCodec.decode(event.data);
       if ((clientRevision >= 0 && clip.revision != clientRevision) || !ReplayCodec.validRelayPayload(clip)) return;
+      clip.fromRelay = true;
       RecentDeaths.Death entry = new RecentDeaths.Death(UUID.randomUUID(), clip, event.data,
           event.receivedAt, event.time + RecentDeaths.RETENTION_MS, false);
       if (!entry.pk) recent.remember(entry);
@@ -498,18 +610,21 @@ final class ReplayEngine implements AutoCloseable {
     if (match == null) return;
     RecentDeaths.Death entry = match.replay;
     if (entry.pk) recent.remember(entry);
-    CompletableFuture<Boolean> allowed = listener.acceptsDeath(match.death).handle((passes, failure) -> {
-      boolean show = failure == null && Boolean.TRUE.equals(passes);
-      if (show) entry.visible = true;
-      return show;
+    long version = modeVersion, session = clearedSession, automatic = autoVersion;
+    listener.acceptsDeath(match.death).whenComplete((passes, failure) -> {
+      if (failure != null || !Boolean.TRUE.equals(passes)) return;
+      submit(() -> {
+        if (version != modeVersion || session != sessionVersion) return;
+        entry.visible = true;
+        if (automatic == autoVersion) enqueue(entry, entry.expiresAt - RecentDeaths.RETENTION_MS);
+      });
     });
-    enqueue(entry, entry.expiresAt - RecentDeaths.RETENTION_MS, allowed);
   }
 
-  private void enqueue(RecentDeaths.Death entry, long queuedSince, CompletableFuture<Boolean> allowed) {
+  private void enqueue(RecentDeaths.Death entry, long queuedSince) {
     if (!automaticEnabled) return;
     if (pending.size() >= MAX_PENDING) pending.removeFirst();
-    pending.addLast(new PendingReplay(null, entry, queuedSince + QUEUE_RETENTION_MS, false, allowed));
+    pending.addLast(new PendingReplay(null, entry, queuedSince + QUEUE_RETENTION_MS, false));
   }
 
   private void tick() {
@@ -522,7 +637,11 @@ final class ReplayEngine implements AutoCloseable {
         recent.expire(now);
         nextExpirySweep = now + 1000;
       }
-      if ((scene != null && scene.exhausted) || lowOnMemory()) {
+      if (scene != null && raster.get() == null) {
+        releaseAfterExhaustion();
+        return;
+      }
+      if (lowOnMemory()) {
         boolean playing = scene != null;
         if (playing) {
           retainPreparingReplay();
@@ -535,23 +654,34 @@ final class ReplayEngine implements AutoCloseable {
       if (event != null) receive(event);
       else announcements.expire(now);
       if (scene != null && sceneExpiresAt <= now) end();
-      pending.removeIf(replay -> replay.expiresAt <= now || Boolean.FALSE.equals(replay.allowed.getNow(null)));
-      PendingReplay ready = pending.peekFirst();
-      if (ready != null && (!ready.allowed.isDone() || (!ready.manual && (automaticPaused || !automaticEnabled)))) ready = null;
+      pending.removeIf(replay -> replay.expiresAt <= now);
+      if (manualPending != null && manualPending.expiresAt <= now) manualPending = null;
+      if (retryPending != null && retryPending.expiresAt <= now) retryPending = null;
+      PendingReplay ready = manualPending;
+      if (ready == null && automaticEnabled && !automaticPaused)
+        ready = retryPending != null ? retryPending : pending.peekFirst();
       if (playback != null && playback.finished && ready != null) end();
       if (scene == null && ready != null) {
-        pending.removeFirst();
+        if (ready.manual) manualPending = null;
+        else if (ready == retryPending) retryPending = null;
+        else pending.removeFirst();
         preparingReplay = ready;
         ReplayClip clip;
         try {
           clip = ready.entry == null ? ready.manualClip : ReplayCodec.decode(ready.entry.data);
-          if (ready.entry != null) clip.stats = ready.entry.stats;
+          if (ready.entry != null) {
+            clip.stats = ready.entry.stats;
+            clip.fromRelay = ready.entry.fromRelay;
+          }
         } catch (IOException invalid) {
           preparingReplay = null;
           LOG.debug("Could not open queued HCW replay", invalid);
           return;
         }
         ReplayScene next = new ReplayScene(clip);
+        ReplayRaster buffers = new ReplayRaster();
+        buffers.frame();
+        raster = new SoftReference<>(buffers);
         scene = next;
         sceneExpiresAt = ready.expiresAt;
         automaticScene = !ready.manual;
@@ -569,7 +699,16 @@ final class ReplayEngine implements AutoCloseable {
         end();
       } else if (wasPlaying || dirty) {
         dirty = false;
-        listener.frame(scene.render(raster, sceneId, playback.time(now), playback));
+        ReplayRaster buffers = raster.get();
+        if (buffers == null) {
+          releaseAfterExhaustion();
+          return;
+        }
+        listener.frame(scene.render(buffers, sceneId, playback.time(now), playback));
+        if (preparingReplay != null) {
+          preparingReplay = null;
+          if (automaticScene && !scene.clip.test) listener.death();
+        }
       }
     } catch (OutOfMemoryError exhausted) {
       releaseAfterExhaustion();
@@ -583,6 +722,10 @@ final class ReplayEngine implements AutoCloseable {
     if (playback != null) return;
     if (closed || sessionVersion != clearedSession || (automaticScene && !automaticEnabled)) {
       end();
+      return;
+    }
+    if (raster.get() == null) {
+      releaseAfterExhaustion();
       return;
     }
     boolean low = lowOnMemory();
@@ -600,23 +743,21 @@ final class ReplayEngine implements AutoCloseable {
         cached, scene.meshes.size(), scene.textures.size(), scene.ground.length, scene.sprites.size(),
         scene.hitsplats.size(), scene.meshes.keySet().stream().filter(key -> key < 0).count());
     playback = new ReplayPlayback(scene.clip, now);
-    raster = new ReplayRaster();
     dirty = true;
     listener.open(sceneId, scene.clip, cached);
-    preparingReplay = null;
-    if (automaticScene && !scene.clip.test) listener.death();
   }
 
   private void retainPreparingReplay() {
-    if (preparingReplay != null && preparingReplay.entry != null && pending.size() < MAX_PENDING) {
-      pending.addFirst(preparingReplay);
-    }
+    if (preparingReplay == null || ++preparingReplay.attempts > 2) return;
+    if (preparingReplay.manual) manualPending = preparingReplay;
+    else if (automaticEnabled && preparingReplay.entry != null) retryPending = preparingReplay;
   }
 
   private void end() {
     preparingReplay = null;
     playback = null;
     scene = null;
+    if (raster != null) raster.clear();
     raster = null;
     listener.end();
   }
@@ -638,13 +779,18 @@ final class ReplayEngine implements AutoCloseable {
   final class Assets {
     private final ReplayScene target;
     private final ReplayMesh.FaceCache faces = new ReplayMesh.FaceCache();
-    private long assetBytes;
+    // Animation frames normally share the same packed length. Recycle only fully consumed
+    // buffers from this scene and keep at most 512 KiB outside the in-flight queue.
+    private final ByteBuffer[] spareModels = new ByteBuffer[4];
+    private int nextSpare;
+    private long assetBytes, queuedBytes;
+    private final SoftReference<ReplayRaster> buffers = raster;
     private long assetLimit = ASSET_BUDGET;
     private int queuedAssets;
 
     Assets(ReplayScene target) { this.target = target; }
 
-    boolean active() { return !closed && scene == target && !target.exhausted; }
+    boolean active() { return !closed && scene == target && buffers.get() != null; }
 
     boolean canLoad() { return active() && !lowOnMemory(); }
 
@@ -654,8 +800,9 @@ final class ReplayEngine implements AutoCloseable {
     }
 
     void exhausted() {
+      if (scene != target) return;
       allocationFailed();
-      target.exhausted = true;
+      buffers.clear();
     }
 
     private boolean accept(Runnable task) {
@@ -671,6 +818,9 @@ final class ReplayEngine implements AutoCloseable {
         // Pending models may still release part of their reservation when duplicate faces are shared.
         return queuedAssets == 0 ? AssetAdmission.SKIP : AssetAdmission.RETRY;
       }
+      // A single large model may pass when idle. Otherwise let the worker drain first.
+      if (queuedAssets > 0 && bytes > QUEUED_ASSET_BUDGET - queuedBytes) return AssetAdmission.RETRY;
+      queuedBytes += bytes;
       assetBytes += bytes;
       queuedAssets++;
       return AssetAdmission.LOAD;
@@ -681,14 +831,15 @@ final class ReplayEngine implements AutoCloseable {
         try {
           task.run();
         } finally {
-          settle(0);
+          settle(bytes, 0);
         }
       })) return true;
-      settle(bytes);
+      settle(bytes, bytes);
       return false;
     }
 
-    private synchronized void settle(long refunded) {
+    private synchronized void settle(long bytes, long refunded) {
+      queuedBytes -= bytes;
       assetBytes -= refunded;
       queuedAssets--;
     }
@@ -725,7 +876,24 @@ final class ReplayEngine implements AutoCloseable {
     }
 
     boolean texture(int id, int side, int[] pixels) {
-      return asset(64L + pixels.length * 4L, () -> target.textures.put(id, new ReplayMesh.Texture(side, pixels)));
+      return asset(ReplayMesh.Texture.estimatedBytes(side), () -> target.textures.put(id, new ReplayMesh.Texture(side, pixels)));
+    }
+
+    private synchronized ByteBuffer modelBuffer(int size) {
+      for (int i = 0; i < spareModels.length; i++) {
+        ByteBuffer buffer = spareModels[i];
+        if (buffer != null && buffer.capacity() == size) {
+          spareModels[i] = null;
+          return buffer.clear();
+        }
+      }
+      return ByteBuffer.allocate(size);
+    }
+
+    private synchronized void recycleModel(ByteBuffer buffer) {
+      if (buffer.capacity() > 128 * 1024) return;
+      spareModels[nextSpare] = buffer;
+      nextSpare = (nextSpare + 1) % spareModels.length;
     }
 
     boolean model(int id, Model model) {
@@ -744,47 +912,44 @@ final class ReplayEngine implements AutoCloseable {
       long estimated = ReplayMesh.estimatedBytes(n, f, textured);
       AssetAdmission admission = reserve(estimated);
       if (admission != AssetAdmission.LOAD) return admission == AssetAdmission.SKIP;
-      ByteArrayOutputStream bytes = new ByteArrayOutputStream(8 + n * 12 + f * 28);
-      try {
-        DataOutputStream out = new DataOutputStream(bytes);
-        out.writeInt(n);
-        out.writeInt(f);
-        float[] x = model.getVerticesX(), y = model.getVerticesY(), z = model.getVerticesZ();
-        float factorXZ = scaleXZ / 128f, factorY = scaleY / 128f;
-        double radians = Math.toRadians(rotationDegrees);
-        float sin = (float) Math.sin(radians), cos = (float) Math.cos(radians);
-        for (int i = 0; i < n; i++) {
-          out.writeFloat((x[i] * cos + z[i] * sin) * factorXZ);
-          out.writeFloat(y[i] * factorY);
-          out.writeFloat((z[i] * cos - x[i] * sin) * factorXZ);
-        }
-        int[] a = model.getFaceIndices1(), b = model.getFaceIndices2(), c = model.getFaceIndices3();
-        int[] p = model.getFaceColors1(), q = model.getFaceColors2(), r = model.getFaceColors3();
-        byte[] alpha = model.getFaceTransparencies(), mapping = model.getTextureFaces();
-        int[] ta = model.getTexIndices1(), tb = model.getTexIndices2(), tc = model.getTexIndices3();
-        for (int i = 0; i < f; i++) {
-          out.writeInt(a[i]);
-          out.writeInt(b[i]);
-          out.writeInt(c[i]);
-          out.writeInt(p[i]);
-          out.writeInt(q[i]);
-          out.writeInt(r[i]);
-          int material = tex == null || tex[i] == -1 ? 0 : (tex[i] & 65535) + 1;
-          out.writeInt((alpha == null ? 0 : alpha[i] & 255) | (material << 8));
-          if (material == 0) continue;
-          int t = mapping == null || mapping[i] == -1 ? -1 : mapping[i] & 255;
-          boolean mapped = t >= 0 && ta != null && tb != null && tc != null
-              && t < ta.length && t < tb.length && t < tc.length;
-          out.writeInt(mapped ? ta[t] : a[i]);
-          out.writeInt(mapped ? tb[t] : b[i]);
-          out.writeInt(mapped ? tc[t] : c[i]);
-        }
-      } catch (IOException impossible) {
-        throw new IllegalStateException(impossible);
+      // Exact packed size avoids resizing the buffer and copying it again on the game thread.
+      ByteBuffer payload = modelBuffer(8 + n * 12 + f * 28 + textured * 12);
+      payload.putInt(n);
+      payload.putInt(f);
+      float[] x = model.getVerticesX(), y = model.getVerticesY(), z = model.getVerticesZ();
+      float factorXZ = scaleXZ / 128f, factorY = scaleY / 128f;
+      double radians = Math.toRadians(rotationDegrees);
+      float sin = (float) Math.sin(radians), cos = (float) Math.cos(radians);
+      for (int i = 0; i < n; i++) {
+        payload.putFloat((x[i] * cos + z[i] * sin) * factorXZ);
+        payload.putFloat(y[i] * factorY);
+        payload.putFloat((z[i] * cos - x[i] * sin) * factorXZ);
       }
-      byte[] payload = bytes.toByteArray();
+      int[] a = model.getFaceIndices1(), b = model.getFaceIndices2(), c = model.getFaceIndices3();
+      int[] p = model.getFaceColors1(), q = model.getFaceColors2(), r = model.getFaceColors3();
+      byte[] alpha = model.getFaceTransparencies(), mapping = model.getTextureFaces();
+      int[] ta = model.getTexIndices1(), tb = model.getTexIndices2(), tc = model.getTexIndices3();
+      for (int i = 0; i < f; i++) {
+        payload.putInt(a[i]);
+        payload.putInt(b[i]);
+        payload.putInt(c[i]);
+        payload.putInt(p[i]);
+        payload.putInt(q[i]);
+        payload.putInt(r[i]);
+        int material = tex == null || tex[i] == -1 ? 0 : (tex[i] & 65535) + 1;
+        payload.putInt((alpha == null ? 0 : alpha[i] & 255) | (material << 8));
+        if (material == 0) continue;
+        int t = mapping == null || mapping[i] == -1 ? -1 : mapping[i] & 255;
+        boolean mapped = t >= 0 && ta != null && tb != null && tc != null
+            && t < ta.length && t < tb.length && t < tc.length;
+        payload.putInt(mapped ? ta[t] : a[i]);
+        payload.putInt(mapped ? tb[t] : b[i]);
+        payload.putInt(mapped ? tc[t] : c[i]);
+      }
+      payload.flip();
       return submitReserved(estimated, () -> {
-        ReplayMesh mesh = new ReplayMesh(ByteBuffer.wrap(payload), faces);
+        ReplayMesh mesh = new ReplayMesh(payload, faces);
+        recycleModel(payload);
         target.meshes.put(id, mesh);
         refund(mesh.sharedFaceBytes());
       });

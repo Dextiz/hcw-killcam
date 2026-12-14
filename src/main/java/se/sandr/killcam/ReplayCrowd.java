@@ -72,7 +72,14 @@ final class ReplayCrowd {
       this(time, effect, delay, duration, fromX, fromY, toX, toY, null);
     }
 
+    final boolean npcShot;
+
     Shot(int time, int effect, int delay, int duration, int fromX, int fromY, int toX, int toY, String combatant) {
+      this(time, effect, delay, duration, fromX, fromY, toX, toY, combatant, false);
+    }
+
+    Shot(int time, int effect, int delay, int duration, int fromX, int fromY, int toX, int toY,
+        String combatant, boolean npcShot) {
       this.time = time;
       this.effect = effect;
       this.delay = delay;
@@ -81,10 +88,11 @@ final class ReplayCrowd {
       this.fromY = fromY;
       this.toX = toX;
       this.toY = toY;
+      this.npcShot = npcShot;
       this.combatant = combatant;
     }
 
-    Shot at(int time) { return new Shot(time, effect, delay, duration, fromX, fromY, toX, toY, combatant); }
+    Shot at(int time) { return new Shot(time, effect, delay, duration, fromX, fromY, toX, toY, combatant, npcShot); }
   }
 
   int frameAt(int time) {

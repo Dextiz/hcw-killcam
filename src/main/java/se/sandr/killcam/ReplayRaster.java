@@ -1,10 +1,8 @@
 package se.sandr.killcam;
 
 import java.nio.ByteBuffer;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
-import java.util.List;
 import java.util.Map;
 import static se.sandr.killcam.ReplayMotion.ANGLE;
 import static se.sandr.killcam.ReplayMotion.mix;
@@ -22,7 +20,8 @@ final class ReplayRaster {
   private final int[] palette = new int[256];
   private final int[] faceColors = new int[3];
   private final float[] a = new float[6], b = new float[6], c = new float[6];
-  private final List<TranslucentFace> translucent = new ArrayList<>();
+  private final TranslucentFace[] translucent = new TranslucentFace[MAX_TRANSLUCENT_FACES];
+  private int faceCount;
   private boolean overflow, translucentPass;
   private float[][] projected = NO_PROJECTED_VERTICES;
   private ByteBuffer frame;
@@ -30,18 +29,18 @@ final class ReplayRaster {
   private float focusX, focusY, height, sy, cy, sp, cp, distance;
 
   private static final class TranslucentFace {
-    final float[] a, b, c;
-    final int[] colors;
-    final ReplayMesh.Texture texture;
-    final float[][] uv;
-    final int transparency;
+    final float[] a = new float[3], b = new float[3], c = new float[3];
+    final int[] colors = new int[3];
+    ReplayMesh.Texture texture;
+    float[][] uv;
+    int transparency;
 
-    TranslucentFace(float[] a, float[] b, float[] c, int[] colors, ReplayMesh.Texture texture,
+    void set(float[] a, float[] b, float[] c, int[] colors, ReplayMesh.Texture texture,
         float[][] uv, int transparency) {
-      this.a = Arrays.copyOf(a, 3);
-      this.b = Arrays.copyOf(b, 3);
-      this.c = Arrays.copyOf(c, 3);
-      this.colors = Arrays.copyOf(colors, 3);
+      System.arraycopy(a, 0, this.a, 0, 3);
+      System.arraycopy(b, 0, this.b, 0, 3);
+      System.arraycopy(c, 0, this.c, 0, 3);
+      System.arraycopy(colors, 0, this.colors, 0, 3);
       this.texture = texture;
       this.uv = uv;
       this.transparency = transparency;
@@ -59,7 +58,8 @@ final class ReplayRaster {
 
   void release() {
     frame = null;
-    translucent.clear();
+    faceCount = 0;
+    Arrays.fill(translucent, null);
     projected = NO_PROJECTED_VERTICES;
   }
 
@@ -67,7 +67,7 @@ final class ReplayRaster {
     overflow = translucentPass = false;
     Arrays.fill(rgb, 0x242b2a);
     Arrays.fill(depth, 0);
-    translucent.clear();
+    clearFaces();
     focusX = x * 128;
     focusY = y * 128;
     this.height = height;
@@ -196,8 +196,8 @@ final class ReplayRaster {
       float det = uX * (a[0] - c[0]) + uY * (a[1] - c[1]);
       if (Math.abs(det) < .01f) continue;
       float near = Math.max(a[2], Math.max(b[2], c[2]));
-      int material = mesh.material(face);
-      ReplayMesh.Texture texture = material < 0 ? null : textures.get(material);
+      ReplayMesh.Texture texture = null;
+      boolean checkedTexture = false;
       for (int i = 0; i < subject.length; i++) {
         float[] p = subject[i];
         if ((coverage & (1 << i)) != 0 || p[2] <= 0 || near <= p[2] * 1.02f) continue;
@@ -206,6 +206,12 @@ final class ReplayRaster {
         if (u < 0 || v < 0 || w < 0) continue;
         float ua = a[2] * u, vb = b[2] * v, wc = c[2] * w, z = ua + vb + wc;
         if (z <= p[2] * 1.02f) continue;
+        if (!checkedTexture) {
+          int material = mesh.material(face);
+          texture = material < 0 ? null : textures.get(material);
+          if (texture != null) texture = texture.forTriangle(mesh.uv(face), det);
+          checkedTexture = true;
+        }
         if (texture != null && sample(texture, mesh.uv(face), ua, vb, wc, z) == 0) continue;
         coverage |= 1 << i;
         if (Integer.bitCount(coverage) >= 2) return true;
@@ -267,31 +273,42 @@ final class ReplayRaster {
     if (overflow || Math.abs(determinant(a, b, c)) < .01f
         || Math.max(a[0], Math.max(b[0], c[0])) <= 0 || Math.min(a[0], Math.min(b[0], c[0])) >= WIDTH
         || Math.max(a[1], Math.max(b[1], c[1])) <= 0 || Math.min(a[1], Math.min(b[1], c[1])) >= HEIGHT) return;
-    if (translucent.size() == MAX_TRANSLUCENT_FACES) {
+    if (faceCount == MAX_TRANSLUCENT_FACES) {
       if (!translucentPass) {
         overflow = true;
         return;
       }
       drawTranslucentFaces();
     }
-    translucent.add(new TranslucentFace(a, b, c, colors, texture, uv, transparency));
+    if (translucent[faceCount] == null) translucent[faceCount] = new TranslucentFace();
+    translucent[faceCount++].set(a, b, c, colors, texture, uv, transparency);
+  }
+
+  private void clearFaces() {
+    // Reuse the vertex and color arrays within this replay without pinning textures.
+    while (faceCount > 0) {
+      TranslucentFace face = translucent[--faceCount];
+      face.texture = null;
+      face.uv = null;
+    }
   }
 
   // Dense scenes replay transparency in bounded batches against the finished opaque depth buffer.
   boolean repeatForTransparency() {
     if (!overflow) return false;
-    translucent.clear();
+    clearFaces();
     overflow = false;
     translucentPass = true;
     return true;
   }
 
   void drawTranslucentFaces() {
-    translucent.sort(Comparator.comparingDouble(TranslucentFace::reciprocalDepth));
-    for (TranslucentFace face : translucent) {
+    Arrays.sort(translucent, 0, faceCount, Comparator.comparingDouble(TranslucentFace::reciprocalDepth));
+    for (int i = 0; i < faceCount; i++) {
+      TranslucentFace face = translucent[i];
       triangle(face.a, face.b, face.c, face.colors, face.texture, face.uv, face.transparency);
     }
-    translucent.clear();
+    clearFaces();
   }
 
   private static float determinant(float[] a, float[] b, float[] c) {
@@ -309,6 +326,7 @@ final class ReplayRaster {
     if (minX >= maxX || minY >= maxY) return;
     float du = (b[1] - c[1]) / det, dv = (c[1] - a[1]) / det;
     float duY = (c[0] - b[0]) / det, dvY = (a[0] - c[0]) / det;
+    if (texture != null) texture = texture.forTriangle(uv, det);
     boolean ownsU = transparency == 0 || ownsEdge(b, c, det);
     boolean ownsV = transparency == 0 || ownsEdge(c, a, det);
     boolean ownsW = transparency == 0 || ownsEdge(a, b, det);

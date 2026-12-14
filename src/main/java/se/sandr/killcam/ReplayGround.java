@@ -2,7 +2,11 @@ package se.sandr.killcam;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import se.sandr.killcam.cache.definitions.OverlayDefinition;
+import se.sandr.killcam.cache.definitions.UnderlayDefinition;
 import static se.sandr.killcam.ReplayMotion.clamp;
 import static se.sandr.killcam.ReplayMotion.mix;
 
@@ -10,9 +14,7 @@ final class ReplayGround {
   static final int RADIUS = 20;
   static final int SIDE = 2 * RADIUS + 1;
   static final int GRID = SIDE + 1;
-  private static final float[][] UV = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
-  private static final int[][] FACES = {{0, 1, 2}, {0, 2, 3}};
-
+  private final int[] tileStart = new int[SIDE * SIDE + 1];
   final List<Triangle> triangles = new ArrayList<>();
   final ReplayLand.Terrain map;
 
@@ -22,7 +24,7 @@ final class ReplayGround {
     final int[] color = new int[3], light = new int[3];
     final int texture;
 
-    Triangle(Corner a, Corner b, Corner c, int x, int y, float[] uniform, int texture) {
+    Triangle(Corner a, Corner b, Corner c, int x, int y, int hsl, int texture) {
       this.texture = texture;
       Corner[] corners = {a, b, c};
       for (int i = 0; i < corners.length; i++) {
@@ -32,87 +34,136 @@ final class ReplayGround {
         points[i][2] = p.z;
         uv[i][0] = x + p.x;
         uv[i][1] = -y - p.y;
-        float[] rgb = uniform == null ? p.rgb : uniform;
-        color[i] = rgb(rgb[0] * p.light, rgb[1] * p.light, rgb[2] * p.light);
-        light[i] = rgb(p.light * 128, p.light * 128, p.light * 128);
+        color[i] = hsl < 0 ? p.floor : litColor(hsl, p.light);
+        light[i] = Math.round(p.light * (128f / 127f)) * 0x10101;
       }
     }
   }
 
   private static final class Corner {
-    final float x, y, z, light;
-    final float[] rgb;
+    final float x, y, z;
+    final int light, floor;
 
-    Corner(float x, float y, float z, float light, float[] rgb) {
+    Corner(float x, float y, float z, int light, int floor) {
       this.x = x;
       this.y = y;
       this.z = z;
       this.light = light;
-      this.rgb = rgb;
+      this.floor = floor;
     }
 
-    Corner at(float[] uv, int height) {
-      return new Corner(uv[0], uv[1], height, light, rgb);
+    Corner inset() {
+      return new Corner(.25f + .5f * x, .25f + .5f * y, z, light, floor);
     }
 
-    Corner between(Corner other, float t) {
-      return new Corner(mix(x, other.x, t), mix(y, other.y, t), mix(z, other.z, t),
-          mix(light, other.light, t), new float[] {mix(rgb[0], other.rgb[0], t),
-            mix(rgb[1], other.rgb[1], t), mix(rgb[2], other.rgb[2], t)});
+    Corner midpoint(Corner other) {
+      int color = (floor & other.floor) + (((floor ^ other.floor) & 0xfefefe) >> 1);
+      return new Corner((x + other.x) / 2, (y + other.y) / 2, (z + other.z) / 2,
+          (light + other.light) / 2, color);
     }
   }
 
   ReplayGround(ReplayLand.Terrain map, ReplayClip.Location location) {
     this.map = map;
     float[] shadows = shadows(location);
-    Corner[] grid = new Corner[GRID * GRID];
-    float[][] floors = new float[map.floor.length][];
-    for (int i = 0; i < floors.length; i++) floors[i] = rgbChannels(map.floor[i]);
+    int[] upper = lighting(map.heights, shadows);
+    int[] lower = null;
+    Map<Integer, UnderlayDefinition> floors = new HashMap<>();
+    Map<Integer, Integer> overlays = new HashMap<>();
+    UnderlayDefinition[] materials = new UnderlayDefinition[map.floor.length];
+    for (int i = 0; i < materials.length; i++) {
+      if (map.floor[i] >= 0) materials[i] = floors.computeIfAbsent(map.floor[i], ReplayGround::underlay);
+    }
+    // A continuous surface shares vertex colours. Only the overlay has a hard boundary.
+    int[] tint = new int[GRID * GRID];
     for (int x = 0; x < GRID; x++) {
-      for (int y = 0; y < GRID; y++) {
-        float[] rgb = new float[3];
-        float total = 0;
-        for (int i = Math.max(0, x - 4); i < Math.min(SIDE, x + 4); i++) {
-          for (int j = Math.max(0, y - 4); j < Math.min(SIDE, y + 4); j++) {
-            int tile = i * SIDE + j;
-            if (map.floor[tile] < 0) continue;
-            float w = (4.5f - Math.abs(x - i - .5f)) * (4.5f - Math.abs(y - j - .5f));
-            total += w;
-            for (int channel = 0; channel < 3; channel++) rgb[channel] += w * floors[tile][channel];
-          }
-        }
-        for (int channel = 0; channel < 3; channel++) rgb[channel] /= Math.max(1, total);
-        float dx = (heightAt(Math.min(SIDE, x + 1), y) - heightAt(Math.max(0, x - 1), y)) / 256;
-        float dy = (heightAt(x, Math.min(SIDE, y + 1)) - heightAt(x, Math.max(0, y - 1))) / 256;
-        float sun = (.79f + .44f * dx + .42f * dy) / (float) Math.sqrt(1 + dx * dx + dy * dy);
-        int index = x * GRID + y;
-        grid[index] = new Corner(0, 0, heightAt(x, y), (.60f + .56f * Math.max(0, sun)) * shadows[index], rgb);
-      }
+      for (int y = 0; y < GRID; y++) tint[x * GRID + y] = blend(materials, x, y);
     }
     for (int x = 0; x < SIDE; x++) {
       for (int y = 0; y < SIDE; y++) {
         int i = x * GRID + y, tile = x * SIDE + y;
-        int[] heights = map.paintsBelow[tile] ? map.lowerHeights : map.heights;
-        Corner[] corners = {grid[i].at(UV[0], heights[i]), grid[i + GRID].at(UV[1], heights[i + GRID]),
-            grid[i + GRID + 1].at(UV[2], heights[i + GRID + 1]), grid[i + 1].at(UV[3], heights[i + 1])};
+        tileStart[tile] = triangles.size();
         int texture = map.texture[tile];
         boolean overlay = map.top[tile] >= 0 || texture >= 0;
-        boolean underlay = map.floor[tile] >= 0;
-        float[] color = map.top[tile] >= 0 ? rgbChannels(map.top[tile]) : new float[] {115, 118, 108};
-        for (int[] indices : FACES) {
-          Corner a = corners[indices[0]], b = corners[indices[1]], c = corners[indices[2]];
-          if (overlay) {
-            Corner[] face = {a, b, c};
-            float[] distance = new float[3];
-            for (int d = 0; d < 3; d++) distance[d] = overlayDistance(map.shape[tile], face[d]);
-            addClipped(face, distance, 1, x, y, color, texture);
-            if (underlay) addClipped(face, distance, -1, x, y, null, -1);
-          } else if (underlay) {
-            triangles.add(new Triangle(a, b, c, x, y, null, -1));
-          }
+        if (!overlay && materials[tile] == null) continue;
+        int[] heights = map.heights, lights = upper;
+        if (map.paintsBelow[tile]) {
+          if (lower == null) lower = lighting(map.lowerHeights, shadows);
+          heights = map.lowerHeights;
+          lights = lower;
         }
+        Corner[] corners = {corner(0, 0, i, heights, lights, tint), corner(1, 0, i + GRID, heights, lights, tint),
+            corner(1, 1, i + GRID + 1, heights, lights, tint), corner(0, 1, i + 1, heights, lights, tint)};
+        int color = overlay ? overlays.computeIfAbsent(map.top[tile], ReplayGround::overlay) : -1;
+        new Tile(x, y, color, texture, materials[tile] != null).draw(corners, map.shape[tile], overlay);
       }
     }
+    tileStart[SIDE * SIDE] = triangles.size();
+  }
+
+  private static Corner corner(int x, int y, int i, int[] heights, int[] lights, int[] tint) {
+    return new Corner(x, y, heights[i], lights[i], litColor(tint[i], lights[i]));
+  }
+
+  private static int litColor(int hsl, int light) {
+    int l = Math.max(2, Math.min(126, (hsl & 127) * light / 128));
+    return ReplayMesh.paletteColor((hsl & 0xff80) | l);
+  }
+
+  private static UnderlayDefinition underlay(int rgb) {
+    UnderlayDefinition def = new UnderlayDefinition();
+    def.setColor(rgb);
+    def.calculateHsl();
+    return def;
+  }
+
+  private static int overlay(int rgb) {
+    OverlayDefinition def = new OverlayDefinition();
+    def.setRgbColor(rgb < 0 ? 0x73766c : rgb);
+    def.calculateHsl();
+    return pack(def.getHue(), def.getSaturation(), def.getLightness());
+  }
+
+  // Blend the cache's weighted hue over a ten-tile window, ignoring empty map squares.
+  private static int blend(UnderlayDefinition[] materials, int x, int y) {
+    int hue = 0, weight = 0, saturation = 0, lightness = 0, count = 0;
+    for (int i = Math.max(0, x - 5); i < Math.min(SIDE, x + 5); i++) {
+      for (int j = Math.max(0, y - 5); j < Math.min(SIDE, y + 5); j++) {
+        UnderlayDefinition d = materials[i * SIDE + j];
+        if (d == null) continue;
+        hue += d.getHue();
+        weight += d.getHueMultiplier();
+        saturation += d.getSaturation();
+        lightness += d.getLightness();
+        count++;
+      }
+    }
+    return count == 0 ? 0 : pack(hue * 256 / weight, saturation / count, lightness / count);
+  }
+
+  private static int pack(int hue, int saturation, int lightness) {
+    if (lightness > 179) saturation >>= 1;
+    if (lightness > 192) saturation >>= 1;
+    if (lightness > 217) saturation >>= 1;
+    if (lightness > 243) saturation >>= 1;
+    return (hue / 4 & 63) << 10 | (saturation / 32) << 7 | lightness / 2;
+  }
+
+  private static int[] lighting(int[] heights, float[] shadows) {
+    int[] light = new int[GRID * GRID];
+    for (int x = 0; x < GRID; x++) {
+      for (int y = 0; y < GRID; y++) {
+        int i = x * GRID + y;
+        int dx = heights[x == SIDE ? i : i + GRID] - heights[x == 0 ? i : i - GRID];
+        int dy = heights[y == SIDE ? i : i + 1] - heights[y == 0 ? i : i - 1];
+        // The replay measures height upwards. Two adjacent tile steps span 256 model units.
+        int length = (int) Math.sqrt((double) dx * dx + (double) dy * dy + 65536);
+        int nx = dx * 256 / length, ny = dy * 256 / length, up = 65536 / length;
+        int diffuse = 96 + (50 * nx + 50 * ny - 10 * up) / 213;
+        light[i] = Math.max(2, Math.min(126, Math.round(diffuse * shadows[i])));
+      }
+    }
+    return light;
   }
 
   private float[] shadows(ReplayClip.Location location) {
@@ -136,44 +187,78 @@ final class ReplayGround {
     return light;
   }
 
-  private void addClipped(Corner[] face, float[] distance, int side, int x, int y, float[] color, int texture) {
-    Corner[] polygon = new Corner[4];
-    int count = 0;
-    for (int i = 0; i < 3; i++) {
-      int next = (i + 1) % 3;
-      float a = distance[i] * side, b = distance[next] * side;
-      if (a >= 0) polygon[count++] = face[i];
-      if (a * b < 0) polygon[count++] = face[i].between(face[next], a / (a - b));
-    }
-    for (int i = 1; i + 1 < count; i++)
-      triangles.add(new Triangle(polygon[0], polygon[i], polygon[i + 1], x, y, color, texture));
-  }
+  // Each split tile has the four square corners and at most two extra points.
+  // Rotate the basis once, keeping the height and light attached to the world corner.
+  private final class Tile {
+    final int x, y, texture;
+    final int color;
+    final boolean underlay;
 
-  private static float overlayDistance(int shape, Corner p) {
-    int path = shape >> 2, turn = 0;
-    if (path == 9) { path = 1; turn = 1; }
-    else if (path == 10) { path = 1; turn = 3; }
-    else if (path == 11) { path = 8; turn = 3; }
-    float x = p.x, y = 1 - p.y;
-    for (int i = 0; i < ((shape + turn) & 3); i++) {
-      float previous = x;
-      x = y;
-      y = 1 - previous;
+    Tile(int x, int y, int color, int texture, boolean underlay) {
+      this.x = x;
+      this.y = y;
+      this.texture = texture;
+      this.color = color;
+      this.underlay = underlay;
     }
-    switch (path) {
-      case 1: return y - x;
-      case 2: return (1 - y) * .5f - x;
-      case 3: return x - .5f - y * .5f;
-      case 4: return x - (1 - y) * .5f;
-      case 5: return .5f + y * .5f - x;
-      case 6: return .5f - x;
-      case 7: return y - x - .5f;
-      case 8: return x - y + .5f;
-      default: return 1;
+
+    void face(boolean top, Corner a, Corner b, Corner c) {
+      if (top || underlay) triangles.add(new Triangle(a, b, c, x, y, top ? color : -1, top ? texture : -1));
+    }
+
+    void draw(Corner[] corners, int shape, boolean overlay) {
+      int turn = shape & 3, path = shape >> 2;
+      if (!overlay || path == 0) {
+        face(overlay, corners[0], corners[1], corners[3]);
+        face(overlay, corners[1], corners[2], corners[3]);
+        return;
+      }
+      Corner sw = corners[-turn & 3], se = corners[1 - turn & 3];
+      Corner ne = corners[2 - turn & 3], nw = corners[3 - turn & 3];
+      if (path == 1) {
+        face(true, sw, se, nw);
+        face(false, se, ne, nw);
+      } else if (path <= 5) {
+        Corner north = nw.midpoint(ne);
+        boolean west = path == 2 || path == 5;
+        boolean east = path == 3 || path == 4;
+        face(west, sw, north, nw);
+        face(path >= 4, sw, se, north);
+        face(east, se, ne, north);
+      } else if (path == 6) {
+        Corner south = sw.midpoint(se), north = nw.midpoint(ne);
+        face(true, sw, south, nw);
+        face(true, south, north, nw);
+        face(false, south, se, north);
+        face(false, se, ne, north);
+      } else if (path <= 8) {
+        Corner south = sw.midpoint(se), west = sw.midpoint(nw);
+        face(path == 7, sw, south, west);
+        face(path == 8, west, south, nw);
+        face(path == 8, south, ne, nw);
+        face(path == 8, south, se, ne);
+      } else if (path <= 10) {
+        // A rounded corner and its inverse share the same two inset edge points.
+        Corner west = sw.midpoint(nw).inset();
+        Corner north = nw.midpoint(ne).inset();
+        face(path == 9, sw, west, nw);
+        face(path == 9, nw, west, north);
+        face(path == 9, nw, north, ne);
+        face(path == 10, sw, se, west);
+        face(path == 10, west, se, north);
+        face(path == 10, north, se, ne);
+      } else {
+        // The end of a path is a short trapezoid spanning only one quarter of a tile.
+        Corner left = sw.inset(), right = se.inset();
+        face(true, sw, se, right);
+        face(true, sw, right, left);
+        face(false, sw, left, nw);
+        face(false, nw, left, right);
+        face(false, nw, right, ne);
+        face(false, se, ne, right);
+      }
     }
   }
-
-  private float heightAt(int x, int y) { return map.heights[x * GRID + y]; }
 
   float height(float x, float y) { return height(x, y, false); }
 
@@ -184,9 +269,25 @@ final class ReplayGround {
     float u = x - i, v = y - j;
     int[] heights = below ? map.lowerHeights : map.heights;
     int corner = i * GRID + j;
-    float sw = heights[corner], ne = heights[corner + GRID + 1];
-    if (u >= v) return sw * (1 - u) + heights[corner + GRID] * (u - v) + ne * v;
-    return sw * (1 - v) + heights[corner + 1] * (v - u) + ne * u;
+    float sw = heights[corner], se = heights[corner + GRID];
+    float nw = heights[corner + 1], ne = heights[corner + GRID + 1];
+    if (sw == se && sw == nw && sw == ne) return sw;
+    // Keep feet and contact shadows on the triangle that was drawn, including split slopes.
+    int tile = i * SIDE + j;
+    if (map.paintsBelow[tile] == below && map.shape[tile] >= 4) {
+      for (int k = tileStart[tile]; k < tileStart[tile + 1]; k++) {
+        float[][] face = triangles.get(k).points;
+        float[] a = face[0], b = face[1], c = face[2];
+        float dx = x * 128 - a[0], dy = y * 128 - a[1];
+        float bx = b[0] - a[0], by = b[1] - a[1], cx = c[0] - a[0], cy = c[1] - a[1];
+        float area = bx * cy - by * cx;
+        float one = dx * cy - dy * cx, two = bx * dy - by * dx;
+        if (one >= 0 && two >= 0 && one + two <= area)
+          return a[2] + (one * (b[2] - a[2]) + two * (c[2] - a[2])) / area;
+      }
+    }
+    if (u + v <= 1) return sw * (1 - u - v) + se * u + nw * v;
+    return ne * (u + v - 1) + se * (1 - v) + nw * (1 - u);
   }
 
   float contourHeight(float x, float y, boolean below) {
@@ -202,9 +303,5 @@ final class ReplayGround {
 
   static int rgb(float r, float g, float b) {
     return (int) clamp(r, 0, 255) << 16 | (int) clamp(g, 0, 255) << 8 | (int) clamp(b, 0, 255);
-  }
-
-  private static float[] rgbChannels(int rgb) {
-    return new float[] {rgb >> 16 & 255, rgb >> 8 & 255, rgb & 255};
   }
 }

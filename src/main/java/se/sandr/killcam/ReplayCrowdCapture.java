@@ -2,7 +2,6 @@ package se.sandr.killcam;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.Deque;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -19,11 +18,13 @@ final class ReplayCrowdCapture {
   private static final int PROJECTILE_RANGE = 24;
   private final IdentityHashMap<Actor, Integer> keys = new IdentityHashMap<>();
   private final IdentityHashMap<Player, CacheRequest.Look> looks = new IdentityHashMap<>();
-  private final List<Actor> actors = new ArrayList<>();
+  private final List<Actor> actors = new ArrayList<>(ReplayCrowd.ACTOR_LIMIT);
+  private final int[] priorities = new int[ReplayCrowd.ACTOR_LIMIT];
   private final Deque<Integer> shotCycles = new ArrayDeque<>();
   private WorldView view;
   private WorldPoint center;
   private NPC pinned;
+  private Player projectileFighter;
   private int nextKey;
   private long nextSample, nextRoster;
   private ReplayCrowd.Observation[] snapshot = new ReplayCrowd.Observation[0];
@@ -36,6 +37,7 @@ final class ReplayCrowdCapture {
     center = null;
     view = null;
     pinned = null;
+    projectileFighter = null;
     nextSample = nextRoster = 0;
     snapshot = new ReplayCrowd.Observation[0];
   }
@@ -86,10 +88,14 @@ final class ReplayCrowdCapture {
         CacheRequest.Look previous = looks.get(player);
         if (previous != null && previous.sameAs(look)) look = previous;
         else looks.put(player, look);
-        if (player.getInteracting() == local || local.getInteracting() == player) combatant = player.getName();
+        boolean targeting = player.getInteracting() == local && player.getAnimation() >= 0
+            || local.getInteracting() == player && local.getAnimation() >= 0;
+        if (player == projectileFighter || targeting && (player.getHealthRatio() >= 0 || local.getHealthRatio() >= 0))
+          combatant = player.getName();
       }
       observed.add(new ReplayCrowd.Observation(keys.get(actor), npc, look, KillCamRuntime.ActorData.from(actor), combatant));
     }
+    projectileFighter = null;
     snapshot = observed.toArray(new ReplayCrowd.Observation[0]);
     return snapshot;
   }
@@ -97,17 +103,19 @@ final class ReplayCrowdCapture {
   private void updateRoster(Player local, NPC primary) {
     actors.clear();
     if (view != null) {
-      List<Actor> nearby = new ArrayList<>();
-      for (NPC npc : view.npcs()) if (near(npc, center, RANGE)) nearby.add(npc);
-      if (nearby.remove(primary)) actors.add(primary);
-      addNearest(nearby, ReplayCrowd.NPC_LIMIT - actors.size());
-      nearby.clear();
-      for (Player player : view.players())
-        if (player != local && player.getPlayerComposition() != null && near(player, center, RANGE))
-          nearby.add(player);
-      nearby.sort(Comparator.comparing((Actor actor) -> actor != local.getInteracting() && actor.getInteracting() != local)
-          .thenComparingInt(actor -> actor.getWorldLocation().distanceTo(center)));
-      actors.addAll(nearby.subList(0, Math.min(nearby.size(), ReplayCrowd.PLAYER_LIMIT)));
+      for (NPC npc : view.npcs()) {
+        int distance = distanceToCenter(npc);
+        if (distance <= RANGE) select(npc, npc == primary ? -1 : distance, 0, ReplayCrowd.NPC_LIMIT);
+      }
+      int start = actors.size();
+      Actor target = local.getInteracting();
+      for (Player player : view.players()) {
+        if (player == local || player.getPlayerComposition() == null) continue;
+        int distance = distanceToCenter(player);
+        if (distance > RANGE) continue;
+        boolean involved = player == projectileFighter || player == target || player.getInteracting() == local;
+        select(player, involved ? distance : RANGE + 1 + distance, start, ReplayCrowd.PLAYER_LIMIT);
+      }
     }
     IdentityHashMap<Actor, Integer> active = new IdentityHashMap<>();
     for (Actor actor : actors) {
@@ -120,9 +128,25 @@ final class ReplayCrowdCapture {
     looks.keySet().removeIf(player -> !keys.containsKey(player));
   }
 
-  private void addNearest(List<Actor> nearby, int limit) {
-    nearby.sort(Comparator.comparingInt(actor -> actor.getWorldLocation().distanceTo(center)));
-    actors.addAll(nearby.subList(0, Math.min(nearby.size(), limit)));
+  private int distanceToCenter(Actor actor) {
+    return actor.getLocalLocation() == null ? Integer.MAX_VALUE : actor.getWorldLocation().distanceTo(center);
+  }
+
+  // Keep only the best ten of each type. Equal priorities retain the world view's iteration order.
+  private void select(Actor actor, int priority, int start, int limit) {
+    int end = actors.size();
+    if (end == start + limit) {
+      if (priority >= priorities[end - 1]) return;
+      end--;
+      actors.remove(end);
+    }
+    int index = end;
+    while (index > start && priority < priorities[index - 1]) {
+      priorities[index] = priorities[index - 1];
+      index--;
+    }
+    priorities[index] = priority;
+    actors.add(index, actor);
   }
 
   private static boolean near(Actor actor, WorldPoint position, int range) {
@@ -143,7 +167,12 @@ final class ReplayCrowdCapture {
     int effect = projectile.getId();
     if (duration <= 0 || duration > 5000 || Math.abs(delay) > 5000 || effect < 0 || effect > 65535) return null;
     Actor other = source == local ? target : target == local ? source : null;
+    if (other instanceof Player) {
+      projectileFighter = (Player) other;
+      nextRoster = nextSample = 0;
+    }
     String combatant = other instanceof Player ? ((Player) other).getName() : null;
-    return new ReplayCrowd.Shot(0, effect, delay, duration, from.getX(), from.getY(), to.getX(), to.getY(), combatant);
+    return new ReplayCrowd.Shot(0, effect, delay, duration, from.getX(), from.getY(), to.getX(), to.getY(), combatant,
+        source instanceof NPC && keys.containsKey(source) && !(target instanceof Player && target != local));
   }
 }

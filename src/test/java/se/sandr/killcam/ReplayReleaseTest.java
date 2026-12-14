@@ -1,0 +1,285 @@
+package se.sandr.killcam;
+
+import static org.junit.Assert.*;
+
+import java.awt.Component;
+import java.awt.Container;
+import java.io.IOException;
+import javax.swing.JButton;
+import javax.swing.JLabel;
+import javax.swing.SwingUtilities;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
+import okhttp3.HttpUrl;
+import okhttp3.OkHttpClient;
+import okhttp3.Protocol;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
+import org.junit.Test;
+
+public class ReplayReleaseTest {
+  private static ReplayClip detailed(ReplayClip clip) {
+    clip.rich = clip.localMotion = true;
+    for (ReplayClip.Frame f : clip.frames) {
+      f.state.actor.motion = new KillCamRuntime.MotionData(f.time % 128, 10, 819, 2, true);
+      f.state.npc.crowdKey = 11;
+      f.state.npc.actor.motion = new KillCamRuntime.MotionData(13, 65, -1, 0, true);
+    }
+    return clip;
+  }
+
+  @Test public void partialHistoryNeedsAConfirmedLossAndSeeksToFirstObservation() throws Exception {
+    ReplayRecorder recorder = new ReplayRecorder();
+    int death = ReplayFixture.DEATH;
+    recorder.sample(death - 1300, ReplayFixture.sample(death - 1300, 243));
+    assertTrue(recorder.sample(death, ReplayFixture.sample(death, 243)));
+    assertNull(recorder.finish(death + 7000));
+    recorder.confirm(death + 7000, death);
+    ReplayClip clip = recorder.finish(death + 7000);
+    byte[] data = ReplayCodec.encodeForRelay(clip, true, 20480, true);
+    ReplayClip copy = ReplayCodec.decode(data);
+    assertEquals(5700, copy.availableFrom);
+    assertEquals(5700, copy.frames.get(0).time);
+    assertEquals(7000, copy.frames.get(1).time);
+    ReplayPlayback playback = new ReplayPlayback(copy, 0);
+    playback.control('t', 0, 0, null, 90);
+    assertEquals(5700, playback.time(90));
+    assertNull(ReplayCodec.legacyCopy(copy, 20480));
+    assertThrows(IOException.class, () -> ReplayCodec.encodeForRelay(clip, true));
+    System.out.println("Partial pre-roll 1300 ms: " + data.length + " bytes");
+  }
+
+  @Test public void denseRecordingSurvivesHistoryPressure() throws Exception {
+    ReplayRecorder recorder = new ReplayRecorder();
+    for (int i = 0; i <= 14600; i += 10) {
+      KillCamRuntime.Sample sample = ReplayFixture.sample(i, 243);
+      sample.rich = true;
+      recorder.sample(i, sample);
+    }
+    recorder.confirm(14600, 7600);
+    ReplayClip clip = recorder.finish(14600);
+    assertNotNull(clip);
+    assertTrue(clip.frames.size() <= ReplayClip.MAX_FRAMES);
+    assertTrue(clip.frames.stream().anyMatch(f -> f.time == 7000 && f.state.hp == 0));
+    assertTrue(clip.frames.stream().anyMatch(f -> f.state.shot != null));
+    assertTrue(ReplayCodec.encodeForRelay(clip, true, 20480, true).length <= 20480);
+  }
+
+  @Test public void cameraIsOmittedAndLegacyAndRichRemainReadable() throws Exception {
+    ReplayClip clip = detailed(ReplayFixture.clip(243));
+    byte[] rich = ReplayCodec.encodeForRelay(clip, true, 20480, true);
+    clip.frames.get(0).state.camera = new int[] {1500, 411, 3990};
+    assertArrayEquals(rich, ReplayCodec.encodeForRelay(clip, true, 20480, true));
+    ReplayClip copy = ReplayCodec.decode(rich);
+    assertTrue(ReplayCodec.validRelayPayload(copy));
+    assertFalse(ReplayCodec.validRelayPayload(ReplayCodec.decode(ReplayCodec.encode(clip))));
+    assertArrayEquals(rich, ReplayCodec.encode(copy));
+    assertEquals(819, copy.frames.get(0).state.actor.motion.movement);
+    assertArrayEquals(ReplayClip.standardCamera(), copy.frames.get(0).state.camera);
+    assertFalse(ReplayCodec.decode(ReplayCodec.legacyCopy(copy, 8192)).rich);
+    assertTrue(ReplayCodec.encodeForRelay(clip, true, 8192, false)[0] <= 11);
+    assertFalse(ReplayCodec.decode(rich).fromRelay);
+    for (ReplayDemo demo : ReplayDemo.values()) {
+      ReplayClip local = demo.load(243);
+      assertThrows(IOException.class, () -> ReplayCodec.encodeForRelay(local, true, 20480, true));
+      assertTrue(ReplayCodec.encode(local).length > 0);
+    }
+  }
+
+  @Test public void relaySupportAloneDoesNotShareUnmatchedPlayers() throws Exception {
+    for (String killer : new String[]{null, "not observed"}) {
+      ReplayClip clip = detailed(ReplayFixture.multiPvpClip(243));
+      clip.killer = killer;
+      ReplayClip copy = ReplayCodec.decode(ReplayCodec.encodeForRelay(clip, true, 20480, true));
+      assertTrue(ReplayCodec.validRelayPayload(copy));
+      assertTrue(copy.crowd.frames.stream().flatMap(frame -> Arrays.stream(frame.members))
+          .allMatch(actor -> actor.model >= 0));
+      assertTrue(copy.crowd.shots.isEmpty());
+      assertEquals(ReplayFixture.clip(243).looks.size(), copy.looks.size());
+    }
+  }
+
+  @Test public void multiKeepsTenNpcsAndTenFightersButNoBystanderLooksOrShots() throws Exception {
+    ReplayClip clip = detailed(ReplayFixture.multiPvpClip(243));
+    for (int i = 1; i < clip.crowd.frames.size() - 1; i++) {
+      ReplayCrowd.Frame old = clip.crowd.frames.get(i);
+      ReplayCrowd.Member[] next = Arrays.copyOf(old.members, 20);
+      for (int k = 10; k < 20; k++)
+        next[k] = new ReplayCrowd.Member(k + 1, 260 + k, clip.frames.get(i).state.npc.actor);
+      clip.crowd.frames.set(i, new ReplayCrowd.Frame(old.time, next));
+    }
+    clip.crowd.shots.add(new ReplayCrowd.Shot(6600, 123, 0, 400, 3223, 3220, 3224, 3218, null, true));
+    byte[] data = ReplayCodec.encodeForRelay(clip, true, 20480, true);
+    ReplayClip copy = ReplayCodec.decode(data);
+    assertTrue(ReplayCodec.validRelayPayload(copy));
+    assertTrue(copy.combatants.isEmpty());
+    assertEquals(19, copy.crowd.frames.get(copy.crowd.frameAt(3000)).members.length);
+    assertEquals(10, Arrays.stream(copy.crowd.frames.get(copy.crowd.frameAt(3000)).members)
+        .filter(m -> m.model < 0).count());
+    assertEquals(11, copy.crowd.shots.size());
+    assertFalse(copy.crowd.shots.stream().anyMatch(s -> s.effect == 89));
+    assertTrue(copy.crowd.shots.stream().anyMatch(s -> s.effect == 123));
+    System.out.println("10 NPC + 10 players: " + data.length + " bytes. Legacy: "
+        + ReplayCodec.legacyCopy(copy, 20480).length + " bytes");
+    ReplayClip dense = detailed(ReplayFixture.densePvpClip(243));
+    byte[] reduced = ReplayCodec.encodeForRelay(dense, true, 20480, true);
+    assertTrue(reduced.length <= 20480);
+    assertTrue(ReplayCodec.decode(reduced).frames.stream().anyMatch(f -> f.time == 7000 && f.state.hp == 0));
+    System.out.println("Random high entropy: " + reduced.length + " bytes");
+  }
+
+  @Test public void postDeathInteractionAndUnmatchedPacketsStayPrivate() throws Exception {
+    ReplayRecorder recorder = new ReplayRecorder();
+    for (int i = 0; i <= 14600; i += 100) {
+      KillCamRuntime.Sample sample = ReplayFixture.sample(i, 243);
+      sample.rich = true;
+      sample.crowd = new ReplayCrowd.Observation[] {
+        new ReplayCrowd.Observation(17, -1, sample.look, sample.state.actor, i > 7600 ? "Someone" : null)
+      };
+      recorder.sample(i, sample);
+    }
+    recorder.confirm(14600, 7600);
+    ReplayClip clip = recorder.finish(14600);
+    assertTrue(clip.combatants.isEmpty());
+    byte[] data = ReplayCodec.encodeForRelay(clip, true, 20480, true);
+    assertTrue(ReplayCodec.decode(data).crowd.empty());
+    RecentDeaths recent = new RecentDeaths();
+    RecentDeaths.Death entry = recent.remember(clip, data, 5000, 99000, false);
+    assertNull(recent.find(clip.name, 5000, 243, 5000));
+    assertNull(recent.latest(null, 243, 5000));
+    assertNull(recent.get(entry.id, 5000));
+    assertEquals(List.of(), recent.visibleDeaths(5000));
+  }
+
+  @Test public void richPkPreservesSubjectWithNoBank() throws Exception {
+    ReplayClip pk = detailed(ReplayFixture.pkClip(243));
+    pk.bank = new LocalBankValue.Report(500, false);
+    ReplayClip copy = ReplayCodec.decode(ReplayCodec.encodeForRelay(pk, true, 20480, true));
+    assertEquals("Mega Hard", copy.pkVictim);
+    assertNull(copy.bank);
+    assertEquals(11, ReplayCodec.legacyCopy(copy, 20480)[0]);
+  }
+
+  private static class Listener implements ReplayEngine.Listener {
+    public void loadAssets(ReplayEngine.Assets assets, CacheRequest request, ReplayClip clip) {
+      ReplayFixture.loadPlayer(assets);
+      assets.ready();
+    }
+    public void open(int id, ReplayClip replay, boolean cached) {}
+    public void frame(byte[] frame) {}
+    public void end() {}
+    public void death() {}
+    public void notice(String message) {}
+  }
+
+  private static void waitFor(BooleanSupplier condition) throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(7);
+    while (!condition.getAsBoolean()) {
+      assertTrue("Timed out", System.nanoTime() < deadline);
+      Thread.sleep(10);
+    }
+  }
+
+  private static void record(ReplayEngine engine) {
+    long start = KillCamRuntime.now() - 14600;
+    for (int i = 0; i <= 14600; i += 100) {
+      KillCamRuntime.Sample sample = ReplayFixture.sample(i, 243);
+      sample.rich = true;
+      assertTrue(engine.observe(start + i, sample));
+    }
+    assertTrue(engine.confirm(start + 14600, start + 7600));
+  }
+
+  @Test public void firstFrameIsRetriedBeforeSound() throws Exception {
+    AtomicInteger frames = new AtomicInteger(), sounds = new AtomicInteger();
+    AtomicLong clock = new AtomicLong();
+    try (ReplayEngine engine = new ReplayEngine(new Listener() {
+      public void frame(byte[] frame) {
+        if (frames.incrementAndGet() == 1) throw new OutOfMemoryError("synthetic first frame");
+      }
+      public void death() { sounds.incrementAndGet(); }
+    }, false, clock::get)) {
+      engine.setAutomaticEnabled(true);
+      record(engine);
+      waitFor(engine::lowOnMemory);
+      assertEquals(0, sounds.get());
+      clock.set(5001);
+      waitFor(() -> sounds.get() > 0);
+      assertEquals(1, sounds.get());
+      assertTrue(frames.get() >= 2);
+    }
+  }
+
+  private static Component visibleText(Container parent, String text) {
+    for (Component component : parent.getComponents()) {
+      if (!component.isVisible()) continue;
+      if (component instanceof JLabel && ((JLabel) component).getText().endsWith(text)) return component;
+      if (component instanceof JButton && text.equals(((JButton) component).getText())) return component;
+      if (component instanceof Container) {
+        Component match = visibleText((Container) component, text);
+        if (match != null) return match;
+      }
+    }
+    return null;
+  }
+
+  @Test public void devPreviewNeverQueuesAReplayOrRevivesAnUpload() throws Exception {
+    try (ReplayEngine engine = new ReplayEngine(new Listener())) {
+      SwingUtilities.invokeAndWait(() -> {
+        ReplayHistoryPanel panel = new ReplayHistoryPanel(engine, null, null, null, null,
+            demo -> {}, () -> false, hidden -> {});
+        try {
+          assertNotNull(visibleText(panel, "Uploads · Local only"));
+          assertNull(visibleText(panel, "Retry upload"));
+          panel.addUploadPreview(() -> {});
+          for (RecentDeaths.Delivery state : RecentDeaths.Delivery.values())
+            assertNotNull(visibleText(panel, " · " + state.label));
+          ((JButton) visibleText(panel, "Retry upload")).doClick(0);
+          assertNull(visibleText(panel, "Retry upload"));
+          assertNull(visibleText(panel, " · Failed"));
+          assertTrue(engine.visibleDeaths().isEmpty());
+          assertNull(engine.archive());
+        } finally {
+          panel.close();
+        }
+      });
+    }
+  }
+
+  @Test public void retriesTransientFailuresAndManualRetryUsesSameUploadId() throws Exception {
+    var posts = new LinkedBlockingQueue<String>();
+    AtomicInteger count = new AtomicInteger();
+    OkHttpClient client = new OkHttpClient.Builder().addInterceptor(chain -> {
+      var req = chain.request();
+      int status = 204;
+      if (req.method().equals("POST")) {
+        posts.add(req.header("HCW-Upload-Id"));
+        status = count.incrementAndGet() <= 3 ? 502 : 204;
+      }
+      return new Response.Builder().request(req).protocol(Protocol.HTTP_1_1)
+          .header("HCW-Rich", "1").header("HCW-Max-Payload", "20480").header("HCW-Cursor", "1")
+          .code(status).message("Mock").body(ResponseBody.create(null, new byte[0])).build();
+    }).build();
+    try (ReplayEngine engine = new ReplayEngine(new Listener())) {
+      engine.setRelayMode(client, HttpUrl.get("https://relay.example.test/events"), true, true);
+      assertEquals("Sharing on", engine.uploadMode());
+      record(engine);
+      String id = posts.poll(4, TimeUnit.SECONDS);
+      assertNotNull(id);
+      assertEquals(id, posts.poll(7, TimeUnit.SECONDS));
+      assertEquals(id, posts.poll(7, TimeUnit.SECONDS));
+      RecentDeaths.Death entry = engine.visibleDeaths().get(0);
+      waitFor(() -> engine.canRetry(entry));
+      engine.retry(entry.id);
+      assertEquals(id, posts.poll(3, TimeUnit.SECONDS));
+      waitFor(() -> entry.delivery == RecentDeaths.Delivery.SENT);
+      assertFalse(engine.canRetry(entry));
+      assertEquals(4, count.get());
+    }
+  }
+}

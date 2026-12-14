@@ -60,10 +60,11 @@ final class KillCamRuntime {
   private static final String REPLAY_GUIDE = "https://github.com/Dextiz/hcw-killcam#how-it-works";
   private static final String SHARING_DETAILS =
       "HCW Kill Cam reconstructs near 1:1 replays from gameplay events and game cache assets.<br><br>"
-          + "It shares 14 seconds of event data <b>ONLY</b> when you lose Hardcore status "
+          + "It shares up to 14 seconds of event data <b>ONLY</b> when you lose Hardcore status "
           + "or the game announces your PK on a Hardcore World. "
           + "Our server keeps replays in <b>Recent deaths</b> for up to <b>24 hours</b>.<br>"
-          + "Replays may show names, gear, location, estimated value and total level.<br><br>"
+          + "Replays may show names, gear, location, estimated bank value and total level.<br>"
+          + "Viewers can keep favorites beyond 24 hours.<br><br>"
           + "<i>But since you never die, this doesn’t matter… Right?</i>";
   private static final String CONNECTION_DETAILS = DEVELOPMENT_CAPTURE
       ? "This development client keeps replays local."
@@ -106,8 +107,7 @@ final class KillCamRuntime {
   private long pendingDeathAt;
   private String recordingDeathPlayer;
   private long recordingDeathUntil;
-  private long lastPulse, lastCamera;
-  private int yaw = -1, pitch = -1, zoom = -1;
+  private long lastPulse, nextMotion, nextArena, nextOpponentSearch;
 
   static long now() {
     return TimeUnit.NANOSECONDS.toMillis(System.nanoTime());
@@ -168,6 +168,12 @@ final class KillCamRuntime {
         return showIncomingDeath(viewer, death);
       }
 
+      @Override public void deliveryChanged(RecentDeaths.Death entry) {
+        SwingUtilities.invokeLater(() -> {
+          if (window == viewer && history != null) history.deliveryChanged(entry);
+        });
+      }
+
       @Override public void notice(String notice) {
         game.invokeLater(() -> {
           if (window == viewer && client.getGameState() == GameState.LOGGED_IN)
@@ -201,6 +207,8 @@ final class KillCamRuntime {
           demo -> playFromHistory(worker, revision -> worker.playDemo(demo, revision)),
           () -> Boolean.parseBoolean(settings.getConfiguration(CONFIG_GROUP, HIDE_DEMOS_KEY)),
           hidden -> settings.setConfiguration(CONFIG_GROUP, HIDE_DEMOS_KEY, hidden));
+      if (DEVELOPMENT_CAPTURE)
+        history.addUploadPreview(() -> playFromHistory(worker, revision -> worker.playDemo(ReplayDemo.first(), revision)));
       historyButton = NavigationButton.builder()
           .tooltip("HCW Kill Cam")
           .icon(ImageUtil.resizeImage(ImageUtil.loadImageResource(KillCamRuntime.class, "history-icon.png"), 24, 24))
@@ -731,7 +739,7 @@ final class KillCamRuntime {
   }
 
   static int observedNpcModel(NPC npc) {
-    return DEVELOPMENT_CAPTURE ? resolvedNpcModel(npc) : npc.getId();
+    return resolvedNpcModel(npc);
   }
 
   static int resolvedNpcModel(NPC npc) {
@@ -770,7 +778,7 @@ final class KillCamRuntime {
     ReplayCrowd.Observation[] crowd;
     ReplayCrowd.Shot crowdShot;
     ReplayArena.Snapshot arena = ReplayArena.Snapshot.EMPTY;
-    boolean devCapture, test;
+    boolean devCapture, test, rich;
     State state;
     OverheadData overheads;
     ReplayStats stats;
@@ -822,17 +830,6 @@ final class KillCamRuntime {
     return (angle14 & 16383) >>> 3;
   }
 
-  private int distance(Player p) {
-    LocalPoint xy = p.getLocalLocation();
-    if (xy == null || client.getScale() <= 0) return 2000;
-    double d =
-        Math.hypot(client.getCameraX() - xy.getX(), client.getCameraY() - xy.getY())
-            / Math.max(.15, Math.cos(client.getCameraPitch() * Math.PI / 8192));
-    // The .hcw format uses the focal length of the original 272-pixel reference viewport.
-    d = d * 595 * client.getViewportHeight() / (client.getScale() * 272.0);
-    return (int) Math.round(Math.max(640, Math.min(8000, d)) / 16) * 16;
-  }
-
   private int[] chunks(Player p) {
     WorldView v = p.getWorldView();
     if (v == null || !v.isInstance()) return null;
@@ -871,12 +868,14 @@ final class KillCamRuntime {
     if (p.getInteracting() instanceof NPC) opponent = (NPC) p.getInteracting();
     if (opponent != null && p.getWorldLocation().distanceTo(opponent.getWorldLocation()) > 24)
       opponent = null;
-    if (opponent == null && p.getWorldView() != null)
+    if (opponent == null && p.getWorldView() != null && t >= nextOpponentSearch) {
+      nextOpponentSearch = t + 200;
       for (NPC n : p.getWorldView().npcs())
         if (n.getInteracting() == p) {
           opponent = n;
           break;
         }
+    }
     Sample s = new Sample();
     s.name = p.getName();
     if (s.name == null) return;
@@ -886,6 +885,7 @@ final class KillCamRuntime {
     s.chunks = chunks(p);
     s.hcw = client.getWorldType().contains(WorldType.HARDCORE_MAIN);
     s.devCapture = DEVELOPMENT_CAPTURE;
+    s.rich = true;
     s.test = test;
     s.death = death && s.hcw;
     if (s.death || pk != null) s.stats = ReplayStats.capture(client);
@@ -894,13 +894,10 @@ final class KillCamRuntime {
     s.look = CacheRequest.Look.from(p.getPlayerComposition());
     State d = new State();
     s.state = d;
-    d.actor = ActorData.from(p, DEVELOPMENT_CAPTURE);
+    d.actor = ActorData.from(p, true);
     d.hp = Math.max(0, client.getBoostedSkillLevel(Skill.HITPOINTS));
     d.max_hp = client.getRealSkillLevel(Skill.HITPOINTS);
-    yaw = replayAngle(client.getCameraYaw());
-    pitch = replayAngle(client.getCameraPitch());
-    zoom = distance(p);
-    d.camera = new int[] {yaw, pitch, zoom};
+    d.camera = ReplayClip.standardCamera();
     d.hit = hit;
     d.shot = shot;
     s.overheads = OverheadData.capture(p, opponent);
@@ -910,14 +907,14 @@ final class KillCamRuntime {
       n.id = opponentModel;
       n.hp = opponent.getHealthRatio();
       n.scale = opponent.getHealthScale();
-      n.actor = ActorData.from(opponent, DEVELOPMENT_CAPTURE);
+      n.actor = ActorData.from(opponent, true);
       if (n.actor.motion != null) n.index = opponent.getIndex();
       d.npc = n;
     }
-    if (DEVELOPMENT_CAPTURE && opponent != null && opponentModel != lastOpponentId) crowd.sampleChanged();
+    if (opponent != null && opponentModel != lastOpponentId) crowd.sampleChanged();
     s.crowd = crowd.sample(p, opponent, t);
-    if (d.npc != null && d.npc.actor.motion != null) d.npc.crowdKey = crowd.key(opponent);
-    if (DEVELOPMENT_CAPTURE) s.arena = arena.current();
+    if (d.npc != null) d.npc.crowdKey = crowd.key(opponent);
+    s.arena = arena.current();
     s.crowdShot = crowdShot;
     if (worker.observe(t, s, pk == null ? null : pk.player)) {
       if (s.death) {
@@ -945,73 +942,80 @@ final class KillCamRuntime {
     ReplayEngine worker = engine;
     if (worker == null) return;
     boolean detailed = !worker.lowOnMemory();
-    if (detailed && eligible()) {
+    if (detailed && t >= nextMotion && eligible()) {
+      nextMotion = t + 40;
       Player player = client.getLocalPlayer();
       int opponentModel = opponent == null ? -1 : observedNpcModel(opponent);
-      boolean arenaChanged = DEVELOPMENT_CAPTURE && arena.sample(client, player, opponent);
-      if (arenaChanged || crowd.needsSample(t) || ActorData.from(player, DEVELOPMENT_CAPTURE).changedFrom(lastPlayer)
+      boolean arenaChanged = false;
+      if (t >= nextArena) {
+        nextArena = t + 100;
+        arenaChanged = arena.sample(client, player, opponent);
+      }
+      if (arenaChanged || crowd.needsSample(t) || ActorData.from(player, true).changedFrom(lastPlayer)
           || OverheadData.capture(player, opponent).changedFrom(lastOverheads)
           || opponentModel != lastOpponentId
-          || (opponentModel >= 0 && ActorData.from(opponent, DEVELOPMENT_CAPTURE).changedFrom(lastOpponent))) {
+          || (opponentModel >= 0 && ActorData.from(opponent, true).changedFrom(lastOpponent))) {
         observe(null, null, false);
       }
     }
     if (t - lastPulse < 80) return;
     lastPulse = t;
-    if (detailed && eligible() && t - lastCamera >= 100) {
-      lastCamera = t;
-      Player p = client.getLocalPlayer();
-      if (yaw != replayAngle(client.getCameraYaw())
-          || pitch != replayAngle(client.getCameraPitch())
-          || zoom != distance(p)) observe(null, null, false);
-    }
     worker.pulse(t);
   }
 
   @Subscribe
   public void onGameObjectSpawned(GameObjectSpawned e) {
-    if (DEVELOPMENT_CAPTURE) arena.sceneObjectChanged(e.getGameObject());
+    if (eligible()) arena.sceneObjectChanged(e.getGameObject());
   }
 
   @Subscribe
   public void onGameObjectDespawned(GameObjectDespawned e) {
-    if (DEVELOPMENT_CAPTURE) arena.sceneObjectChanged(e.getGameObject());
+    if (eligible()) arena.sceneObjectChanged(e.getGameObject());
   }
 
   @Subscribe
   public void onGroundObjectSpawned(GroundObjectSpawned e) {
-    if (DEVELOPMENT_CAPTURE) arena.sceneObjectChanged(e.getGroundObject());
+    if (eligible()) arena.sceneObjectChanged(e.getGroundObject());
   }
 
   @Subscribe
   public void onGroundObjectDespawned(GroundObjectDespawned e) {
-    if (DEVELOPMENT_CAPTURE) arena.sceneObjectChanged(e.getGroundObject());
+    if (eligible()) arena.sceneObjectChanged(e.getGroundObject());
   }
 
   @Subscribe
   public void onWallObjectSpawned(WallObjectSpawned e) {
-    if (DEVELOPMENT_CAPTURE) arena.sceneObjectChanged(e.getWallObject());
+    if (eligible()) arena.sceneObjectChanged(e.getWallObject());
   }
 
   @Subscribe
   public void onWallObjectDespawned(WallObjectDespawned e) {
-    if (DEVELOPMENT_CAPTURE) arena.sceneObjectChanged(e.getWallObject());
+    if (eligible()) arena.sceneObjectChanged(e.getWallObject());
   }
 
   @Subscribe
   public void onDecorativeObjectSpawned(DecorativeObjectSpawned e) {
-    if (DEVELOPMENT_CAPTURE) arena.sceneObjectChanged(e.getDecorativeObject());
+    if (eligible()) arena.sceneObjectChanged(e.getDecorativeObject());
   }
 
   @Subscribe
   public void onDecorativeObjectDespawned(DecorativeObjectDespawned e) {
-    if (DEVELOPMENT_CAPTURE) arena.sceneObjectChanged(e.getDecorativeObject());
+    if (eligible()) arena.sceneObjectChanged(e.getDecorativeObject());
   }
 
   @Subscribe
   public void onAnimationChanged(AnimationChanged e) {
-    if (e.getActor() == client.getLocalPlayer() || e.getActor() == opponent)
+    Player local = client.getLocalPlayer();
+    if (local == null || !eligible()) return;
+    Actor actor = e.getActor();
+    if (actor instanceof Player && actor != local
+        && (actor.getInteracting() == local || local.getInteracting() == actor)) {
+      crowd.sampleChanged();
       observe(null, null, false);
+    } else if (actor == local || actor == opponent) {
+      if (actor == local && local.getInteracting() instanceof Player) crowd.sampleChanged();
+      observe(null, null, false);
+    }
   }
 
   @Subscribe
@@ -1020,6 +1024,7 @@ final class KillCamRuntime {
     if (local != null && ((e.getSource() == local && e.getTarget() instanceof Player)
         || (e.getTarget() == local && e.getSource() instanceof Player))) {
       crowd.rosterChanged();
+      crowd.sampleChanged();
       observe(null, null, false);
     }
   }

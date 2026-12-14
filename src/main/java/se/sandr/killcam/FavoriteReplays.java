@@ -27,9 +27,21 @@ final class FavoriteReplays {
     final UUID id;
     final long receivedAt;
     final String displayName;
-    final boolean pk;
+    final boolean pk, fromRelay;
+    final RecentDeaths.Delivery delivery;
 
     Entry(UUID id, long receivedAt, String displayName, boolean pk) {
+      this(id, receivedAt, displayName, pk, false);
+    }
+
+    Entry(UUID id, long receivedAt, String displayName, boolean pk, boolean fromRelay) {
+      this(id, receivedAt, displayName, pk, fromRelay, RecentDeaths.Delivery.LOCAL);
+    }
+
+    private Entry(UUID id, long receivedAt, String displayName, boolean pk, boolean fromRelay,
+        RecentDeaths.Delivery delivery) {
+      this.delivery = fromRelay ? null : delivery;
+      this.fromRelay = fromRelay;
       this.id = id;
       this.receivedAt = receivedAt;
       this.displayName = displayName;
@@ -39,7 +51,7 @@ final class FavoriteReplays {
     private String basename() { return receivedAt + "_" + id; }
   }
 
-  List<Entry> load() throws IOException {
+  synchronized List<Entry> load() throws IOException {
     Filepath folder = directory();
     if (!folder.exists()) return List.of();
     List<Entry> result = new ArrayList<>();
@@ -67,8 +79,15 @@ final class FavoriteReplays {
       if (label.exists()) {
         try (var input = label.openInputStream()) {
           byte[] bytes = input.readNBytes(129);
-          if (bytes.length > 1 && bytes.length <= 128 && (bytes[0] == 'D' || bytes[0] == 'P')) {
-            return new Entry(id, at, new String(bytes, 1, bytes.length - 1, StandardCharsets.UTF_8), bytes[0] == 'P');
+          if (bytes.length > 1 && bytes.length <= 128 && "DPdp".indexOf(bytes[0]) >= 0) {
+            String[] fields = new String(bytes, 1, bytes.length - 1, StandardCharsets.UTF_8).split("\n", 2);
+            RecentDeaths.Delivery delivery = RecentDeaths.Delivery.LOCAL;
+            if (fields.length == 2) {
+              for (RecentDeaths.Delivery state : RecentDeaths.Delivery.values())
+                if (state != RecentDeaths.Delivery.SENDING && state.name().equals(fields[1])) delivery = state;
+            }
+            return new Entry(id, at, fields[0], bytes[0] == 'P' || bytes[0] == 'p',
+                bytes[0] == 'p' || bytes[0] == 'd', delivery);
           }
         }
       }
@@ -78,27 +97,49 @@ final class FavoriteReplays {
     return new Entry(id, at, null, false);
   }
 
-  ReplayClip open(Entry entry) throws IOException {
+  synchronized ReplayClip open(Entry entry) throws IOException {
     Filepath folder = directory();
     ReplayClip clip;
     try (var input = folder.joinSegment(entry.basename() + ".hcw").openInputStream()) {
       clip = ReplayCodec.decode(input.readNBytes(ReplayCodec.LOCAL_LIMIT + 1));
     }
-    if (entry.displayName == null) writeLabel(folder, entry.basename(), clip.deceased(), clip.pkVictim != null);
+    clip.fromRelay = entry.fromRelay && clip.deceased().equals(entry.displayName)
+        && entry.pk == (clip.pkVictim != null) && ReplayCodec.validRelayPayload(clip);
+    if (entry.displayName == null)
+      writeLabel(folder, new Entry(entry.id, entry.receivedAt, clip.deceased(), clip.pkVictim != null));
     return clip;
   }
 
-  void save(RecentDeaths.Death death) throws IOException {
+  synchronized void save(RecentDeaths.Death death) throws IOException {
     Filepath folder = directory();
     folder.createDirectories();
     String basename = death.receivedAt + "_" + death.id;
     writeAtomically(folder, basename + ".hcw", death.data);
-    writeLabel(folder, basename, death.displayName, death.pk);
+    writeLabel(folder, label(death));
   }
 
-  private static void writeLabel(Filepath folder, String basename, String player, boolean pk) {
+  private static Entry label(RecentDeaths.Death death) {
+    // A favorite is a local copy. Never restore an in-flight upload or its retry token.
+    RecentDeaths.Delivery state = death.delivery;
+    return new Entry(death.id, death.receivedAt, death.displayName, death.pk, death.fromRelay,
+        state == RecentDeaths.Delivery.SENDING ? RecentDeaths.Delivery.LOCAL : state);
+  }
+
+  synchronized Entry updateDelivery(RecentDeaths.Death death) throws IOException {
+    Entry entry = label(death);
+    Filepath folder = directory();
+    if (entry.fromRelay || !folder.joinSegment(entry.basename() + ".hcw").isFile()) return null;
+    writeLabel(folder, entry);
+    return entry;
+  }
+
+  private static void writeLabel(Filepath folder, Entry entry) {
     try {
-      writeAtomically(folder, basename + ".meta", ((pk ? "P" : "D") + player).getBytes(StandardCharsets.UTF_8));
+      String type = entry.fromRelay ? (entry.pk ? "p" : "d") : (entry.pk ? "P" : "D");
+      String status = entry.delivery == null || entry.delivery == RecentDeaths.Delivery.LOCAL
+          ? "" : "\n" + entry.delivery.name();
+      writeAtomically(folder, entry.basename() + ".meta",
+          (type + entry.displayName + status).getBytes(StandardCharsets.UTF_8));
     } catch (IOException e) {
       // The replay remains playable if its sidebar label could not be cached.
       LOG.debug("Could not cache a saved replay label", e);
@@ -120,7 +161,7 @@ final class FavoriteReplays {
     }
   }
 
-  void remove(Entry entry) throws IOException {
+  synchronized void remove(Entry entry) throws IOException {
     Filepath folder = directory();
     folder.joinSegment(entry.basename() + ".hcw").deleteIfExists();
     folder.joinSegment(entry.basename() + ".meta").deleteIfExists();

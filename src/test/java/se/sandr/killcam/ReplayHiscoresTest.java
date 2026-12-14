@@ -43,6 +43,9 @@ public class ReplayHiscoresTest {
     assertEquals(0, calls.get());
 
     clip.normalWorld = false;
+    assertNull(hiscores.lookup(clip, true, "Viewer").get(5, TimeUnit.SECONDS));
+    assertEquals(0, calls.get());
+    clip.fromRelay = true;
     ReplayStats stats = hiscores.lookup(clip, true, "Viewer").get(5, TimeUnit.SECONDS);
     assertNotNull(stats);
     assertEquals(2200, stats.total);

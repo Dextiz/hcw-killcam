@@ -19,6 +19,13 @@ final class ReplayClip {
   String name;
   String pkVictim;
   boolean test, normalWorld, localMotion;
+  // v15 has two variants. Only the filtered copy may be accepted by the relay.
+  boolean rich, publicTrack;
+  // Local provenance only. Decoding bytes never authorizes a lookup.
+  boolean fromRelay;
+  int availableFrom;
+
+  static int[] standardCamera() { return new int[] {0, 320, 2050}; }
   int revision, duration = LENGTH;
   ReplayStats stats;
   int archiveTotalLevel;

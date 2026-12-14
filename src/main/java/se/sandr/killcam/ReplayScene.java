@@ -27,7 +27,6 @@ final class ReplayScene {
   final Map<Integer, ReplayMesh.Texture> textures = new HashMap<>();
   final Map<Integer, ReplayDecoration.Sprite> sprites = new HashMap<>();
   final Map<Integer, ReplaySprites.Style> hitsplats = new HashMap<>();
-  volatile boolean exhausted;
   double brightness = ReplayRaster.DEFAULT_BRIGHTNESS;
   private final Map<Integer, CacheRequest.Effect> effects = new LinkedHashMap<>();
   private final List<ReplayMotion.Flight> flights = new ArrayList<>();
@@ -276,11 +275,15 @@ final class ReplayScene {
   }
 
   ReplayPlayback.Camera camera(int time) {
-    int i = clip.frameAt(time);
-    ReplayClip.Frame a = clip.frames.get(i), b = next(a, i);
-    float t = ReplayMotion.blend(a, b, time);
-    return new ReplayPlayback.Camera(angle(a.state.camera[0], b.state.camera[0], t),
-        angle(a.state.camera[1], b.state.camera[1], t), mix(a.state.camera[2], b.state.camera[2], t));
+    if (!clip.rich && !clip.test) {
+      int i = clip.frameAt(time);
+      ReplayClip.Frame a = clip.frames.get(i), b = next(a, i);
+      float t = ReplayMotion.blend(a, b, time);
+      return new ReplayPlayback.Camera(angle(a.state.camera[0], b.state.camera[0], t),
+          angle(a.state.camera[1], b.state.camera[1], t), mix(a.state.camera[2], b.state.camera[2], t));
+    }
+    int[] view = ReplayClip.standardCamera();
+    return new ReplayPlayback.Camera(view[0], view[1], view[2]);
   }
 
   byte[] render(ReplayRaster raster, int id, int time, ReplayPlayback playback) {
@@ -294,10 +297,9 @@ final class ReplayScene {
     boolean crowdVisible = crowdIndex >= 0 && clip.sceneAt(clip.crowd.frames.get(crowdIndex).time) == scene;
     float[] xy = player.position(time, a.state.actor, location);
     float[] enemy = n == null ? null : opponent.position(time, n.actor, location);
-    NpcData observedNpc = n != null && n.actor.motion != null ? n : null;
-    if (crowdVisible && n != null && observedNpc == null && !containsNpc(clip.crowd.frames.get(crowdIndex), n))
-      enemy = null;
-    boolean drawOpponent = enemy != null && (!crowdVisible || observedNpc != null);
+    NpcData observedNpc = n != null && (n.crowdKey >= 0 || n.actor.motion != null) ? n : null;
+    boolean drawOpponent = enemy != null && (observedNpc != null || !crowdVisible
+        || !containsNpc(clip.crowd.frames.get(crowdIndex), n));
     float blend = ReplayMotion.blend(a, b, time);
     ReplayPlayback.Camera camera = playback.camera == null ? camera(time) : playback.camera;
     float x = clamp(xy[0] + camera.x, 0, ReplayGround.SIDE), y = clamp(xy[1] + camera.y, 0, ReplayGround.SIDE);

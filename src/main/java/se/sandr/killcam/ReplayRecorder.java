@@ -133,11 +133,8 @@ final class ReplayRecorder {
     }
     if (death) pendingDeath = null;
     if (marker == null && (death || test || victim != null)) {
-      Observation earliest = history.peekFirst();
-      if (earliest != null && now - earliest.time >= ReplayClip.BEFORE) {
-        marker = event;
-        pkVictim = victim;
-      }
+      marker = event;
+      pkVictim = victim;
     }
     if (marker == null) {
       long start = now - ReplayClip.BEFORE;
@@ -149,8 +146,26 @@ final class ReplayRecorder {
       }
     }
     if (history.size() >= ReplayClip.MAX_FRAMES - 1) {
-      resetCapture();
-      return false;
+      // Shed ordinary motion before a burst can displace the death or a scene transition.
+      Observation previous = null;
+      Iterator<Observation> it = history.iterator();
+      while (it.hasNext()) {
+        Observation candidate = it.next();
+        if (previous != null && candidate != marker && candidate.state.hit == null
+            && candidate.state.shot == null && candidate.sample.crowdShot == null
+            && previous.state.visible == candidate.state.visible && previous.state.hp == candidate.state.hp
+            && previous.sample.look.sameAs(candidate.sample.look)
+            && (marker == null || sceneChanges.stream().noneMatch(map ->
+                map.time == candidate.time - marker.time + ReplayClip.BEFORE))) {
+          it.remove();
+          break;
+        }
+        previous = candidate;
+      }
+      if (history.size() >= ReplayClip.MAX_FRAMES - 1) {
+        if (event != marker) return false;
+        history.removeFirst();
+      }
     }
     history.addLast(event);
     return marker == event;
@@ -203,7 +218,9 @@ final class ReplayRecorder {
       icons = add(clip, event, start, icons);
       if (expanded) previousCrowd = addCrowd(clip, event, start, previousCrowd);
     }
-    clip.localMotion = marker.sample.devCapture && clip.pkVictim == null && (!clip.arena.frames.isEmpty()
+    clip.availableFrom = clip.frames.get(0).time;
+    clip.rich = clip.availableFrom > 0 || marker.sample.rich;
+    clip.localMotion = clip.rich || marker.sample.devCapture && clip.pkVictim == null && (!clip.arena.frames.isEmpty()
         || clip.frames.stream().anyMatch(frame -> frame.state.actor.motion != null
             || frame.state.npc != null && frame.state.npc.actor.motion != null));
     resetCapture();
@@ -224,7 +241,7 @@ final class ReplayRecorder {
     State state = event.state;
     if (event.time < start) state = snapshot(state, state.hp, state.visible, true);
     clip.frames.add(new ReplayClip.Frame(time, outfit, state));
-    if (event.sample.devCapture && clip.pkVictim == null) {
+    if (event.sample.arena != null && (event.sample.rich || clip.pkVictim == null)) {
       clip.arena.observe(time, state.visible ? event.sample.arena : ReplayArena.Snapshot.EMPTY);
     }
     if (event.sample.overheads.changedFrom(icons)) {
@@ -253,7 +270,7 @@ final class ReplayRecorder {
       ReplayCrowd.Observation[] previous) {
     int time = (int) Math.max(0, event.time - start);
     ReplayCrowd.Observation[] current = event.sample.crowd;
-    if (current != null && current != previous && (current.length > 0 || !clip.crowd.frames.isEmpty())) {
+    if (current != null && current != previous && clip.crowd.frames.size() < ReplayCrowd.MAX_SNAPSHOTS && (current.length > 0 || !clip.crowd.frames.isEmpty())) {
       List<ReplayCrowd.Member> members = new ArrayList<>(current.length);
       for (ReplayCrowd.Observation observation : current) {
         int model = observation.npc;
@@ -261,7 +278,7 @@ final class ReplayRecorder {
           int index = outfit(clip, observation.look, ReplayClip.MAX_LOOKS - ReplayClip.LEGACY_MAX_LOOKS);
           if (index < 0) continue;
           model = ~index;
-          if (observation.combatant != null)
+          if (observation.combatant != null && event.time >= start && time <= ReplayClip.BEFORE)
             clip.combatants.put(observation.key, RecentDeaths.playerKey(observation.combatant));
         }
         members.add(new ReplayCrowd.Member(observation.key, model, observation.actor));
@@ -275,7 +292,7 @@ final class ReplayRecorder {
     return current;
   }
 
-  private static State snapshot(State original, int hp, boolean visible, boolean quiet) {
+  static State snapshot(State original, int hp, boolean visible, boolean quiet) {
     State state = new State();
     state.actor = original.actor;
     state.npc = original.npc;

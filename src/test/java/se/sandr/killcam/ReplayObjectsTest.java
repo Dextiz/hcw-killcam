@@ -72,6 +72,37 @@ public class ReplayObjectsTest {
     assertEquals(List.of(Prop.absent(first.key)), capture.sample(client, view, point, 0, world));
   }
 
+  @Test public void changingOneWallDoesNotReadUnchangedTiles() {
+    WorldPoint world = new WorldPoint(3220, 3221, 0);
+    LocalPoint point = new LocalPoint(20 * 128 + 64, 21 * 128 + 64, 0);
+    AtomicInteger reads = new AtomicInteger();
+    AtomicReference<WallObject> wall = new AtomicReference<>();
+    WallObject closed = stub(WallObject.class, Map.of("getId", () -> 200, "getConfig", () -> 0,
+        "getWorldLocation", () -> world, "getLocalLocation", () -> point));
+    wall.set(closed);
+    Tile[][][] tiles = new Tile[1][48][48];
+    Tile other = stub(Tile.class, Map.of("getWallObject", () -> { reads.incrementAndGet(); return null; }));
+    for (Tile[] row : tiles[0]) Arrays.fill(row, other);
+    tiles[0][20][21] = stub(Tile.class, Map.of("getWallObject", wall::get));
+    Scene scene = stub(Scene.class, Map.of("getTiles", () -> tiles));
+    WorldView view = stub(WorldView.class, Map.of("getScene", () -> scene, "getBaseX", () -> 3200,
+        "getBaseY", () -> 3200));
+    Client client = stub(Client.class, Map.of());
+    ReplayObjectsCapture capture = new ReplayObjectsCapture();
+    assertTrue(capture.sample(client, view, point, 0, world).isEmpty());
+    assertTrue(reads.get() > 0);
+    reads.set(0);
+    wall.set(null);
+    capture.changed(closed);
+    capture.changed(closed);
+    PropKey old = new PropKey(3220, 3221, 200, 0);
+    assertEquals(List.of(Prop.absent(old)), capture.sample(client, view, point, 0, world));
+    assertEquals(0, reads.get());
+    capture.reset();
+    assertTrue(capture.sample(client, view, point, 0, world).isEmpty());
+    assertTrue(reads.get() > 0);
+  }
+
   @Test public void roundTripsAPlatformAnimationAndKeepsMissingObjectsOutOfTheAssetRequest() throws IOException {
     ReplayClip clip = ReplayFixture.clip(243);
     clip.localMotion = true;

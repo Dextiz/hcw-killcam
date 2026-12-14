@@ -13,7 +13,7 @@ final class ReplayPlayback {
     }
   }
 
-  final int duration;
+  final int duration, start;
   final int closeDelay;
   boolean playing = true, finished;
   Camera camera;
@@ -23,6 +23,7 @@ final class ReplayPlayback {
 
   ReplayPlayback(ReplayClip clip, long now) {
     duration = clip.duration;
+    position = start = clip.availableFrom;
     closeDelay = clip.test ? 3000 : 0;
     anchor = now;
   }
@@ -49,13 +50,13 @@ final class ReplayPlayback {
     switch (op) {
       case 'p':
         if (position == duration) {
-          position = 0;
+          position = start;
           playing = true;
         } else playing = !playing;
         break;
       case 't':
       case 'd':
-        position = Math.max(0, Math.min(duration, op == 't' ? a : position + a));
+        position = Math.max(start, Math.min(duration, op == 't' ? a : position + a));
         playing = false;
         break;
       case 's':

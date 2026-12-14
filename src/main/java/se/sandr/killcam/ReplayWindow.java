@@ -67,7 +67,7 @@ final class ReplayWindow extends Overlay implements MouseListener, MouseWheelLis
   private Action action, clickedAction;
   private int pressedButton, blockedButtons, blockedClicks, clickedButton, clickedSceneId;
   private boolean moved;
-  private int sceneId, time, duration, replayArea;
+  private int sceneId, time, duration, availableFrom, replayArea;
   private boolean fixed, open, closed, hasFrame, playing, hideHelp, helpOpen;
   private String title = TITLE, playerName, bankValue;
   private ReplayStats displayedProfile;
@@ -198,8 +198,15 @@ final class ReplayWindow extends Overlay implements MouseListener, MouseWheelLis
     int head = duration == 0 ? 0 : (int) Math.round(width * time / (double) duration);
     g.setColor(TRACK);
     g.fillRoundRect(start, y - 2, width, 4, 4, 4);
+    int missing = duration == 0 ? 0 : (int) Math.round(width * availableFrom / (double) duration);
+    if (missing > 0) {
+      g.setColor(PANEL);
+      g.fillRect(start, y - 2, missing, 4);
+      g.setColor(Color.GRAY);
+      g.drawLine(start + missing, y - 4, start + missing, y + 4);
+    }
     g.setColor(PROGRESS);
-    g.fillRoundRect(start, y - 2, head, 4, 4, 4);
+    g.fillRoundRect(start + missing, y - 2, Math.max(0, head - missing), 4, 4, 4);
     g.setColor(Color.WHITE);
     g.fillOval(start + head - 5, y - 5, 10, 10);
   }
@@ -415,7 +422,7 @@ final class ReplayWindow extends Overlay implements MouseListener, MouseWheelLis
   private void seek(Point point) {
     int x = point.x - bounds.x - layout.trackStart();
     double fraction = Math.max(0., Math.min(1., x / (double) Math.max(1, layout.trackWidth())));
-    int next = (int) Math.round(duration * fraction);
+    int next = Math.max(availableFrom, (int) Math.round(duration * fraction));
     if (next != time || playing) {
       time = next;
       playing = false;
@@ -480,7 +487,7 @@ final class ReplayWindow extends Overlay implements MouseListener, MouseWheelLis
     displayedProfile = clip.stats;
     bankValue = LocalBankValue.label(clip.bank);
     duration = clip.duration;
-    time = 0;
+    time = availableFrom = clip.availableFrom;
     playing = true;
     open = true;
   }

@@ -22,8 +22,20 @@ final class ReplayMesh {
   static final class FaceCache {
     private final Map<FaceKey, int[]> faces = new HashMap<>();
 
+    private int[] scratch;
+
+    private int[] acquire(int length) {
+      if (scratch == null || scratch.length != length) return new int[length];
+      int[] result = scratch;
+      scratch = null;
+      return result;
+    }
+
     private int[] share(int[] data) {
-      return faces.computeIfAbsent(new FaceKey(data), key -> key.data);
+      int[] stored = faces.computeIfAbsent(new FaceKey(data), key -> key.data);
+      // The worker may reuse only a duplicate, never the canonical array owned by a mesh.
+      if (stored != data && data.length <= 32 * 1024) scratch = data;
+      return stored;
     }
   }
 
@@ -46,15 +58,70 @@ final class ReplayMesh {
     final int side;
     final int[] pixels;
 
+    private final Texture smaller;
+    private final boolean filtered;
+
     Texture(int side, int[] pixels) {
+      this(side, pixels, false);
+    }
+
+    private Texture(int side, int[] pixels, boolean filtered) {
       this.side = side;
       this.pixels = pixels;
+      this.filtered = filtered;
+      smaller = side >= 16 && side % 2 == 0 ? new Texture(side / 2, downsample(), true) : null;
+    }
+
+    static long estimatedBytes(int side) {
+      long bytes = 0;
+      while (true) {
+        bytes += 64L + (long) side * side * Integer.BYTES;
+        if (side < 16 || side % 2 != 0) return bytes;
+        side /= 2;
+      }
+    }
+
+    // Keep coverage across levels. Transparent texels must not darken leaf edges.
+    private int[] downsample() {
+      int[] result = new int[side * side / 4];
+      int i = 0;
+      for (int y = 0; y < side; y += 2) {
+        for (int x = 0; x < side; x += 2) {
+          int weight = 0, r = 0, g = 0, b = 0;
+          for (int k = 0; k < 4; k++) {
+            int pixel = pixels[(y + k / 2) * side + x + (k & 1)];
+            int alpha = filtered ? pixel >>> 24 : (pixel & 0xffffff) == 0 ? 0 : 255;
+            weight += alpha;
+            r += (pixel >> 16 & 255) * alpha;
+            g += (pixel >> 8 & 255) * alpha;
+            b += (pixel & 255) * alpha;
+          }
+          if (weight != 0)
+            result[i] = (weight + 2) / 4 << 24 | r / weight << 16 | g / weight << 8 | b / weight;
+          i++;
+        }
+      }
+      return result;
+    }
+
+    Texture forTriangle(float[][] uv, float screenArea) {
+      float uvArea = (uv[1][0] - uv[0][0]) * (uv[2][1] - uv[0][1])
+          - (uv[1][1] - uv[0][1]) * (uv[2][0] - uv[0][0]);
+      float texels = Math.abs(uvArea) * side * side;
+      float threshold = 2 * Math.abs(screenArea);
+      Texture level = this;
+      while (level.smaller != null && texels > threshold) {
+        level = level.smaller;
+        threshold *= 4;
+      }
+      return level;
     }
 
     int sample(float u, float v) {
       int x = Math.min(side - 1, (int) ((u - Math.floor(u)) * side));
       int y = Math.min(side - 1, (int) ((v - Math.floor(v)) * side));
-      return pixels[y * side + x] & 0xffffff;
+      int pixel = pixels[y * side + x];
+      return filtered && (pixel >>> 24) < 128 ? 0 : pixel & 0xffffff;
     }
   }
 
@@ -78,7 +145,7 @@ final class ReplayMesh {
     radius = (float) Math.sqrt(r);
     height = h;
     int hash = 1;
-    int[] visible = new int[count * FACE_FIELDS];
+    int[] visible = faceCache == null ? new int[count * FACE_FIELDS] : faceCache.acquire(count * FACE_FIELDS);
     float[][][] uv = null;
     int length = 0;
     for (int i = 0; i < count; i++) {
@@ -143,7 +210,9 @@ final class ReplayMesh {
   }
 
   private static int color(int value, int material) {
-    return material < 0 ? PALETTE[value & 65535] : Math.max(28, Math.min(220, (value & 127) * 2)) * 0x10101;
+    if (material < 0) return paletteColor(value);
+    // RuneLite's linear texture lighting maps 7-bit face light to 0..1. Our raster uses 128 as unity.
+    return Math.round((value & 127) * (128f / 127f)) * 0x10101;
   }
 
   private static float dot(float[] a, float[] b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
@@ -168,6 +237,8 @@ final class ReplayMesh {
     }
     return result;
   }
+
+  static int paletteColor(int hsl) { return PALETTE[hsl & 65535]; }
 
   private static int palette(int h) {
     float hue = ((h >> 10) + .5f) * 6 / 64;

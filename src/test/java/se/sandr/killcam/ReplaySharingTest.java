@@ -231,6 +231,159 @@ public class ReplaySharingTest {
     }
   }
 
+  private static final class DelayedRelay implements AutoCloseable {
+    final CountDownLatch handshake = new CountDownLatch(1);
+    final LinkedBlockingQueue<byte[]> posts = new LinkedBlockingQueue<>();
+    final LinkedBlockingQueue<String> ids = new LinkedBlockingQueue<>();
+    final OkHttpClient http;
+
+    DelayedRelay(boolean rich, int... results) {
+      AtomicInteger count = new AtomicInteger();
+      http = new OkHttpClient.Builder().addInterceptor(chain -> {
+        var request = chain.request();
+        var response = new Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+            .message("Simulated relay").body(ResponseBody.create(null, new byte[0]));
+        if ("POST".equals(request.method())) {
+          Buffer buffer = new Buffer();
+          request.body().writeTo(buffer);
+          ids.add(request.header("HCW-Upload-Id"));
+          posts.add(buffer.readByteArray());
+          int index = count.getAndIncrement();
+          return response.code(index < results.length ? results[index] : 204).build();
+        }
+        try {
+          if (!handshake.await(5, TimeUnit.SECONDS)) throw new IOException("No handshake");
+        } catch (InterruptedException stopped) {
+          Thread.currentThread().interrupt();
+          throw new IOException(stopped);
+        }
+        if (rich) response.header("HCW-Rich", "1").header("HCW-Max-Payload", "20480");
+        return response.code(204).header("HCW-Cursor", "0").header("HCW-PK", "1").build();
+      }).build();
+    }
+
+    void connect(ReplayEngine sender, boolean sharing) {
+      sender.setRelayMode(http, HttpUrl.get("https://relay.example.test/events"), sharing, sharing);
+    }
+
+    @Override public void close() {
+      handshake.countDown();
+      http.dispatcher().executorService().shutdownNow();
+      http.connectionPool().evictAll();
+    }
+  }
+
+  private static RecentDeaths.Death recordWhileNegotiating(ReplayEngine sender, boolean pk)
+      throws InterruptedException {
+    long end = KillCamRuntime.now(), start = end - ReplayClip.AFTER - ReplayFixture.DEATH;
+    for (int t = pk ? 0 : ReplayFixture.DEATH - 1000; t <= ReplayFixture.DEATH + ReplayClip.AFTER; t += 100) {
+      var sample = pk ? ReplayFixture.pkSample(t, 243) : ReplayFixture.sample(t, 243);
+      sample.rich = true;
+      assertTrue(sender.observe(start + t, sample, pk && t == ReplayFixture.DEATH ? "Mega Hard" : null));
+    }
+    if (!pk) assertTrue(sender.confirm(end, end - ReplayClip.AFTER));
+    awaitCondition(() -> !sender.visibleDeaths().isEmpty() && sender.visibleDeaths().get(0).pk == pk
+        && sender.visibleDeaths().get(0).delivery == RecentDeaths.Delivery.SENDING);
+    return sender.visibleDeaths().get(0);
+  }
+
+  @Test public void delayedHandshakeResumesShortAndPkReplaysOnlyWhenCompatible() throws Exception {
+    for (boolean rich : new boolean[] {true, false}) {
+      try (var relay = new DelayedRelay(rich); ReplayEngine sender = engine(new LinkedBlockingQueue<>())) {
+        relay.connect(sender, true);
+        var death = recordWhileNegotiating(sender, false);
+        var pk = recordWhileNegotiating(sender, true);
+        assertTrue(relay.posts.isEmpty());
+        relay.handshake.countDown();
+        awaitCondition(() -> pk.delivery == RecentDeaths.Delivery.SENT
+            && death.delivery == (rich ? RecentDeaths.Delivery.SENT : RecentDeaths.Delivery.FAILED));
+        assertEquals(rich ? 2 : 1, relay.posts.size());
+        assertFalse(sender.canRetry(death));
+        for (byte[] bytes : relay.posts) {
+          ReplayClip clip = ReplayCodec.decode(bytes);
+          assertEquals(rich, clip.rich);
+          assertTrue(ReplayCodec.validRelayPayload(clip));
+          if (clip.pkVictim != null) {
+            assertEquals("Mega Hard", clip.pkVictim);
+            assertNull(clip.bank);
+            assertFalse(clip.crowd.frames.isEmpty());
+          } else assertTrue(clip.availableFrom > 0);
+        }
+      }
+    }
+  }
+
+  @Test public void pendingNegotiationStopsOnLogoutAndViewerOnly() throws Exception {
+    for (boolean logout : new boolean[] {true, false}) {
+      try (var relay = new DelayedRelay(true); ReplayEngine sender = engine(new LinkedBlockingQueue<>())) {
+        relay.connect(sender, true);
+        var death = recordWhileNegotiating(sender, false);
+        if (logout) sender.clear();
+        else relay.connect(sender, false);
+        relay.handshake.countDown();
+        assertNull(relay.posts.poll(600, TimeUnit.MILLISECONDS));
+        assertFalse(sender.canRetry(death));
+        if (logout) assertTrue(sender.visibleDeaths().isEmpty());
+        else assertEquals(RecentDeaths.Delivery.PRIVATE, death.delivery);
+      }
+    }
+  }
+
+  @Test public void handshakeTimeoutAllowsManualRetryButNoAutomaticLatePost() throws Exception {
+    AtomicLong clock = new AtomicLong();
+    try (var relay = new DelayedRelay(true);
+         ReplayEngine sender = new ReplayEngine(listener(new LinkedBlockingQueue<>()), false, clock::get)) {
+      relay.connect(sender, true);
+      var death = recordWhileNegotiating(sender, false);
+      clock.set(30_001);
+      awaitCondition(() -> sender.canRetry(death));
+      relay.handshake.countDown();
+      assertNull(relay.posts.poll(500, TimeUnit.MILLISECONDS));
+      sender.retry(death.id);
+      awaitCondition(() -> death.delivery == RecentDeaths.Delivery.SENT);
+      assertEquals(1, relay.posts.size());
+    }
+  }
+
+  @Test public void unexpectedSuccessfulHttpPageIsNotAnUploadReceipt() throws Exception {
+    try (var relay = new DelayedRelay(true, 200); ReplayEngine sender = engine(new LinkedBlockingQueue<>())) {
+      relay.connect(sender, true);
+      var death = recordWhileNegotiating(sender, false);
+      relay.handshake.countDown();
+      awaitCondition(() -> death.delivery == RecentDeaths.Delivery.FAILED);
+      assertEquals(1, relay.posts.size());
+    }
+  }
+
+  @Test public void reducesFilteredUploadAfterNetworkAndManualRetries() throws Exception {
+    for (boolean manual : new boolean[] {false, true}) {
+      int[] statuses = manual ? new int[] {502, 502, 502, 413, 204} : new int[] {502, 413, 204};
+      try (var relay = new DelayedRelay(true, statuses); ReplayEngine sender = engine(new LinkedBlockingQueue<>())) {
+        relay.connect(sender, true);
+        var death = recordWhileNegotiating(sender, true);
+        relay.handshake.countDown();
+        byte[] first = relay.posts.poll(3, TimeUnit.SECONDS);
+        assertNotNull(first);
+        assertArrayEquals(first, relay.posts.poll(7, TimeUnit.SECONDS));
+        if (manual) {
+          assertArrayEquals(first, relay.posts.poll(7, TimeUnit.SECONDS));
+          awaitCondition(() -> sender.canRetry(death));
+          sender.retry(death.id);
+          assertArrayEquals(first, relay.posts.poll(3, TimeUnit.SECONDS));
+        }
+        awaitCondition(() -> death.delivery == RecentDeaths.Delivery.SENT);
+        byte[] reduced = relay.posts.remove();
+        assertTrue(reduced.length <= first.length / 2);
+        var clip = ReplayCodec.decode(reduced);
+        assertTrue(clip.rich && ReplayCodec.validRelayPayload(clip));
+        assertEquals("Mega Hard", clip.pkVictim);
+        assertNull(clip.bank);
+        assertEquals(statuses.length, relay.ids.size());
+        assertEquals(1, new HashSet<>(relay.ids).size());
+      }
+    }
+  }
+
   @Test public void negotiatesPayloadLimitWithTheRelay() throws Exception {
     var advertised = new AtomicReference<String>("20480");
     var endpoint = HttpUrl.get("https://relay.example.test/events");
@@ -422,6 +575,44 @@ public class ReplaySharingTest {
       assertEquals("Dextiz", played.poll(3, TimeUnit.SECONDS).name);
       engine.playRecentDeath(entry.id);
       assertEquals("Dextiz", played.poll(3, TimeUnit.SECONDS).name);
+      assertEquals(1, engine.visibleDeaths().size());
+    }
+  }
+
+  @Test public void discardsClearedBuffersAndRetriesWithoutReusingOldAssets() throws Exception {
+    var clock = new AtomicLong();
+    var loading = new LinkedBlockingQueue<ReplayEngine.Assets>();
+    var opened = new LinkedBlockingQueue<String>();
+    var notices = new LinkedBlockingQueue<String>();
+    try (var engine = new ReplayEngine(new ReplayEngine.Listener() {
+      @Override public void loadAssets(ReplayEngine.Assets assets, CacheRequest request, ReplayClip clip) {
+        loading.add(assets);
+      }
+      @Override public void open(int id, ReplayClip clip, boolean cached) { opened.add(clip.name); }
+      @Override public void frame(byte[] frame) {}
+      @Override public void end() {}
+      @Override public void death() {}
+      @Override public void notice(String notice) { notices.add(notice); }
+    }, false, clock::get)) {
+      engine.setAutomaticEnabled(true);
+      recordDeathEndingAt(engine, "Low memory", KillCamRuntime.now());
+      var first = loading.poll(3, TimeUnit.SECONDS);
+      assertNotNull(first);
+      first.exhausted();
+      assertFalse(first.active());
+      assertEquals(ReplayEngine.LOW_MEMORY_NOTICE, notices.poll(3, TimeUnit.SECONDS));
+      assertTrue(opened.isEmpty());
+      assertEquals(1, engine.visibleDeaths().size());
+      clock.set(5001);
+      var retry = loading.poll(3, TimeUnit.SECONDS);
+      assertNotNull(retry);
+      first.exhausted();
+      assertTrue(first.ready());
+      assertTrue(retry.canLoad());
+      ReplayFixture.loadPlayer(retry);
+      assertTrue(retry.ready());
+      assertEquals("Low memory", opened.poll(3, TimeUnit.SECONDS));
+      assertTrue(notices.isEmpty());
       assertEquals(1, engine.visibleDeaths().size());
     }
   }

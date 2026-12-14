@@ -137,6 +137,7 @@ final class ReplayArchiveClient implements AutoCloseable {
             || !RecentDeaths.playerKey(entry.player).equals(RecentDeaths.playerKey(clip.deceased()))) {
           throw new IOException("Invalid or expired archived replay");
         }
+        clip.fromRelay = true;
         return new RecentDeaths.Death(entry.favoriteId(), clip, bytes, entry.at,
             KillCamRuntime.now() + remaining, true);
       } catch (IOException e) {
@@ -148,7 +149,7 @@ final class ReplayArchiveClient implements AutoCloseable {
   private synchronized CompletableFuture<byte[]> get(HttpUrl url, int limit) {
     if (closed) return CompletableFuture.failedFuture(new IOException("History disconnected"));
     Request.Builder request = new Request.Builder().url(url).header("Cache-Control", "no-store")
-        .header(ReplayRelay.MAX_PAYLOAD, Integer.toString(ReplayCodec.LIMIT));
+        .header(ReplayRelay.RICH, "1").header(ReplayRelay.MAX_PAYLOAD, Integer.toString(ReplayCodec.LIMIT));
     if ("127.0.0.1".equals(endpoint.host())) request.header("Connection", "close");
     var result = new CompletableFuture<byte[]>();
     Call call = http.newCall(request.build());

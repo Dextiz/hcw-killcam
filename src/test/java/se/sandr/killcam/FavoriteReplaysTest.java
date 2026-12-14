@@ -38,6 +38,44 @@ public class FavoriteReplaysTest {
     assertFalse(root.join("saved-replays", recent.receivedAt + "_" + recent.id + ".meta").exists());
   }
 
+  @Test public void favoriteProvenanceIsLocalMetadataAndIsPrivateWhenMissing() throws Exception {
+    Filepath root = Filepath.Unchecked.getRooted(folder.getRoot().toPath());
+    FavoriteReplays favorites = new FavoriteReplays(() -> root);
+    ReplayClip clip = ReplayFixture.clip(243);
+    byte[] data = ReplayCodec.encodeForRelay(clip, false);
+    assertFalse(ReplayCodec.decode(data).fromRelay);
+    clip.fromRelay = true;
+    var death = new RecentDeaths.Death(UUID.randomUUID(), clip, data, 123, 12345, true);
+    favorites.save(death);
+    assertTrue(favorites.open(favorites.load().get(0)).fromRelay);
+    root.join("saved-replays", "123_" + death.id + ".meta").deleteIfExists();
+    assertFalse(favorites.open(favorites.load().get(0)).fromRelay);
+    assertFalse(favorites.open(favorites.load().get(0)).fromRelay);
+  }
+
+  @Test public void savedStatusSurvivesRestartWithoutRestoringUploadAuthority() throws Exception {
+    Filepath root = Filepath.Unchecked.getRooted(folder.getRoot().toPath());
+    FavoriteReplays favorites = new FavoriteReplays(() -> root);
+    ReplayClip clip = ReplayFixture.clip(243);
+    var recent = new RecentDeaths.Death(UUID.randomUUID(), clip, ReplayCodec.encode(clip), 123, 1234, true);
+    recent.delivery = RecentDeaths.Delivery.SENDING;
+    favorites.save(recent);
+    var entry = favorites.load().get(0);
+    assertEquals(RecentDeaths.Delivery.LOCAL, entry.delivery);
+    recent.delivery = RecentDeaths.Delivery.FAILED;
+    favorites.updateDelivery(recent);
+    assertEquals(RecentDeaths.Delivery.FAILED, favorites.load().get(0).delivery);
+    recent.delivery = RecentDeaths.Delivery.SENT;
+    favorites.updateDelivery(recent);
+    var saved = new FavoriteReplays(() -> root).load().get(0);
+    assertEquals(RecentDeaths.Delivery.SENT, saved.delivery);
+    assertEquals(clip.deceased(), saved.displayName);
+    assertFalse(favorites.open(saved).fromRelay);
+    favorites.remove(entry);
+    favorites.updateDelivery(recent);
+    assertFalse(root.join("saved-replays", "123_" + recent.id + ".meta").exists());
+  }
+
   @Test public void listingDoesNotDecodeFavoritesAndLegacyFilesGetALabelOnPlay() throws Exception {
     Filepath root = Filepath.Unchecked.getRooted(folder.getRoot().toPath());
     FavoriteReplays favorites = new FavoriteReplays(() -> root);

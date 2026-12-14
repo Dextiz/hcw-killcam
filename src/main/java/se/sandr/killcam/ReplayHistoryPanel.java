@@ -76,7 +76,9 @@ final class ReplayHistoryPanel extends PluginPanel {
   private final BooleanSupplier demosHidden;
   private final JCheckBox hideDemos = new JCheckBox("Hide demos");
   private final JPanel demosPanel = new JPanel();
+  private final JPanel cards = new JPanel();
   private final JPanel rowsPanel = new JPanel();
+  private final JLabel uploads = new JLabel();
   private final JLabel status = new JLabel("No deaths yet");
   private final Timer refreshTimer = new Timer(1000, event -> refresh());
   private final ExecutorService files = Executors.newSingleThreadExecutor(task -> {
@@ -129,7 +131,14 @@ final class ReplayHistoryPanel extends PluginPanel {
         refresh();
       }
     });
-    header.add(archiveView, BorderLayout.CENTER);
+    JPanel navigation = new JPanel(new BorderLayout(0, 5));
+    navigation.setOpaque(false);
+    uploads.setForeground(new Color(0xe8b863));
+    uploads.setHorizontalAlignment(JLabel.CENTER);
+    navigation.add(uploads, BorderLayout.NORTH);
+    navigation.add(archiveView, BorderLayout.CENTER);
+    header.add(navigation, BorderLayout.CENTER);
+    updateUploads();
     archiveOrder.getAccessibleContext().setAccessibleName("Sort shared replays");
     archiveOrder.setVisible(false);
     archiveOrder.addActionListener(event -> {
@@ -149,7 +158,6 @@ final class ReplayHistoryPanel extends PluginPanel {
       demosPanel.add(row);
     }
     updateDemoVisibility();
-    JPanel cards = new JPanel();
     cards.setLayout(new BoxLayout(cards, BoxLayout.Y_AXIS));
     cards.setOpaque(false);
     cards.add(demosPanel);
@@ -171,6 +179,42 @@ final class ReplayHistoryPanel extends PluginPanel {
     footer.add(archiveControls, BorderLayout.NORTH);
     footer.add(status, BorderLayout.SOUTH);
     add(footer, BorderLayout.SOUTH);
+  }
+
+  // Dev builds have no relay. Keep examples separate from history, favorites and the upload queue.
+  void addUploadPreview(Runnable playDemo) {
+    JToggleButton toggle = new JToggleButton("Upload preview · Dev", true);
+    toggle.setMaximumSize(new java.awt.Dimension(Integer.MAX_VALUE, toggle.getPreferredSize().height));
+    toggle.setAlignmentX(Component.CENTER_ALIGNMENT);
+    JPanel examples = new JPanel();
+    examples.setLayout(new BoxLayout(examples, BoxLayout.Y_AXIS));
+    examples.setOpaque(false);
+    JLabel hint = new JLabel("Simulated · nothing is sent");
+    hint.setAlignmentX(Component.CENTER_ALIGNMENT);
+    hint.setForeground(Color.LIGHT_GRAY);
+    examples.add(hint);
+    long at = System.currentTimeMillis();
+    for (RecentDeaths.Delivery state : List.of(RecentDeaths.Delivery.PRIVATE, RecentDeaths.Delivery.FAILED,
+        RecentDeaths.Delivery.SENT, RecentDeaths.Delivery.SENDING, RecentDeaths.Delivery.LOCAL)) {
+      ReplayRow row = new ReplayRow(true);
+      row.showTitle("HCW Demo", playDemo);
+      row.starButton.setVisible(false);
+      row.showDelivery(at, state);
+      if (state == RecentDeaths.Delivery.FAILED) {
+        row.allowRetry(() -> {
+          row.retry.setVisible(false);
+          row.showDelivery(at, RecentDeaths.Delivery.SENDING);
+          Timer done = new Timer(1500, event -> row.showDelivery(at, RecentDeaths.Delivery.SENT));
+          done.setRepeats(false);
+          done.start();
+        });
+        row.retry.setToolTipText("Simulate a successful retry locally");
+      }
+      examples.add(row);
+    }
+    toggle.addActionListener(event -> examples.setVisible(toggle.isSelected()));
+    cards.add(toggle);
+    cards.add(examples);
   }
 
   @Override public void onActivate() {
@@ -325,7 +369,33 @@ final class ReplayHistoryPanel extends PluginPanel {
     }
   }
 
+  void deliveryChanged(RecentDeaths.Death entry) {
+    if (closed) return;
+    if (isShowing() && !archiveView.isSelected()) refresh();
+    // A star click and an upload response can race. Serialize both on the same file worker.
+    if (!busy && !saved.containsKey(entry.id)) return;
+    files.execute(() -> {
+      try {
+        FavoriteReplays.Entry updated = favorites.updateDelivery(entry);
+        if (updated != null) SwingUtilities.invokeLater(() -> {
+          if (!closed) saved.replace(updated.id, updated);
+        });
+      } catch (IOException | UncheckedIOException e) {
+        LOG.debug("Could not update a saved replay status", e);
+      }
+    });
+  }
+
+  private void updateUploads() {
+    String mode = replays.uploadMode();
+    uploads.setText("Uploads · " + mode);
+    uploads.setToolTipText("Sharing on".equals(mode) ? "Eligible HCW deaths and PKs can be shared. Demos stay local."
+        : "Viewer only".equals(mode) ? "You can watch shared replays. Your gameplay is not recorded."
+        : "Recordings stay on this device. No uploads.");
+  }
+
   private void refresh() {
+    updateUploads();
     archiveControls.setVisible(archiveView.isSelected());
     archiveOrder.setVisible(archiveView.isSelected());
     if (archiveView.isSelected()) {
@@ -342,15 +412,24 @@ final class ReplayHistoryPanel extends PluginPanel {
     for (RecentDeaths.Death death : recent) if (!saved.containsKey(death.id)) ids.add(death.id);
     showRows(ids);
     for (FavoriteReplays.Entry entry : saved.values()) {
-      rows.get(entry.id).showReplay(entry.id, entry.displayName == null ? "Saved replay" : entry.displayName,
+      ReplayRow row = rows.get(entry.id);
+      row.showReplay(entry.id, entry.displayName == null ? "Saved replay" : entry.displayName,
           entry.pk, entry.receivedAt, null, () -> playFavorite.accept(entry),
           () -> updateFavorites(() -> favorites.remove(entry)));
+      if (entry.delivery != null) row.showDelivery(entry.receivedAt, entry.delivery);
     }
     for (RecentDeaths.Death death : recent) {
       if (!saved.containsKey(death.id))
         rows.get(death.id).showReplay(death.id, death.displayName, death.pk, death.receivedAt, null,
             () -> { if (session == replays.session()) play.accept(death); },
             () -> { if (session == replays.session()) updateFavorites(() -> favorites.save(death)); });
+    }
+    for (RecentDeaths.Death death : recent) {
+      if (death.delivery != null) {
+        ReplayRow row = rows.get(death.id);
+        row.showDelivery(death.receivedAt, death.delivery);
+        if (replays.canRetry(death)) row.allowRetry(() -> replays.retry(death.id));
+      }
     }
     status.setText(message != null ? message : ids.isEmpty() ? "No deaths yet" : " ");
   }
@@ -395,6 +474,9 @@ final class ReplayHistoryPanel extends PluginPanel {
     private final JLabel time = new JLabel();
     private final JButton playButton = new JButton("Play");
     private final JButton starButton = new JButton("☆");
+    private final JButton retry = new JButton("Retry upload");
+    private Runnable retryUpload;
+    private final DateTimeFormatter shortTime = DateTimeFormatter.ofPattern("HH:mm");
     private Runnable playReplay;
     private Runnable saveReplay;
 
@@ -426,6 +508,13 @@ final class ReplayHistoryPanel extends PluginPanel {
       actions.add(playButton, BorderLayout.CENTER);
       if (canSave) actions.add(starButton, BorderLayout.EAST);
       add(actions, BorderLayout.EAST);
+      retry.setMargin(new Insets(1, 4, 1, 4));
+      retry.setVisible(false);
+      retry.addActionListener(event -> {
+        retry.setEnabled(false);
+        retryUpload.run();
+      });
+      add(retry, BorderLayout.SOUTH);
       playButton.addActionListener(event -> {
         message = null;
         refresh();
@@ -441,7 +530,24 @@ final class ReplayHistoryPanel extends PluginPanel {
       playButton.getAccessibleContext().setAccessibleName("Play " + title);
     }
 
+    void showDelivery(long at, RecentDeaths.Delivery delivery) {
+      var date = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault());
+      time.setToolTipText(REPLAY_TIME.format(date) + " · " + delivery.label);
+      time.setText(shortTime.format(date) + " · " + delivery.label);
+      time.setForeground(delivery == RecentDeaths.Delivery.FAILED ? new Color(0xff947f)
+          : delivery == RecentDeaths.Delivery.SENT ? new Color(0x9bd59c) : Color.LIGHT_GRAY);
+    }
+
+    void allowRetry(Runnable action) {
+      retryUpload = action;
+      retry.setEnabled(true);
+      retry.setVisible(true);
+    }
+
     void showReplay(UUID id, String player, boolean pk, long at, String detail, Runnable play, Runnable save) {
+      retry.setVisible(false);
+      retryUpload = null;
+      time.setForeground(Color.LIGHT_GRAY);
       saveReplay = save;
       boolean favorite = saved.containsKey(id);
       String title = player + (pk ? " · PK" : "");

@@ -215,6 +215,47 @@ public class ReplayRasterTest {
     }
   }
 
+  @Test public void lightingReadsSevenBitTextureLightWithoutBlowingOutHighlights() {
+    var tex = Map.of(0, new ReplayMesh.Texture(1, new int[] {0xd0d0d0}));
+    int shade = draw(new ReplayRaster(), wall(0, -200, 0, 64), tex, .5);
+    assertEquals(105, shade & 255, 1);
+    assertEquals(0xd0d0d0, draw(new ReplayRaster(), wall(0, -200, 0, 127), tex, .5));
+  }
+
+  @Test public void smallerTexturesRespectCutoutsAndDoNotDarkenOpaqueLeaves() {
+    int[] pixels = new int[128 * 128];
+    for (int i = 0; i < pixels.length; i++) {
+      if (i % 128 < 64 && i % 4 != 0) pixels[i] = 0x609123;
+    }
+    ReplayMesh.Texture full = new ReplayMesh.Texture(128, pixels);
+    float[][] uv = {{0, 0}, {1, 0}, {0, 1}};
+    assertTrue(full == full.forTriangle(uv, 128 * 128));
+    assertEquals(0, full.sample(0, 0));
+    ReplayMesh.Texture reduced = full.forTriangle(uv, 16 * 16);
+    assertEquals(16, reduced.side);
+    assertEquals(0x609123, reduced.sample(.25f, .5f));
+    assertEquals(0x609123, reduced.sample(-.75f, .5f));
+    assertEquals(0, reduced.sample(.75f, .5f));
+    assertTrue(ReplayMesh.Texture.estimatedBytes(128) >= (16384 + 4096 + 1024 + 256 + 64) * 4);
+  }
+
+  @Test public void distantLeavesKeepTheirAverageColourAcrossSmallCameraMoves() {
+    int[] leaves = new int[128 * 128];
+    for (int i = 0; i < leaves.length; i++)
+      leaves[i] = ((i + i / 128) & 1) == 0 ? 0x203010 : 0xe0f070;
+    var textures = Map.of(0, new ReplayMesh.Texture(128, leaves));
+    ReplayRaster raster = new ReplayRaster();
+    ReplayMesh wall = wall(0, -200);
+    for (int step = 0; step < 5; step++) {
+      raster.reset(10 + step / 128f, 10, 100, 0, 0, 5600);
+      raster.scenery(wall, textures, 10, 10, 0, 0, null);
+      int sample = center(raster);
+      assertEquals(128, sample >> 16 & 255, 1);
+      assertEquals(144, sample >> 8 & 255, 1);
+      assertEquals(64, sample & 255, 1);
+    }
+  }
+
   private static int draw(ReplayRaster raster, ReplayMesh mesh, Map<Integer, ReplayMesh.Texture> textures,
       double brightness) {
     raster.setBrightness(brightness);
@@ -232,6 +273,10 @@ public class ReplayRasterTest {
   }
 
   private static ReplayMesh wall(int material, int top, int transparency) {
+    return wall(material, top, transparency, 127);
+  }
+
+  private static ReplayMesh wall(int material, int top, int transparency, int light) {
     boolean textured = material >= 0;
     ByteBuffer data = ByteBuffer.allocate(8 + 4 * 12 + 2 * (textured ? 40 : 28));
     data.putInt(4).putInt(2);
@@ -239,7 +284,7 @@ public class ReplayRasterTest {
       for (int coordinate : vertex) data.putFloat(coordinate);
     for (int[] face : new int[][] {{0, 1, 2}, {0, 2, 3}}) {
       for (int index : face) data.putInt(index);
-      data.putInt(textured ? 64 : 0x6844).putInt(0).putInt(-1)
+      data.putInt(textured ? light : 0x6844).putInt(0).putInt(-1)
           .putInt((material + 1) << 8 | transparency);
       if (textured) for (int index : face) data.putInt(index);
     }

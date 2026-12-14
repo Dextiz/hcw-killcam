@@ -17,6 +17,12 @@ final class RecentDeaths {
   private final Deque<Death> deaths = new ArrayDeque<>();
   private boolean closed;
 
+  enum Delivery {
+    LOCAL("Local"), SENDING("Sending…"), SENT("Shared"), FAILED("Failed"), PRIVATE("Local only");
+    final String label;
+    Delivery(String label) { this.label = label; }
+  }
+
   static final class Death {
     final UUID id;
     final String player;
@@ -27,6 +33,9 @@ final class RecentDeaths {
     final boolean pk;
     final ReplayStats stats;
     final byte[] data;
+    final boolean fromRelay;
+    volatile Delivery delivery;
+    volatile ReplayUpload upload;
     volatile boolean visible;
 
     Death(UUID id, ReplayClip clip, byte[] data, long receivedAt, long expiresAt, boolean visible) {
@@ -39,6 +48,8 @@ final class RecentDeaths {
       pk = clip.pkVictim != null;
       stats = clip.stats;
       this.data = data;
+      fromRelay = clip.fromRelay;
+      delivery = fromRelay ? null : Delivery.LOCAL;
       this.visible = visible;
     }
 
@@ -86,7 +97,7 @@ final class RecentDeaths {
     Death pk = null;
     boolean multiplePk = false;
     for (Death death : deaths) {
-      if (death.revision != revision || !death.matches(name, announcedAt)) continue;
+      if (!death.visible || death.revision != revision || !death.matches(name, announcedAt)) continue;
       if (death.pk) {
         multiplePk |= pk != null;
         pk = death;
@@ -104,7 +115,7 @@ final class RecentDeaths {
     var newest = deaths.descendingIterator();
     while (newest.hasNext()) {
       Death death = newest.next();
-      if (death.revision == revision && (player == null || death.player.equals(player))) return death;
+      if (death.visible && death.revision == revision && (player == null || death.player.equals(player))) return death;
     }
     return null;
   }
@@ -115,7 +126,7 @@ final class RecentDeaths {
 
   synchronized Death get(UUID id, long now) {
     expire(now);
-    for (Death death : deaths) if (death.id.equals(id)) return death;
+    for (Death death : deaths) if (death.visible && death.id.equals(id)) return death;
     return null;
   }
 

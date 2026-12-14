@@ -147,6 +147,93 @@ public class ReplayTerrainTest {
     return land;
   }
 
+  private static ReplayLand.Terrain surface() {
+    ReplayLand.Terrain terrain = new ReplayLand.Terrain();
+    int count = ReplayGround.SIDE * ReplayGround.SIDE;
+    terrain.heights = new int[ReplayGround.GRID * ReplayGround.GRID];
+    terrain.lowerHeights = terrain.heights;
+    terrain.paintsBelow = new boolean[count];
+    terrain.floor = new int[count];
+    terrain.top = new int[count];
+    terrain.shape = new int[count];
+    terrain.texture = new int[count];
+    Arrays.fill(terrain.floor, -1);
+    Arrays.fill(terrain.top, -1);
+    Arrays.fill(terrain.texture, -1);
+    return terrain;
+  }
+
+  @Test public void pathEndNarrowsToTwoQuarterPointsFacingTheRoad() {
+    ReplayLand.Terrain terrain = surface();
+    terrain.floor[0] = 0x35720a;
+    terrain.top[0] = 0x826016;
+    terrain.texture[0] = 12;
+    terrain.shape[0] = 46; // Taper at the south end of a path.
+    ReplayGround ground = new ReplayGround(terrain, new ReplayClip.Location(0, 0, 50, 50, null));
+    int vertices = 0;
+    for (ReplayGround.Triangle face : ground.triangles) {
+      if (face.texture < 0) continue;
+      for (float[] p : face.points) {
+        if (p[0] == 0 && p[1] == 128) vertices |= 1;
+        if (p[0] == 128 && p[1] == 128) vertices |= 2;
+        if (p[0] == 32 && p[1] == 96) vertices |= 4;
+        if (p[0] == 96 && p[1] == 96) vertices |= 8;
+      }
+    }
+    assertEquals(15, vertices);
+  }
+
+  @Test public void pathsAndGrassFillEveryRotationOfEachTile() {
+    ReplayLand.Terrain terrain = surface();
+    for (int shape = 0; shape < 48; shape++) {
+      terrain.floor[shape] = 0x35720a;
+      terrain.top[shape] = 0x826016;
+      terrain.texture[shape] = 12;
+      terrain.shape[shape] = shape;
+    }
+    ReplayGround ground = new ReplayGround(terrain, new ReplayClip.Location(0, 0, 50, 50, null));
+    float[] painted = new float[48], area = new float[48];
+    for (ReplayGround.Triangle face : ground.triangles) {
+      float[] a = face.points[0], b = face.points[1], c = face.points[2];
+      int x = (int) ((a[0] + b[0] + c[0]) / 384);
+      int y = (int) ((a[1] + b[1] + c[1]) / 384);
+      int tile = x * ReplayGround.SIDE + y;
+      float cross = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+      assertTrue(cross > 0);
+      area[tile] += cross / 32768;
+      if (face.texture >= 0) painted[tile] += cross / 32768;
+    }
+    int[] coverage = {32, 16, 8, 8, 24, 24, 16, 4, 28, 11, 21, 6};
+    for (int shape = 0; shape < 48; shape++) {
+      assertEquals("tile " + shape, 1, area[shape], 0);
+      assertEquals("shape " + shape, coverage[shape / 4] / 32f, painted[shape], 0);
+    }
+  }
+
+  @Test public void flatGroundUsesTheSameSevenBitLightAsTheGamePalette() {
+    ReplayLand.Terrain terrain = surface();
+    terrain.floor[0] = 0x808080;
+    terrain.top[1] = 0x808080;
+    ReplayGround ground = new ReplayGround(terrain, new ReplayClip.Location(0, 0, 50, 50, null));
+    assertEquals(4, ground.triangles.size());
+    for (ReplayGround.Triangle face : ground.triangles) {
+      // Flat light 84 reduces neutral L=64 to 42 before the viewer brightness pass.
+      for (int color : face.color) assertEquals(0x584e4e, color);
+    }
+  }
+
+  @Test public void adjoiningGroundUsesTheSameColourAndHeightOnTheSharedEdge() {
+    ReplayLand.Terrain terrain = surface();
+    // A distant colour enters the averaging window between these two otherwise identical tiles.
+    terrain.floor[0] = terrain.floor[ReplayGround.SIDE] = 0x35720a;
+    terrain.floor[6 * ReplayGround.SIDE] = 0x825342;
+    terrain.heights[0] = terrain.heights[ReplayGround.GRID + 1] = 64;
+    ReplayGround ground = new ReplayGround(terrain, new ReplayClip.Location(0, 0, 50, 50, null));
+    assertEquals(ground.triangles.get(0).color[1], ground.triangles.get(2).color[0]);
+    assertEquals(ground.triangles.get(1).color[1], ground.triangles.get(2).color[2]);
+    assertEquals(0, ground.height(.5f, .5f), .001f);
+  }
+
   @Test public void decodesTerrainWithOnlyTheStandardPluginClasspath() {
     ByteBuffer archive = ByteBuffer.allocate(2 * Region.Z * Region.X * Region.Y + 9);
     archive.putShort((short) 7).putShort((short) 19); // Overlay ID, path and rotation.

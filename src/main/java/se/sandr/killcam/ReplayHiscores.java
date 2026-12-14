@@ -55,7 +55,7 @@ final class ReplayHiscores {
   }
 
   synchronized CompletableFuture<ReplayStats> lookup(ReplayClip clip, boolean online, String viewerName) {
-    return lookupPlayer(clip.name, online && ReplayCodec.eligibleForRelay(clip), viewerName);
+    return lookupPlayer(clip.name, online && clip.fromRelay && ReplayCodec.eligibleForRelay(clip), viewerName);
   }
 
   synchronized CompletableFuture<ReplayStats> lookupPlayer(String name, boolean online, String viewerName) {
