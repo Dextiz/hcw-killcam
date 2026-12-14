@@ -96,7 +96,7 @@ final class ReplayScene {
 
   private CacheRequest.Pose[] poses() {
     List<CacheRequest.Pose> result = new ArrayList<>();
-    Map<List<Integer>, Integer> observed = new HashMap<>();
+    Map<List<Integer>, Integer> shared = new HashMap<>();
     int[][] starts = new int[clip.frames.size()][2];
     for (int i = 0; i < starts.length; i++) {
       ReplayClip.Frame current = clip.frames.get(i);
@@ -118,13 +118,13 @@ final class ReplayScene {
       CacheRequest.Pose pose = pose(i * 2, frame.look, -1, frame.state.actor, t, frame.time, starts[index][0],
           next != null && (end || next.state.actor.seq != frame.state.actor.seq));
       if (!pose.observed) player.gait(pose, t);
-      addPrimaryPose(pose, result, observed);
+      addPrimaryPose(pose, result, shared);
       NpcData n = frame.state.npc;
       if (n != null) {
         CacheRequest.Pose npc = pose(i * 2 + 1, -1, n.id, n.actor, t, frame.time, starts[index][1],
             next != null && (end || !sameNpc(n, next.state.npc)));
         if (!npc.observed) opponent.gait(npc, t);
-        addPrimaryPose(npc, result, observed);
+        addPrimaryPose(npc, result, shared);
       }
     }
     addCrowdPoses(result);
@@ -132,15 +132,18 @@ final class ReplayScene {
   }
 
   private void addPrimaryPose(CacheRequest.Pose pose, List<CacheRequest.Pose> result,
-      Map<List<Integer>, Integer> observed) {
-    if (pose.observed) {
-      List<Integer> key = List.of(pose.look, pose.npc, pose.seq, pose.frame, pose.movement,
-          pose.movementFrame, pose.action ? 1 : 0);
-      int id = observed.computeIfAbsent(key, k -> pose.id);
-      primaryMeshes[pose.id] = id;
-      if (id != pose.id) return;
-    }
-    result.add(pose);
+      Map<List<Integer>, Integer> shared) {
+    // Measured tracks use exact frames. Estimated tracks tick in 20 ms units and may
+    // restart at the last observation, so both clocks and the hold flag must match.
+    List<Integer> key = pose.observed
+        ? List.of(pose.look, pose.npc, pose.seq, pose.frame, pose.movement,
+            pose.movementFrame, pose.action ? 1 : 0)
+        : List.of(pose.look, pose.npc, pose.seq, pose.frame, pose.elapsed / 20,
+            pose.confirmed, (pose.elapsed - pose.confirmed) / 20, pose.gait,
+            pose.gait_elapsed / 20, pose.hold ? 1 : 0);
+    int id = shared.computeIfAbsent(key, k -> pose.id);
+    primaryMeshes[pose.id] = id;
+    if (id == pose.id) result.add(pose);
   }
 
   private void addCrowdPoses(List<CacheRequest.Pose> result) {
@@ -258,8 +261,8 @@ final class ReplayScene {
     for (ReplayGround map : ground) if (map == null) return false;
     for (int i = 0; i < poseTimes.length; i++) {
       KillCamRuntime.State state = clip.frames.get(clip.frameAt(poseTimes[i])).state;
-      if (state.visible && (!meshes.containsKey(2 * i)
-          || (state.npc != null && !meshes.containsKey(2 * i + 1)))) return false;
+      if (state.visible && (!meshes.containsKey(primaryMeshes[2 * i])
+          || (state.npc != null && !meshes.containsKey(primaryMeshes[2 * i + 1])))) return false;
     }
     for (int[] ids : crowdMeshes) {
       if (ids == null) return false;

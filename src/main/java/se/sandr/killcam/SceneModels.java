@@ -51,6 +51,7 @@ final class SceneModels {
   private final Map<Long, Model> props = new HashMap<>();
   private final Map<Integer, Animation> sequences = new HashMap<>();
   private final Map<Integer, NpcDefinition> movement = new HashMap<>();
+  private final Set<Long> warmedTracks = new HashSet<>();
   private final Set<Integer> reportedWalks = new HashSet<>();
   private final Map<Integer, SpotAnimDefinition> effectDefinitions = new HashMap<>();
   private final Map<Integer, Model> effects = new HashMap<>();
@@ -237,6 +238,21 @@ final class SceneModels {
     action.setFrame(Math.max(0, Math.min(frame, anim.getNumFrames() - 1)));
     action.tick(Math.max(0, elapsedMs / 20));
     return action.animate(base);
+  }
+
+  void warmPose(Model base, CacheRequest.Pose pose) {
+    // Maya tracks load a sequence as a unit. Legacy frames can reside in different
+    // archives, so still touch each of those before playback. Never retain a posed model.
+    if (pose.observed && maya(pose.seq) && (pose.movement < 0 || maya(pose.movement))) {
+      long key = ((long) pose.seq << 32) | (pose.movement & 0xFFFFFFFFL);
+      if (!warmedTracks.add(key)) return;
+    }
+    pose(base, pose);
+  }
+
+  private boolean maya(int sequence) {
+    Animation animation = sequences.computeIfAbsent(sequence, client::loadAnimation);
+    return animation != null && animation.isMayaAnim() && animation.getNumFrames() > 0;
   }
 
   Model pose(Model base, CacheRequest.Pose pose) {

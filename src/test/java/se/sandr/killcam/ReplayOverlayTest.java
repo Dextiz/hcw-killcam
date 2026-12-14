@@ -46,6 +46,40 @@ public class ReplayOverlayTest {
     assertEquals(Color.BLACK.getRGB(), game.getRGB(0, 0));
   }
 
+  @Test public void successiveFramesResizePauseAndCloseWithoutStalePixels() {
+    open();
+    render();
+    byte[] data = frame();
+    // A repeating, non-uniform pattern catches swapped channels and interpolation changes.
+    for (int pass = 0; pass < 4; pass++) {
+      for (int i = 12; i < data.length; i++) data[i] = (byte) (i * 13 + pass * 51);
+      replay.frame(data);
+      if (pass == 2) size.setSize(928, 655);
+      BufferedImage actual = render();
+      Rectangle r = replay.getBounds();
+      BufferedImage raw = new BufferedImage(ReplayWindow.WIDTH, ReplayWindow.HEIGHT, BufferedImage.TYPE_3BYTE_BGR);
+      byte[] src = ((java.awt.image.DataBufferByte) raw.getRaster().getDataBuffer()).getData();
+      System.arraycopy(data, 12, src, 0, src.length);
+      BufferedImage expected = new BufferedImage(r.width, r.height, BufferedImage.TYPE_INT_RGB);
+      var g = expected.createGraphics();
+      g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION,
+          java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+      g.drawImage(raw, 2, 2, r.width - 4, r.height - 4, null);
+      g.dispose();
+      for (int y = 44; y < r.height - 16; y += 3)
+        for (int x = r.width / 2; x < r.width - 10; x += 3)
+          assertEquals(expected.getRGB(x, y), actual.getRGB(r.x + x, r.y + y));
+    }
+    replay.end();
+    replay.frame(data);
+    assertEquals(Color.BLACK.getRGB(), render().getRGB(size.width / 2, 20));
+    replay.open(2, ReplayFixture.clip(243));
+    replay.frame(data);
+    BufferedImage game = render();
+    Rectangle r = replay.getBounds();
+    assertEquals(Color.BLACK.getRGB(), game.getRGB(r.x + r.width / 2, r.y + r.height / 2));
+  }
+
   @Test public void capturesOnlyGesturesThatStartInsideTheReplay() {
     open();
     render();

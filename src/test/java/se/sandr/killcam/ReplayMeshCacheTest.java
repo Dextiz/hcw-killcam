@@ -33,6 +33,37 @@ public class ReplayMeshCacheTest {
     assertNotSame(original, raster.frame());
   }
 
+  @Test public void sharedActorPosesCountAsLoadedAndMissingModelsStillFail() throws Exception {
+    ReplayScene scene = new ReplayScene(ReplayDemo.GAUNTLET.load(243));
+    CacheRequest assets = scene.assets();
+    for (int i = 0; i < scene.ground.length; i++) {
+      ReplayLand.Terrain map = new ReplayLand.Terrain();
+      int tiles = ReplayGround.SIDE * ReplayGround.SIDE;
+      map.heights = map.lowerHeights = new int[ReplayGround.GRID * ReplayGround.GRID];
+      map.paintsBelow = new boolean[tiles];
+      map.floor = map.top = map.texture = new int[tiles];
+      java.util.Arrays.fill(map.floor, -1);
+      map.shape = new int[tiles];
+      scene.ground[i] = new ReplayGround(map, scene.clip.location(i));
+    }
+    ReplayMesh model = mesh(new ReplayMesh.FaceCache(), 0, 40);
+    for (CacheRequest.Pose pose : assets.poses) scene.meshes.put(pose.id, model);
+    assertTrue(scene.cached());
+    scene.meshes.remove(assets.poses[0].id);
+    assertFalse(scene.cached());
+  }
+
+  @Test public void estimatedPosesDoNotRequestTheSameAnimationTickTwice() throws Exception {
+    ReplayScene scene = new ReplayScene(ReplayDemo.OBOR.load(243));
+    java.util.Set<java.util.List<Integer>> unique = new java.util.HashSet<>();
+    for (CacheRequest.Pose p : scene.assets().poses) {
+      if (p.observed || p.id >= ReplayScene.CROWD_MESH_START) continue;
+      assertTrue("Duplicate tick for mesh " + p.id, unique.add(java.util.List.of(
+          p.look, p.npc, p.seq, p.frame, p.elapsed / 20, p.confirmed, (p.elapsed - p.confirmed) / 20,
+          p.gait, p.gait_elapsed / 20, p.hold ? 1 : 0)));
+    }
+  }
+
   private static ReplayMesh mesh(ReplayMesh.FaceCache cache, int x, int color) {
     ByteBuffer buffer = ByteBuffer.allocate(8 + 3 * 12 + 28);
     buffer.putInt(3).putInt(1);

@@ -33,6 +33,20 @@ public class ReplayTerrainTest {
     assertEquals(20, ReplayGround.RADIUS);
   }
 
+  @Test public void pausesBetweenRegionsAndRowsWithoutRepeatingScenery() throws IOException {
+    ReplayLand reference = bridgeLand(true, false, true, true);
+    ReplayLand sliced = new ReplayLand(new SceneModels(reference.bank.client), reference.request, null, 0);
+    int slices = 0;
+    while (sliced.prepare(Long.MIN_VALUE) == ReplayLand.Progress.YIELD) {
+      assertTrue("A slice must make progress", ++slices < 100);
+    }
+    assertTrue("The entire map must not be built in a single call", slices >= ReplayGround.GRID);
+    assertTrue(Arrays.deepEquals(reference.heights, sliced.heights));
+    assertTrue(Arrays.deepEquals(reference.floor, sliced.floor));
+    assertEquals(reference.scenery.size(), sliced.scenery.size());
+    assertEquals(ReplayLand.Progress.READY, sliced.prepare(Long.MAX_VALUE));
+  }
+
   @Test public void rendersTheFloorBelowAnUnpaintedBridgeLayer() throws Exception {
     ReplayGround ground = bridgeFloor(true, false);
     ReplayRaster raster = new ReplayRaster();
@@ -143,7 +157,7 @@ public class ReplayTerrainTest {
       }
     }
     ReplayLand land = new ReplayLand(new SceneModels(client), request, null, 0);
-    assertTrue(land.prepare());
+    assertEquals(ReplayLand.Progress.READY, land.prepare(Long.MAX_VALUE));
     return land;
   }
 

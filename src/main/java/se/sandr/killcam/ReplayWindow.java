@@ -58,8 +58,7 @@ final class ReplayWindow extends Overlay implements MouseListener, MouseWheelLis
   private final Rectangle canvas = new Rectangle();
   private final Rectangle bounds = new Rectangle();
   private final Rectangle guideBounds = new Rectangle();
-  private final BufferedImage image = new BufferedImage(WIDTH, HEIGHT, BufferedImage.TYPE_3BYTE_BGR);
-  private final byte[] pixels = ((DataBufferByte) image.getRaster().getDataBuffer()).getData();
+  private Frame displayed, spare;
 
   private Layout layout;
   private Point replayLocation, pointer, anchor, lastPointer;
@@ -68,7 +67,7 @@ final class ReplayWindow extends Overlay implements MouseListener, MouseWheelLis
   private int pressedButton, blockedButtons, blockedClicks, clickedButton, clickedSceneId;
   private boolean moved;
   private int sceneId, time, duration, availableFrom, replayArea;
-  private boolean fixed, open, closed, hasFrame, playing, hideHelp, helpOpen;
+  private boolean fixed, open, closed, playing, hideHelp, helpOpen;
   private String title = TITLE, playerName, bankValue;
   private ReplayStats displayedProfile;
   private BufferedImage displayedSkill, displayedBoss, displayedCoins;
@@ -118,10 +117,7 @@ final class ReplayWindow extends Overlay implements MouseListener, MouseWheelLis
     int width = layout.width, height = layout.height;
     g.setColor(Color.BLACK);
     g.fillRect(0, 0, width, height);
-    if (hasFrame && width > 4 && height > 4) {
-      g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-      g.drawImage(image, 2, 2, width - 4, height - 4, null);
-    }
+    if (displayed != null && width > 4 && height > 4) displayed.draw(g, width - 4, height - 4);
     g.setColor(EDGE);
     g.drawRect(1, 1, width - 3, height - 3);
     int headerHeight = paintHeader(g);
@@ -503,19 +499,73 @@ final class ReplayWindow extends Overlay implements MouseListener, MouseWheelLis
     if (open && sceneId == id) displayedCoins = coins;
   }
 
-  synchronized void frame(byte[] bytes) {
-    if (!open || bytes.length != 12 + WIDTH * HEIGHT * 3) return;
+  // Frames arrive serially from the replay worker. Scale there, never while holding
+  // the overlay lock. The game thread only blits, even if it runs faster than playback.
+  void frame(byte[] bytes) {
+    if (bytes.length != 12 + WIDTH * HEIGHT * 3) return;
     ByteBuffer frame = ByteBuffer.wrap(bytes);
-    if (frame.getInt() != sceneId) return;
+    int id = frame.getInt();
     int flags = frame.get() & 255;
     frame.get(); // Playback speed.
     int frameTime = frame.getShort() & 65535;
     frame.getInt(); // Current and maximum HP.
-    frame.get(pixels);
-    hasFrame = true;
-    if (action != Action.SEEK) {
-      time = frameTime;
-      playing = (flags & 1) != 0;
+    Frame next;
+    int width, height;
+    synchronized (this) {
+      if (!open || id != sceneId) return;
+      next = spare;
+      spare = null;
+      width = bounds.width - 4;
+      height = action == Action.RESIZE ? 0 : bounds.height - 4;
+    }
+    if (next == null) next = new Frame();
+    next.prepare(frame, width, height);
+    synchronized (this) {
+      if (!open || id != sceneId) return;
+      spare = displayed;
+      displayed = next;
+      if (action != Action.SEEK) {
+        time = frameTime;
+        playing = (flags & 1) != 0;
+      }
+    }
+  }
+
+  private static final class Frame {
+    private final BufferedImage raw = new BufferedImage(WIDTH, HEIGHT, BufferedImage.TYPE_3BYTE_BGR);
+    private final byte[] pixels = ((DataBufferByte) raw.getRaster().getDataBuffer()).getData();
+    private BufferedImage scaled;
+
+    void prepare(ByteBuffer source, int width, int height) {
+      source.get(pixels);
+      // Bound the two scaled images to 8 MiB total, including on very large displays.
+      if (width <= 0 || height <= 0 || (long) width * height > 1024 * 1024) {
+        scaled = null;
+        return;
+      }
+      if (!fits(width, height))
+        scaled = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+      Graphics2D g = scaled.createGraphics();
+      try {
+        scale(g, 0, 0, width, height);
+      } finally {
+        g.dispose();
+      }
+    }
+
+    private boolean fits(int width, int height) {
+      return scaled != null && scaled.getWidth() == width && scaled.getHeight() == height;
+    }
+
+    void draw(Graphics2D g, int width, int height) {
+      if (fits(width, height)) g.drawImage(scaled, 2, 2, null);
+      else scale(g, 2, 2, width, height);
+    }
+
+    // Use the original pixels for a paused frame, a resize or the first frame before layout.
+    private void scale(Graphics2D g, int x, int y, int width, int height) {
+      g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+      g.drawImage(raw, x, y, width, height, null);
     }
   }
 
@@ -524,7 +574,8 @@ final class ReplayWindow extends Overlay implements MouseListener, MouseWheelLis
   }
 
   synchronized void end() {
-    open = hasFrame = helpOpen = false;
+    open = helpOpen = false;
+    displayed = spare = null;
     action = null;
     bounds.setBounds(0, 0, 0, 0);
     guideBounds.setBounds(0, 0, 0, 0);

@@ -27,7 +27,9 @@ final class ReplayLand {
   private final Map<Integer, Integer> colours = new HashMap<>();
   private final Map<Integer, OverlayDefinition> overlays = new HashMap<>();
   private final Map<Model, Integer> meshes = new IdentityHashMap<>();
-  private boolean mapped;
+  private int[] regionIds;
+  private int nextRegion, nextRow, nextObject;
+  private boolean missing;
 
   ReplayLand(SceneModels bank, CacheRequest.TerrainMap request, ReplayEngine.Assets assets, int index) {
     this.bank = bank;
@@ -83,91 +85,100 @@ final class ReplayLand {
     return plane << 28 | x << 14 | y;
   }
 
-  boolean prepare() {
-    if (!mapped) {
-      // Prefetch all map squares before traversing them. Methods may return null on the first
-      // cold-cache call.
+  enum Progress { YIELD, WAIT, READY }
+
+  // Keep the cursor between client ticks. Only a genuine cache miss needs a delayed retry.
+  Progress prepare(long deadline) {
+    if (regionIds == null) {
       Set<Integer> ids = new HashSet<>();
-      for (int i = 0; i <= SIZE; i++)
-        for (int j = 0; j <= SIZE; j++) {
-          int[] t = request.tiles[i * (SIZE + 1) + j];
-          if (t != null) ids.add((t[0] >> 6) << 8 | t[1] >> 6);
-        }
-      boolean ready = true;
-      for (int id : ids) {
-        region((id >> 8) << 6, (id & 255) << 6);
-        if (!regions.containsKey(id)) ready = false;
+      for (int[] t : request.tiles)
+        if (t != null) ids.add((t[0] >> 6) << 8 | t[1] >> 6);
+      regionIds = ids.stream().mapToInt(Integer::intValue).toArray();
+    }
+    while (nextRegion < regionIds.length) {
+      int id = regionIds[nextRegion++];
+      region((id >> 8) << 6, (id & 255) << 6);
+      if (!regions.containsKey(id)) missing = true;
+      if (System.nanoTime() >= deadline) return Progress.YIELD;
+    }
+    if (missing && nextRow == 0 && nextObject == 0) {
+      nextRegion = 0;
+      missing = false;
+      return Progress.WAIT;
+    }
+    while (nextRow <= SIZE) {
+      int i = nextRow++;
+      for (int j = 0; j <= SIZE; j++) {
+        int[] t = request.tiles[i * (SIZE + 1) + j];
+        if (t == null) continue;
+        Region region = region(t[0], t[1]);
+        if (region == null) continue;
+        int x = t[0] & 63, y = t[1] & 63, plane = t[2], z = plane;
+        if (z < 3 && (region.getTileSetting(1, x, y) & 2) != 0) z++;
+        heights[i][j] = -region.getTileHeight(z, x, y);
+        lowerHeights[i][j] = -region.getTileHeight(plane, x, y);
+        if (i == SIZE || j == SIZE) continue;
+        boolean paintReady = paintTile(region, x, y, z, i, j, t[3]);
+        boolean showsBelow = z != plane && floor[i][j] == -1 && top[i][j] == -1 && texture[i][j] == -1;
+        paintsBelow[i * SIZE + j] = showsBelow;
+        if (showsBelow) paintReady = paintTile(region, x, y, plane, i, j, t[3]);
+        if (!paintReady) missing = true;
+        if (showsBelow) collectScenery(t, plane, i, j, true);
+        collectScenery(t, z, i, j, false);
       }
-      if (!ready) return false;
+      if (System.nanoTime() >= deadline) return Progress.YIELD;
+    }
+    if (missing && nextObject == 0) {
+      nextRow = 0;
       scenery.clear();
-      for (int i = 0; i <= SIZE; i++)
-        for (int j = 0; j <= SIZE; j++) {
-          int[] t = request.tiles[i * (SIZE + 1) + j];
-          if (t == null) continue;
-          Region region = region(t[0], t[1]);
-          if (region == null) continue;
-          int x = t[0] & 63, y = t[1] & 63, plane = t[2], z = plane;
-          if (z < 3 && (region.getTileSetting(1, x, y) & 2) != 0) z++;
-          heights[i][j] = -region.getTileHeight(z, x, y);
-          lowerHeights[i][j] = -region.getTileHeight(plane, x, y);
-          if (i == SIZE || j == SIZE) continue;
-          boolean paintReady = paintTile(region, x, y, z, i, j, t[3]);
-          boolean showsBelow = z != plane && floor[i][j] == -1 && top[i][j] == -1 && texture[i][j] == -1;
-          paintsBelow[i * SIZE + j] = showsBelow;
-          if (showsBelow) paintReady = paintTile(region, x, y, plane, i, j, t[3]);
-          if (!paintReady) ready = false;
-          if (showsBelow) collectScenery(t, plane, i, j, true);
-          collectScenery(t, z, i, j, false);
-        }
-      if (!ready) return false;
-      mapped = true;
+      missing = false;
+      return Progress.WAIT;
     }
-    boolean ready = true;
-    for (Scenery p : scenery) {
-      if (assets != null && !assets.canLoad()) return false;
-      if (p.absent || p.mesh != null) continue;
-      ObjectDefinition def = bank.object(p.id);
-      if (def == null) {
-        ready = false;
-        continue;
-      }
-      if (bank.objectParts(def, p.type) == null) {
-        p.absent = true;
-        continue;
-      }
-      Model model = bank.prop(def, p.type);
-      if (model == null) {
-        ready = false;
-        continue;
-      }
-      p.mesh = meshes.get(model);
-      if (p.mesh == null) {
-        int key = (index + 1) * 100_000 + meshes.size();
-        if (!bank.sendMesh(assets, key, model)) {
-          ready = false;
-          continue;
-        }
-        meshes.put(model, key);
-        p.mesh = key;
-      }
-      double dx = (p.rotation % 2 == 0 ? def.getSizeX() : def.getSizeY()) * .5 - .5;
-      double dy = (p.rotation % 2 == 0 ? def.getSizeY() : def.getSizeX()) * .5 - .5;
-      for (int j = 0; j < p.templateRotation; j++) {
-        double v = dx;
-        dx = dy;
-        dy = -v;
-      }
-      p.centerX = startX + p.x + .5 + dx;
-      p.centerY = startY + p.y + .5 + dy;
-      p.contour = def.getContouredGround();
-      if (def.isShadow() && p.type != 22) {
-        float height = 0;
-        for (int v = 0; v < model.getVerticesCount(); v++)
-          height = Math.max(height, -model.getVerticesY()[v]);
-        if (height >= 32) p.shadow = Math.min(2.4, .45 + height / 230.0);
-      }
+    while (nextObject < scenery.size()) {
+      if (assets != null && !assets.canLoad()) return Progress.WAIT;
+      if (!prepareObject(scenery.get(nextObject++))) missing = true;
+      if (System.nanoTime() >= deadline) return Progress.YIELD;
     }
-    return ready;
+    if (!missing) return Progress.READY;
+    nextObject = 0;
+    missing = false;
+    return Progress.WAIT;
+  }
+
+  private boolean prepareObject(Scenery p) {
+    if (p.absent || p.mesh != null) return true;
+    ObjectDefinition def = bank.object(p.id);
+    if (def == null) return false;
+    if (bank.objectParts(def, p.type) == null) {
+      p.absent = true;
+      return true;
+    }
+    Model model = bank.prop(def, p.type);
+    if (model == null) return false;
+    p.mesh = meshes.get(model);
+    if (p.mesh == null) {
+      int key = (index + 1) * 100_000 + meshes.size();
+      if (!bank.sendMesh(assets, key, model)) return false;
+      meshes.put(model, key);
+      p.mesh = key;
+    }
+    double dx = (p.rotation % 2 == 0 ? def.getSizeX() : def.getSizeY()) * .5 - .5;
+    double dy = (p.rotation % 2 == 0 ? def.getSizeY() : def.getSizeX()) * .5 - .5;
+    for (int j = 0; j < p.templateRotation; j++) {
+      double v = dx;
+      dx = dy;
+      dy = -v;
+    }
+    p.centerX = startX + p.x + .5 + dx;
+    p.centerY = startY + p.y + .5 + dy;
+    p.contour = def.getContouredGround();
+    if (def.isShadow() && p.type != 22) {
+      float height = 0;
+      for (int v = 0; v < model.getVerticesCount(); v++)
+        height = Math.max(height, -model.getVerticesY()[v]);
+      if (height >= 32) p.shadow = Math.min(2.4, .45 + height / 230.0);
+    }
+    return true;
   }
 
   private void collectScenery(int[] tile, int plane, int x, int y, boolean below) {

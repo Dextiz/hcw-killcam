@@ -51,7 +51,10 @@ final class AssetJob implements BooleanSupplier {
         // Resume at the next item on the next client tick. Only a cache miss needs a new pass.
         while (warmMap < maps.length) {
           if (!assets.canLoad()) return finish();
-          if (!maps[warmMap++].prepare()) missing = true;
+          ReplayLand.Progress progress = maps[warmMap].prepare(slice);
+          if (progress == ReplayLand.Progress.YIELD) return false;
+          if (progress == ReplayLand.Progress.WAIT) missing = true;
+          warmMap++;
           if (System.nanoTime() >= slice) return false;
         }
         while (warmLook < request.looks.length) {
@@ -67,7 +70,7 @@ final class AssetJob implements BooleanSupplier {
           } else {
             Model base = p.look >= 0 ? models.player(request.looks[p.look], p) : models.npc(p.npc);
             if (base == null) missing = true;
-            else if (p.elapsed == p.confirmed && p.seq >= 0) models.pose(base, p);
+            else if (p.elapsed == p.confirmed && p.seq >= 0) models.warmPose(base, p);
           }
           if (System.nanoTime() >= slice) return false;
         }
