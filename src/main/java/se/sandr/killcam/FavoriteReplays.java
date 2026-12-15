@@ -13,7 +13,7 @@ import net.runelite.client.util.Filepath;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** Stores starred clips and the player’s own confirmed HCW deaths in RuneLite's local plugin directory. */
+/** Stores starred clips and personal HCW replays in RuneLite's local plugin directory. */
 final class FavoriteReplays {
   private static final Logger LOG = LoggerFactory.getLogger(FavoriteReplays.class);
   private static final Pattern FILE = Pattern.compile("([0-9]{1,19})_([0-9a-f-]{36})\\.hcw");
@@ -26,7 +26,7 @@ final class FavoriteReplays {
   static final class Entry {
     final UUID id;
     final long receivedAt;
-    final String displayName;
+    final String displayName, ownerName;
     final boolean pk, fromRelay;
     final int ownTotal;
     final RecentDeaths.Delivery delivery;
@@ -36,11 +36,12 @@ final class FavoriteReplays {
     }
 
     Entry(UUID id, long receivedAt, String displayName, boolean pk, boolean fromRelay) {
-      this(id, receivedAt, displayName, pk, fromRelay, RecentDeaths.Delivery.LOCAL, -1);
+      this(id, receivedAt, displayName, pk, fromRelay, RecentDeaths.Delivery.LOCAL, -1, null);
     }
 
     private Entry(UUID id, long receivedAt, String displayName, boolean pk, boolean fromRelay,
-        RecentDeaths.Delivery delivery, int ownTotal) {
+        RecentDeaths.Delivery delivery, int ownTotal, String ownerName) {
+      this.ownerName = ownerName;
       this.ownTotal = ownTotal;
       this.delivery = fromRelay ? null : delivery;
       this.fromRelay = fromRelay;
@@ -51,7 +52,7 @@ final class FavoriteReplays {
     }
 
     boolean shareable() {
-      return ownTotal >= 0 && !fromRelay && !pk && displayName != null
+      return ownTotal >= 0 && !fromRelay && ownerName != null && displayName != null
           && (delivery == RecentDeaths.Delivery.PRIVATE || delivery == RecentDeaths.Delivery.FAILED);
     }
 
@@ -86,8 +87,8 @@ final class FavoriteReplays {
       if (label.exists()) {
         try (var input = label.openInputStream()) {
           byte[] bytes = input.readNBytes(129);
-          if (bytes.length > 1 && bytes.length <= 128 && "DPdpVO".indexOf(bytes[0]) >= 0) {
-            String[] fields = new String(bytes, 1, bytes.length - 1, StandardCharsets.UTF_8).split("\n", 3);
+          if (bytes.length > 1 && bytes.length <= 128 && "DPdpVOK".indexOf(bytes[0]) >= 0) {
+            String[] fields = new String(bytes, 1, bytes.length - 1, StandardCharsets.UTF_8).split("\n", 4);
             RecentDeaths.Delivery delivery = RecentDeaths.Delivery.LOCAL;
             if (fields.length >= 2) {
               for (RecentDeaths.Delivery state : RecentDeaths.Delivery.values())
@@ -95,10 +96,17 @@ final class FavoriteReplays {
             }
             // Old favorites and unlabelled files are playable but never gain a Share button.
             int ownTotal = -1;
-            if ((bytes[0] == 'V' || bytes[0] == 'O') && fields.length == 3 && fields[2].matches("[0-9]{1,4}")
-                && Integer.parseInt(fields[2]) <= 3000) ownTotal = Integer.parseInt(fields[2]);
-            return new Entry(id, at, fields[0], bytes[0] == 'P' || bytes[0] == 'p',
-                bytes[0] == 'p' || bytes[0] == 'd', delivery, ownTotal);
+            // K labels keep the victim as the display name and add the recording character last.
+            boolean ownPk = bytes[0] == 'K';
+            boolean ownDeath = bytes[0] == 'V' || bytes[0] == 'O';
+            String owner = null;
+            if ((ownPk && fields.length == 4 || ownDeath && fields.length == 3)
+                && fields[2].matches("[0-9]{1,4}") && Integer.parseInt(fields[2]) <= 3000) {
+              ownTotal = Integer.parseInt(fields[2]);
+              owner = ownPk ? fields[3] : fields[0];
+            }
+            return new Entry(id, at, fields[0], ownPk || bytes[0] == 'P' || bytes[0] == 'p',
+                bytes[0] == 'p' || bytes[0] == 'd', delivery, ownTotal, owner);
           }
         }
       }
@@ -108,12 +116,15 @@ final class FavoriteReplays {
     return new Entry(id, at, null, false);
   }
 
+  private static byte[] read(Filepath folder, Entry entry, String extension, int limit) throws IOException {
+    try (var input = folder.joinSegment(entry.basename() + extension).openInputStream()) {
+      return input.readNBytes(limit + 1);
+    }
+  }
+
   synchronized ReplayClip open(Entry entry) throws IOException {
     Filepath folder = directory();
-    ReplayClip clip;
-    try (var input = folder.joinSegment(entry.basename() + ".hcw").openInputStream()) {
-      clip = ReplayCodec.decode(input.readNBytes(ReplayCodec.LOCAL_LIMIT + 1));
-    }
+    ReplayClip clip = ReplayCodec.decode(read(folder, entry, ".hcw", ReplayCodec.LOCAL_LIMIT));
     clip.fromRelay = entry.fromRelay && clip.deceased().equals(entry.displayName)
         && entry.pk == (clip.pkVictim != null) && ReplayCodec.validRelayPayload(clip);
     if (entry.displayName == null) {
@@ -127,12 +138,18 @@ final class FavoriteReplays {
   }
 
   synchronized ReplayClip openForSharing(Entry entry) throws IOException {
-    Entry current = readLabel(directory(), entry.id, entry.receivedAt);
+    Filepath folder = directory();
+    Entry current = readLabel(folder, entry.id, entry.receivedAt);
     if (!entry.shareable() || !current.shareable() || !entry.displayName.equals(current.displayName)
-        || entry.ownTotal != current.ownTotal) throw new IOException("Saved death changed");
-    ReplayClip clip = open(current);
-    if (!clip.isOwnDeath() || !clip.name.equals(current.displayName))
-      throw new IOException("Not a private HCW death");
+        || entry.pk != current.pk || !entry.ownerName.equals(current.ownerName)
+        || entry.ownTotal != current.ownTotal || entry.delivery != current.delivery)
+      throw new IOException("Saved replay changed");
+    byte[] data = read(folder, current, ".hcw", ReplayCodec.LOCAL_LIMIT);
+    ReplayClip clip = ReplayCodec.decode(data);
+    if (!clip.isOwnRecording() || !clip.name.equals(current.ownerName)
+        || (clip.pkVictim != null) != current.pk || !clip.deceased().equals(current.displayName))
+      throw new IOException("Not a private HCW replay");
+    if (current.pk) SavedPk.restore(clip, data, read(folder, current, ".pk", SavedPk.LIMIT));
     clip.archiveTotalLevel = current.ownTotal;
     return clip;
   }
@@ -142,6 +159,7 @@ final class FavoriteReplays {
     folder.createDirectories();
     String basename = death.receivedAt + "_" + death.id;
     writeAtomically(folder, basename + ".hcw", death.data);
+    if (death.pkSelection != null) writeAtomically(folder, basename + ".pk", death.pkSelection);
     Entry entry = label(death);
     writeLabel(folder, entry);
     return entry;
@@ -153,7 +171,7 @@ final class FavoriteReplays {
     if (state == RecentDeaths.Delivery.SENDING)
       state = death.ownTotal >= 0 ? RecentDeaths.Delivery.FAILED : RecentDeaths.Delivery.LOCAL;
     return new Entry(death.id, death.receivedAt, death.displayName, death.pk, death.fromRelay,
-        state, death.ownTotal);
+        state, death.ownTotal, death.ownerName);
   }
 
   synchronized Entry updateDelivery(RecentDeaths.Death death) throws IOException {
@@ -167,7 +185,8 @@ final class FavoriteReplays {
   synchronized Entry updateOwnDelivery(Entry entry, RecentDeaths.Delivery status) throws IOException {
     Filepath folder = directory();
     if (!entry.shareable() || !folder.joinSegment(entry.basename() + ".hcw").isFile()) return null;
-    Entry updated = new Entry(entry.id, entry.receivedAt, entry.displayName, false, false, status, entry.ownTotal);
+    Entry updated = new Entry(entry.id, entry.receivedAt, entry.displayName, entry.pk, false,
+        status, entry.ownTotal, entry.ownerName);
     writeLabel(folder, updated);
     return updated;
   }
@@ -177,8 +196,8 @@ final class FavoriteReplays {
     String status = entry.delivery == null || entry.delivery == RecentDeaths.Delivery.LOCAL
         ? "" : "\n" + entry.delivery.name();
     if (entry.ownTotal >= 0) {
-      type = "O";
-      status += "\n" + entry.ownTotal;
+      type = entry.pk ? "K" : "O";
+      status += "\n" + entry.ownTotal + (entry.pk ? "\n" + entry.ownerName : "");
     }
     writeAtomically(folder, entry.basename() + ".meta",
         (type + entry.displayName + status).getBytes(StandardCharsets.UTF_8));
@@ -203,6 +222,8 @@ final class FavoriteReplays {
     Filepath folder = directory();
     folder.joinSegment(entry.basename() + ".hcw").deleteIfExists();
     folder.joinSegment(entry.basename() + ".meta").deleteIfExists();
+    // A missing label may have hidden the fact that this was a PK.
+    folder.joinSegment(entry.basename() + ".pk").deleteIfExists();
   }
 
   private Filepath directory() throws IOException {

@@ -118,6 +118,44 @@ public class FavoriteReplaysTest {
     assertFalse(clip.isOwnDeath());
   }
 
+  @Test public void onlyIntactPersonalPksCanBeSharedAndUnstarringRemovesTheirTracks() throws Exception {
+    Filepath root = Filepath.Unchecked.getRooted(folder.getRoot().toPath());
+    var store = new FavoriteReplays(() -> root);
+    var clip = ReplayFixture.pkClip(243);
+    clip.localMotion = clip.rich = true;
+    byte[] data = ReplayCodec.encode(clip);
+    UUID id = UUID.randomUUID();
+    var legacy = store.save(new RecentDeaths.Death(id, clip, data, 100, 0, true));
+    assertFalse(legacy.shareable());
+    var publicData = ReplayCodec.encodeForRelay(clip, true, ReplayCodec.LIMIT, true);
+    var publicClip = ReplayCodec.decode(publicData);
+    publicClip.fromRelay = true;
+    var relay = new RecentDeaths.Death(id, publicClip, publicData, 100, 0, true, true);
+    assertFalse(store.save(relay).shareable());
+    var own = new RecentDeaths.Death(id, clip, data, 100, 0, true, true);
+    var entry = store.save(own);
+    assertTrue(entry.shareable());
+    var selection = root.join("saved-replays", "100_" + id + ".pk");
+    var file = root.join("saved-replays", "100_" + id + ".hcw");
+    assertTrue(selection.isFile());
+    clip.pkVictim = "Other";
+    file.write(ReplayCodec.encode(clip));
+    assertThrows(java.io.IOException.class, () -> store.openForSharing(entry));
+    file.write(data);
+    selection.write(new byte[own.pkSelection.length]);
+    assertThrows(java.io.IOException.class, () -> store.openForSharing(entry));
+    selection.deleteIfExists();
+    assertThrows(java.io.IOException.class, () -> store.openForSharing(entry));
+    assertEquals(entry.displayName, store.open(entry).pkVictim);
+    store.save(own);
+    assertEquals(entry.displayName, store.openForSharing(entry).pkVictim);
+    store.remove(entry);
+    assertFalse(file.exists());
+    assertFalse(selection.exists());
+    assertFalse(root.join("saved-replays", "100_" + id + ".meta").exists());
+    assertThrows(java.io.IOException.class, () -> store.openForSharing(entry));
+  }
+
   @Test public void listingDoesNotDecodeFavoritesAndLegacyFilesGetALabelOnPlay() throws Exception {
     Filepath root = Filepath.Unchecked.getRooted(folder.getRoot().toPath());
     FavoriteReplays favorites = new FavoriteReplays(() -> root);

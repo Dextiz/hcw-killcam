@@ -90,6 +90,10 @@ final class ReplayRecorder {
     return sample(now, sample, null);
   }
 
+  boolean recordingPkOf(String victim) {
+    return pkVictim != null && RecentDeaths.playerKey(pkVictim).equals(RecentDeaths.playerKey(victim));
+  }
+
   ReplayRecorder forkForPk(long now, Sample sample, String victim) {
     String key = RecentDeaths.playerKey(victim);
     // Several game events can reuse one crowd sample. Reuse must never extend the PK window.

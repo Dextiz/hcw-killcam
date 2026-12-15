@@ -34,7 +34,8 @@ public interface KillCamConfig extends Config {
   @ConfigItem(
       keyName = VIEWER_ONLY_KEY,
       name = "Viewer only",
-      description = "Watch shared replays. Your HCW deaths stay on this device until you remove them. Sharing requires confirmation.",
+      description = "Watch shared replays. Your HCW deaths and announced PKs stay on this device until you remove them. "
+          + "Sharing requires confirmation.",
       warning = RELAY_WARNING,
       position = 4)
   default boolean viewerOnly() {

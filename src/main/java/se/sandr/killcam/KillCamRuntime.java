@@ -332,7 +332,8 @@ final class KillCamRuntime {
   private static String sharingMessage(boolean offerViewerOnly) {
     String viewerOnly = offerViewerOnly
         ? "<b>Viewer only</b> <b>NEVER</b> uploads automatically. "
-            + "Choose <b>Share</b> on a saved death and confirm to share just that replay.<br>"
+            + "It also saves your announced PKs on this device until you remove the star. "
+            + "Choose <b>Share</b> and confirm to share one replay without your bank value.<br>"
         : "";
     return "<html><body style='width: 280px'>" + SHARING_DETAILS + "<br><br>" + viewerOnly
         + CONNECTION_DETAILS + "</body></html>";
@@ -1175,11 +1176,12 @@ final class KillCamRuntime {
     if (death == null) return;
     Player player = client.getLocalPlayer();
     String name = player == null ? null : player.getName();
-    boolean share = replayMode == ReplayMode.SHARE;
-    worker.onBroadcast(death, event.getTimestamp(), share ? name : null);
+    ReplayMode mode = replayMode;
+    worker.onBroadcast(death, event.getTimestamp(), mode == ReplayMode.SHARE ? name : null);
     if (name == null || name.isBlank() || RecentDeaths.playerKey(name).equals(RecentDeaths.playerKey(death.player))) {
       observeLoss(DeathConfirmation.Signal.ANNOUNCEMENT, death.player);
-    } else if (share && death.killedBy(name) && client.getWorldType().contains(WorldType.HARDCORE_MAIN)) {
+    } else if (mode != ReplayMode.LOCAL && death.killedBy(name)
+        && client.getWorldType().contains(WorldType.HARDCORE_MAIN)) {
       observe(null, null, false, null, false, death);
     }
   }

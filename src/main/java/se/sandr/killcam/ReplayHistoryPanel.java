@@ -389,22 +389,24 @@ final class ReplayHistoryPanel extends PluginPanel {
     if (!archiveView.isSelected()) refresh();
   }
 
-  static String shareWarning(FavoriteReplays.Entry entry, boolean includeBank) {
+  static String shareWarning(FavoriteReplays.Entry entry, boolean sharingEnabled) {
     String when = REPLAY_TIME.format(Instant.ofEpochMilli(entry.receivedAt).atZone(ZoneId.systemDefault()));
-    return "Share " + entry.displayName + "’s death from " + when + "?\n\n"
+    String subject = entry.pk ? entry.ownerName + "’s PK of " + entry.displayName : entry.displayName + "’s death";
+    String names = entry.pk ? "both character names" : "your name";
+    return "Share " + subject + " from " + when + "?\n\n"
         + "Our server will receive your character name and can link it to your IP address.\n"
-        + "Other plugin users can see your name, gear, location, total level and up to\n"
-        + "14 seconds of gameplay. "
-        + (includeBank ? "Your bank estimate is included if recorded." : "Your bank value is excluded.")
+        + "Other plugin users can see " + names + ", gear, location,\n"
+        + "total level when available and up to 14 seconds of gameplay.\n"
+        + (sharingEnabled && !entry.pk ? "Your bank estimate is included if recorded." : "Your bank value is excluded.")
         + "\n\nThe replay can appear in Recent deaths for up to 24 hours. Viewers can keep a copy."
-        + (includeBank ? "" : "\nViewer only stays on. Future deaths will not be shared automatically.");
+        + (sharingEnabled ? "" : "\nViewer only stays on. Future replays will not be shared automatically.");
   }
 
   private void askToShare(FavoriteReplays.Entry entry) {
     ReplayEngine.SavedShare offer = replays.offerShare(entry);
     if (closed || busy || offer == null) return;
     String[] choices = {entry.delivery == RecentDeaths.Delivery.FAILED ? "Try again" : "Share this replay", "Cancel"};
-    int answer = JOptionPane.showOptionDialog(this, shareWarning(entry, offer.includeBank), "Share this death?",
+    int answer = JOptionPane.showOptionDialog(this, shareWarning(entry, offer.sharingEnabled), "Share this replay?",
         JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE, null, choices, choices[1]);
     offer.answer(answer == 0 && !closed && saved.get(entry.id) == entry);
     if (!closed) refresh();
@@ -431,7 +433,7 @@ final class ReplayHistoryPanel extends PluginPanel {
     String mode = replays.uploadMode();
     uploads.setText("Uploads · " + mode);
     uploads.setToolTipText("Sharing on".equals(mode) ? "Eligible HCW deaths and PKs can be shared. Demos stay local."
-        : "Viewer only".equals(mode) ? "Your HCW deaths are saved locally. Share requires confirmation."
+        : "Viewer only".equals(mode) ? "Your HCW deaths and PKs are saved locally. Share requires confirmation."
         : "Your HCW deaths stay on this device until you remove the star. No uploads.");
   }
 
@@ -587,7 +589,7 @@ final class ReplayHistoryPanel extends PluginPanel {
     }
 
     void allowShare(boolean failed, Runnable action) {
-      enableUpload(failed ? "Try again" : "Share", "Review what will be shared before uploading this death", action);
+      enableUpload(failed ? "Try again" : "Share", "Review what will be shared before uploading this replay", action);
     }
 
     void allowRetry(Runnable action) {

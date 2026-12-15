@@ -41,8 +41,12 @@ final class ReplayClip {
   final Map<Integer, String> combatants = new HashMap<>();
   String killer;
 
+  boolean isOwnRecording() {
+    return rich && !publicTrack && !fromRelay && ReplayCodec.eligibleForRelay(this);
+  }
+
   boolean isOwnDeath() {
-    return rich && !publicTrack && !fromRelay && pkVictim == null && ReplayCodec.eligibleForRelay(this);
+    return pkVictim == null && isOwnRecording();
   }
 
   String deceased() { return pkVictim == null ? name : pkVictim; }

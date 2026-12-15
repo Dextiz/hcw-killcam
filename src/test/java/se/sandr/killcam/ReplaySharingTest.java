@@ -610,7 +610,7 @@ public class ReplaySharingTest {
           engine.offerShare(saved).answer(false);
           assertTrue(relay.posts.isEmpty());
           var offer = engine.offerShare(saved);
-          assertEquals(sharing, offer.includeBank);
+          assertEquals(sharing, offer.sharingEnabled);
           offer.answer(true);
           byte[] bytes = relay.posts.poll(3, TimeUnit.SECONDS);
           assertNotNull(bytes);
@@ -627,6 +627,125 @@ public class ReplaySharingTest {
       } finally {
         folder.delete();
       }
+    }
+  }
+
+  private static void recordViewerPk(ReplayEngine viewer, boolean duplicate) {
+    var announcement = DeathBroadcast.parse("HCW Demo killed Test Hero(1812) with a 4 damage hit in the Wilderness.");
+    assertTrue(announcement.killedBy("hcw_demo"));
+    long start = KillCamRuntime.now() - ReplayFixture.DEATH - ReplayClip.AFTER;
+    for (int t = 0; t <= ReplayFixture.DEATH + ReplayClip.AFTER; t += 100) {
+      var sample = ReplayFixture.pkSample(t, 243, start + t);
+      sample.rich = true;
+      sample.pkVictimTotalLevel = announcement.totalLevel;
+      if (t == ReplayFixture.DEATH - 600)
+        sample.crowdShot = new ReplayCrowd.Shot(0, 55, 0, 500, 3225, 3220, 3222, 3218, "Test Hero");
+      if (t == ReplayFixture.DEATH - 500)
+        sample.crowdShot = new ReplayCrowd.Shot(0, 56, 0, 500, 3225, 3220, 3222, 3218, "Bystander");
+      if (sample.crowd != null) {
+        var opponent = sample.crowd[0];
+        sample.crowd[0] = new ReplayCrowd.Observation(opponent.key, -1, opponent.look, opponent.actor,
+            "Test Hero", start + t);
+      }
+      assertTrue(viewer.observe(start + t, sample, t == ReplayFixture.DEATH ? announcement.player : null));
+      if (duplicate && t == ReplayFixture.DEATH) assertTrue(viewer.observe(start + t, sample, "test_hero"));
+    }
+  }
+
+  @Test public void viewerKeepsOwnPkAcrossRestartWithoutSharingIt() throws Exception {
+    var folder = new TemporaryFolder();
+    folder.create();
+    var root = Filepath.Unchecked.getRooted(folder.getRoot().toPath());
+    try (var relay = new DelayedRelay(true)) {
+      relay.handshake.countDown();
+      var store = new FavoriteReplays(() -> root);
+      try (var viewer = engine(new LinkedBlockingQueue<>())) {
+        connectViewer(viewer, relay, store);
+        recordViewerPk(viewer, true);
+        awaitCondition(() -> !viewer.visibleDeaths().isEmpty());
+        var pk = viewer.visibleDeaths().get(0);
+        assertTrue(pk.pk);
+        assertEquals(RecentDeaths.Delivery.PRIVATE, pk.delivery);
+        var entry = savedDeath(store, pk);
+        viewer.clear();
+        viewer.localPlayerName("HCW Demo");
+        awaitCondition(() -> viewer.canShare(entry));
+      }
+      var reopened = new FavoriteReplays(() -> root);
+      assertEquals(1, reopened.load().size());
+      var entry = reopened.load().get(0);
+      assertTrue(entry.pk);
+      assertEquals("Test Hero", entry.displayName);
+      var clip = reopened.open(entry);
+      assertEquals("HCW Demo", clip.name);
+      assertEquals("Test Hero", clip.pkVictim);
+      assertNull(clip.bank);
+      assertTrue(relay.posts.isEmpty());
+    } finally {
+      folder.delete();
+    }
+  }
+
+  @Test public void viewerSharesOwnPkOnlyAfterConfirmationAndRetriesAfterRestart() throws Exception {
+    var folder = new TemporaryFolder();
+    folder.create();
+    var root = Filepath.Unchecked.getRooted(folder.getRoot().toPath());
+    try (var relay = new DelayedRelay(true, 400, 204)) {
+      relay.handshake.countDown();
+      var store = new FavoriteReplays(() -> root);
+      byte[] first;
+      try (var viewer = engine(new LinkedBlockingQueue<>())) {
+        connectViewer(viewer, relay, store);
+        recordViewerPk(viewer, false);
+        awaitCondition(() -> !viewer.visibleDeaths().isEmpty());
+        var pk = viewer.visibleDeaths().get(0);
+        var entry = savedDeath(store, pk);
+        viewer.localPlayerName("Test Hero");
+        assertNull(viewer.offerShare(entry));
+        viewer.localPlayerName("HCW Demo");
+        viewer.offerShare(entry).answer(false);
+        assertTrue(relay.posts.isEmpty());
+        viewer.offerShare(entry).answer(true);
+        first = relay.posts.poll(3, TimeUnit.SECONDS);
+        assertNotNull(first);
+        awaitCondition(() -> !viewer.sharing(entry.id));
+        assertEquals(RecentDeaths.Delivery.FAILED, pk.delivery);
+        assertFalse(viewer.canRetry(pk));
+      }
+      var reopened = new FavoriteReplays(() -> root);
+      try (var viewer = engine(new LinkedBlockingQueue<>())) {
+        connectViewer(viewer, relay, reopened);
+        var failed = reopened.load().get(0);
+        assertTrue(failed.pk);
+        assertEquals(RecentDeaths.Delivery.FAILED, failed.delivery);
+        viewer.offerShare(failed).answer(false);
+        assertTrue(relay.posts.isEmpty());
+        viewer.offerShare(failed).answer(true);
+        assertArrayEquals(first, relay.posts.poll(3, TimeUnit.SECONDS));
+        awaitCondition(() -> !viewer.sharing(failed.id));
+        assertEquals(relay.ids.remove(), relay.ids.remove());
+        assertEquals("1812", relay.totals.remove());
+        assertEquals("1812", relay.totals.remove());
+        var sent = reopened.load().get(0);
+        assertTrue(sent.pk);
+        assertEquals(RecentDeaths.Delivery.SENT, sent.delivery);
+        assertNull(viewer.offerShare(sent));
+        assertEquals("Viewer only", viewer.uploadMode());
+        assertTrue(relay.posts.isEmpty());
+        assertEquals(2, reopened.open(sent).crowd.shots.size());
+        var shared = ReplayCodec.decode(first);
+        assertTrue(ReplayCodec.validRelayPayload(shared));
+        assertEquals("HCW Demo", shared.name);
+        assertEquals("Test Hero", shared.pkVictim);
+        assertNull(shared.bank);
+        assertFalse("PK victim missing", shared.crowd.frames.isEmpty());
+        var victim = shared.crowd.frames.get(0).members[0];
+        assertEquals(2048 + ItemID.ABYSSAL_WHIP, shared.looks.get(~victim.model).slots[3]);
+        assertEquals(1, shared.crowd.shots.size());
+        assertEquals(55, shared.crowd.shots.get(0).effect);
+      }
+    } finally {
+      folder.delete();
     }
   }
 

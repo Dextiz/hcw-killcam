@@ -305,6 +305,14 @@ public class ReplayReleaseTest {
   }
 
   @Test public void sidebarOffersShareOnlyForTheCurrentViewersPrivateDeath() throws Exception {
+    checkPrivateReplayButtons(detailed(ReplayFixture.clip(243)));
+  }
+
+  @Test public void sidebarShowsBothNamesAndConfirmsPkSharingAndRetries() throws Exception {
+    checkPrivateReplayButtons(detailed(ReplayFixture.pkClip(243)));
+  }
+
+  private void checkPrivateReplayButtons(ReplayClip clip) throws Exception {
     var folder = new org.junit.rules.TemporaryFolder();
     folder.create();
     var root = net.runelite.client.util.Filepath.Unchecked.getRooted(folder.getRoot().toPath());
@@ -319,7 +327,6 @@ public class ReplayReleaseTest {
     try (var engine = new ReplayEngine(new Listener())) {
       engine.setRelayMode(http, HttpUrl.get("https://relay.example.test/events"), false, favorites);
       engine.setClientRevision(243);
-      ReplayClip clip = detailed(ReplayFixture.clip(243));
       var death = new RecentDeaths.Death(java.util.UUID.randomUUID(), clip, ReplayCodec.encode(clip),
           123456, Long.MAX_VALUE, true, true);
       var entry = favorites.save(death);
@@ -329,7 +336,7 @@ public class ReplayReleaseTest {
         ReplayHistoryPanel panel = new ReplayHistoryPanel(engine, favorites, null, null, null,
             demo -> {}, () -> false, hidden -> {});
         try {
-          engine.localPlayerName("Other");
+          engine.localPlayerName(entry.pk ? entry.displayName : "Other");
           panel.ownDeathSaved(entry);
           assertNull(visibleText(panel, "Share"));
           engine.localPlayerName(clip.name);
@@ -342,6 +349,13 @@ public class ReplayReleaseTest {
           String warning = ReplayHistoryPanel.shareWarning(entry, false);
           for (String phrase : List.of(clip.name, "character name", "IP address", "24 hours", "Viewer only"))
             assertTrue(warning.contains(phrase));
+          if (entry.pk) {
+            assertNotNull(visibleText(panel, clip.pkVictim + " · PK"));
+            assertTrue(warning.contains(clip.pkVictim));
+            assertTrue(warning.contains("PK"));
+            assertTrue(warning.contains("bank value is excluded"));
+            assertTrue(ReplayHistoryPanel.shareWarning(entry, true).contains("bank value is excluded"));
+          }
           panel.ownDeathSaved(failed);
           assertNotNull(visibleText(panel, " · Failed"));
           assertNotNull(visibleText(panel, "Try again"));

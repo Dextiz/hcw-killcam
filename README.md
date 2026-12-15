@@ -7,7 +7,7 @@ HCW Kill Cam is a standalone RuneLite plugin that reconstructs your own Hardcore
 ## What's new in 1.1.1
 
 - Your confirmed HCW deaths are saved on this device in every mode. They survive a restart and stay until you remove the star.
-- In **Viewer only**, click **Share** and confirm to upload one saved death without your bank estimate. Future deaths stay private. If an upload fails, use **Try again** in the sidebar.
+- In **Viewer only**, your own announced PKs are also saved automatically. Click **Share** and confirm to upload one saved death or PK without your bank estimate. Future replays stay private. If an upload fails, use **Try again** in the sidebar.
 - The plugin now recognizes more in-game death announcements and handles duplicate or out-of-order events, including announcements that arrive while the respawn area loads.
 
 ## What's new in 1.1.0
@@ -59,11 +59,11 @@ The plugin redraws the scene inside RuneLite using terrain, models, sprites and 
 
 In a local test, a simulated death with a respawn used 994 bytes. A synthetic fight with ten NPCs and ten other players used 2,513 bytes. These measurements exclude HTTP overhead. The amount of movement, effects and equipment changes affects the size.
 
-The **Death replays** sidebar shows the upload status for your own recordings. **Shared** means the relay acknowledged the upload with HTTP 204. It does not confirm that anyone watched the replay. A temporary connection failure or HTTP 408, 429 or 5xx triggers up to two retries at five-second intervals. If delivery fails, the sidebar shows **Failed**. Click **Try again** and confirm to resend a saved death. The button is available after a restart when you log back in with the recorded character and connect in either online mode. Failed uploads never resume automatically after logout. You can retry a PK while it remains in session history with sharing enabled. Logging out or changing sharing mode cancels pending uploads.
+The **Death replays** sidebar shows the upload status for your own recordings. **Shared** means the relay acknowledged the upload with HTTP 204. It does not confirm that anyone watched the replay. A temporary connection failure or HTTP 408, 429 or 5xx triggers up to two retries at five-second intervals. If delivery fails, the sidebar shows **Failed**. Click **Try again** and confirm to resend a saved death or a PK recorded in **Viewer only**. The button is available after a restart when you log back in with the recorded character and connect in either online mode. Failed uploads never resume automatically after logout. For PKs recorded with **Death Replay Sharing** enabled, retries are available while the replay remains in session history and sharing stays on. Logging out or changing sharing mode cancels pending uploads.
 
 The relay can serve a compatible version of a complete replay to older clients. A replay with a missing lead-in requires version 1.1. Older favorites and the three bundled demos still play locally.
 
-The server sees the connecting IP and receives a randomly generated session ID. **Viewer only** requests shared replays and never uploads your deaths automatically. A shared upload can include character names, gear and location. The author's own death replay can include their estimated bank value. Live autoplay uses a matching in-game death announcement on the viewer's client.
+The server sees the connecting IP and receives a randomly generated session ID. **Viewer only** requests shared replays and never uploads your replays automatically. A shared upload can include character names, gear and location. The author's own death replay can include their estimated bank value. Live autoplay uses a matching in-game death announcement on the viewer's client.
 
 ### Recent deaths
 
@@ -71,9 +71,9 @@ The live relay keeps shared uploads for up to 24 hours. This includes new upload
 
 ## Recording and privacy
 
-On a Hardcore World, the plugin keeps a rolling buffer in memory. In all modes, the plugin automatically saves your own confirmed HCW deaths on this device before trying to upload them. These local copies survive logout and restart. Remove the star beside a replay to delete its saved copy. Turning on sharing later does not upload previously saved deaths.
+On a Hardcore World, the plugin keeps a rolling buffer in memory. In all modes, the plugin automatically saves your own confirmed HCW deaths on this device before trying to upload them. These local copies survive logout and restart. Remove the star beside a replay to delete its saved copy. Turning on sharing later does not upload previously saved replays.
 
-The plugin checks for two of three signals on the same Hardcore World. It looks for a local death (`ActorDeath` or the game's own death message), the Hardcore Death Choice interface and a game announcement naming your character. These can arrive in any order. Repeated signals count once. A death announcement alone, player chat or a death on an ordinary world cannot trigger a recording.
+To confirm your own death, the plugin checks for two of three signals on the same Hardcore World. It looks for a local death (`ActorDeath` or the game's own death message), the Hardcore Death Choice interface and a game announcement naming your character. These can arrive in any order. Repeated signals count once. A death announcement alone, player chat or a death on an ordinary world cannot trigger a recording.
 
 The clip records the local player's appearance, movement and health. It can include up to 10 nearby NPCs and 10 other players, with their movements, attack animations and projectiles. RuneLite cache assets provide the scene, equipment, models, hitsplats and overhead icons. The camera and playback controls affect the replay window only.
 
@@ -91,11 +91,11 @@ When playing a shared Hardcore Worlds death, clients look up the replay subject'
 
 ### Viewer only
 
-**Viewer only** lets you watch shared replays and automatically saves your own confirmed HCW deaths on this device. It never uploads your deaths automatically. It does not record your bank estimate or killer-perspective PKs.
+**Viewer only** saves your confirmed HCW deaths and your own PKs on this device until you remove the star. A PK requires a game announcement naming you as the killer and a matching opponent observed in combat in the previous seven seconds. The sidebar lists the victim’s name followed by **PK**. Viewer only never uploads replays automatically or records your bank estimate.
 
-- To share one death, log in with the recorded character, open **Death replays** and click **Share**. Review the warning and choose **Share this replay** or **Cancel**. Our server can link your character name to your IP address. Other plugin users can see your name, gear, location, total level when available and up to 14 seconds of gameplay. They can save their own copies.
+- To share one replay, log in with the character who recorded it, open **Death replays** and click **Share**. Review the warning and choose **Share this replay** or **Cancel**. Our server can link your character name to your IP address. Other plugin users can see your name, gear, location, total level when available and up to 14 seconds of gameplay. A PK shows both the killer’s and the victim’s names. Viewers can save their own copies.
 - If an upload fails, click **Try again** and confirm. Viewer only excludes the bank estimate even when you retry a death originally captured with sharing enabled. The saved copy stays intact.
-- Confirmation applies to one replay and its automatic delivery retries. Future deaths stay private. A replay shared later can appear in **Recent deaths** for up to 24 hours after upload. Live playback still needs a matching in-game death announcement.
+- Confirmation applies to one replay and its automatic delivery retries. Future replays stay private. A replay shared later can appear in **Recent deaths** for up to 24 hours after upload. Live playback still needs a matching in-game death announcement.
 
 ### Relay and history
 

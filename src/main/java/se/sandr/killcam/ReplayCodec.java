@@ -210,7 +210,7 @@ final class ReplayCodec {
     }
   }
 
-  private static Map<String, Integer> pvpFighters(ReplayClip clip) {
+  static Map<String, Integer> pvpFighters(ReplayClip clip) {
     String opponent = clip.pkVictim == null ? clip.killer : RecentDeaths.playerKey(clip.pkVictim);
     if (opponent == null || !clip.combatants.containsValue(opponent)) return Map.of();
     Map<String, Integer> fighters = new HashMap<>();
