@@ -54,7 +54,7 @@ final class KillCamRuntime {
       || KillCamRuntime.class.getResource("/hcw-live-relay") == null
       ? null : HttpUrl.get("https://hcw.sandr.se/api/killcam/events");
   private static final String MODE_PROMPT_SEEN_KEY = "replayModePromptSeen";
-  private static final String SHARING_ACCEPTED_KEY = "archiveReplaySharingAccepted";
+  private static final String SHARING_ACCEPTED_KEY = "replaySharingWithItemsAccepted";
   private static final String SHARING_TITLE = "Death Replay Sharing";
   private static final String ACCEPT_SHARING = "Accept sharing";
   private static final String REPLAY_GUIDE = "https://github.com/Dextiz/hcw-killcam#how-it-works";
@@ -65,7 +65,8 @@ final class KillCamRuntime {
           + "<b>ONLY</b> when you lose Hardcore status "
           + "or the game announces your PK on a Hardcore World. "
           + "Our server keeps replays in <b>Recent deaths</b> for up to <b>24 hours</b>.<br>"
-          + "Replays may show names, gear, location, estimated bank value and total level.<br>"
+          + "Replays may show names, location, estimated bank value and total level. "
+          + "Viewers can see your inventory and equipment, including quantities, at the time of your death or PK.<br>"
           + "Viewers can keep favorites beyond 24 hours.<br><br>"
           + "<i>But since you never die, this doesn’t matter… Right?</i>";
   private static final String CONNECTION_DETAILS = DEVELOPMENT_CAPTURE
@@ -159,6 +160,8 @@ final class KillCamRuntime {
           if (clip.stats != null) showReplayStats(viewer, id, clip.stats);
           var coins = items.getImage(ItemID.COINS, 10_000, false);
           coins.onLoaded(() -> viewer.setCoinIcon(id, coins));
+          viewer.configureItems(id, sprites, () -> game.invokeLater(() ->
+              window != viewer || viewer.loadItems(id, sprites, items, client.getItemCount())));
           loadReplayHiscores(viewer, id, clip);
         });
       }
@@ -792,6 +795,7 @@ final class KillCamRuntime {
     State state;
     OverheadData overheads;
     ReplayStats stats;
+    ReplayItems items;
     int pkVictimTotalLevel;
     LocalBankValue.Report bank;
     boolean hcw, death;
@@ -899,6 +903,7 @@ final class KillCamRuntime {
     s.test = test;
     s.death = death && s.hcw;
     if (s.death || pk != null) s.stats = ReplayStats.capture(client);
+    if (s.death || s.test || pk != null) s.items = captureItems(client);
     if (pk != null) s.pkVictimTotalLevel = pk.totalLevel;
     if ((s.death || s.test) && replayMode != ReplayMode.VIEWER_ONLY)
       s.bank = bankValue.reportFor(s.name, s.hcw);
@@ -940,6 +945,25 @@ final class KillCamRuntime {
     }
   }
 
+  static ReplayItems captureItems(Client client) {
+    var inventory = container(client.getItemContainer(InventoryID.INV), null);
+    var equipment = container(client.getItemContainer(InventoryID.WORN), ReplayItems.WORN);
+    return inventory == null && equipment == null ? null : new ReplayItems(inventory, equipment);
+  }
+
+  private static ReplayItems.Stack[] container(ItemContainer container, int[] slots) {
+    if (container == null) return null;
+    var stacks = new ReplayItems.Stack[slots == null ? ReplayItems.CAPACITY : slots.length];
+    for (int i = 0; i < stacks.length; i++) {
+      int slot = slots == null ? i : slots[i];
+      if (slot >= container.size()) continue;
+      Item item = container.getItem(slot);
+      if (item != null && item.getId() >= 0 && item.getId() <= ReplayItems.MAX_ID && item.getQuantity() > 0)
+        stacks[i] = new ReplayItems.Stack(item.getId(), item.getQuantity());
+    }
+    return stacks;
+  }
+
   @Subscribe
   public void onGameTick(GameTick e) {
     ReplayEngine worker = engine;
@@ -955,6 +979,14 @@ final class KillCamRuntime {
     observe(null, null, false);
   }
 
+  // ClientTick already runs once per game cycle. A second wall-clock timer at 20 ms
+  // would miss cycles when the client dispatches two ticks close together.
+  static int motionInterval(Player player, NPC opponent) {
+    if (player.getInteracting() != null || player.getHealthRatio() >= 0
+        || opponent != null && opponent.getInteracting() == player) return 0;
+    return 40;
+  }
+
   @Subscribe
   public void onClientTick(ClientTick e) {
     long t = now();
@@ -962,13 +994,15 @@ final class KillCamRuntime {
     if (worker == null) return;
     boolean detailed = !worker.lowOnMemory();
     if (detailed && t >= nextMotion && eligible()) {
-      nextMotion = t + 40;
       Player player = client.getLocalPlayer();
+      nextMotion = t + motionInterval(player, opponent);
       int opponentModel = opponent == null ? -1 : observedNpcModel(opponent);
       boolean arenaChanged = false;
       if (t >= nextArena) {
         nextArena = t + 100;
         arenaChanged = arena.sample(client, player, opponent);
+        if (ReplayCrowdCapture.zulrah(opponent) || ReplayCrowdCapture.zulrah(player.getInteracting()))
+          checkZulrahProjectiles(player);
       }
       if (arenaChanged || crowd.needsSample(t) || ActorData.from(player, true).changedFrom(lastPlayer)
           || OverheadData.capture(player, opponent).changedFrom(lastOverheads)
@@ -1071,24 +1105,47 @@ final class KillCamRuntime {
 
   @Subscribe
   public void onProjectileMoved(ProjectileMoved e) {
-    if (!eligible()) return;
-    Projectile proj = e.getProjectile();
-    Player p = client.getLocalPlayer();
-    if (shots.containsKey(proj)) return;
+    if (eligible()) captureProjectile(e.getProjectile(), client.getLocalPlayer(), client.getGameCycle());
+  }
+
+  // Ground-targeted attacks may only emit one move, before the opponent is known.
+  // Recheck the live projectile while in this encounter, using the same identity and launch time.
+  private void checkZulrahProjectiles(Player player) {
     int cycle = client.getGameCycle();
+    int checked = 0;
+    for (Projectile proj : client.getProjectiles()) {
+      if (++checked > 32) break;
+      if (proj.getEndCycle() > cycle && ReplayCrowdCapture.zulrahEffect(proj.getId()))
+        captureProjectile(proj, player, cycle);
+    }
+  }
+
+  private void captureProjectile(Projectile proj, Player p, int cycle) {
+    if (shots.containsKey(proj)) return;
     ReplayCrowd.Shot crowdShot = crowd.shot(proj, p, cycle);
-    ShotData shot = playerShot(proj, p, cycle);
+    ShotData shot = playerShot(proj, p, cycle, crowdShot);
     if (shot == null && crowdShot == null) return;
+    // A tile-only source can become identifiable once the NPC roster is sampled.
+    if (shot == null && !crowdShot.npcShot && proj.getSourceActor() == null
+        && ReplayCrowdCapture.zulrahEffect(proj.getId())) return;
     shots.put(proj, proj.getEndCycle());
     if (shot == null && !crowd.acceptShot(cycle)) return;
+    if (shot != null) {
+      Actor npc = shot.outgoing ? proj.getTargetActor() : proj.getSourceActor();
+      if (npc instanceof NPC) opponent = (NPC) npc;
+    }
     observe(null, shot, false, shot == null ? crowdShot : null);
   }
 
-  private ShotData playerShot(Projectile proj, Player p, int cycle) {
+  static ShotData playerShot(Projectile proj, Player p, int cycle, ReplayCrowd.Shot observed) {
     boolean outgoing = proj.getSourceActor() == p;
     Actor n = outgoing ? proj.getTargetActor() : proj.getSourceActor();
-    if (!(n instanceof NPC) || (!outgoing && proj.getTargetActor() != p)) return null;
-    WorldPoint other = renderedTile(n), pos = renderedTile(p);
+    if (!outgoing && proj.getTargetActor() != p) return null;
+    WorldPoint other;
+    if (n instanceof NPC) other = renderedTile(n);
+    else if (!outgoing && n == null && observed != null && observed.npcShot) other = proj.getSourcePoint();
+    else return null;
+    WorldPoint pos = renderedTile(p);
     if (pos.distanceTo(other) > 24) return null;
     ShotData shot = new ShotData();
     shot.id = proj.getId();
@@ -1098,7 +1155,6 @@ final class KillCamRuntime {
     shot.delay = (proj.getStartCycle() - cycle) * 20;
     shot.duration = (proj.getEndCycle() - proj.getStartCycle()) * 20;
     if (shot.duration <= 0 || shot.duration > 5000 || Math.abs(shot.delay) > 5000) return null;
-    opponent = (NPC) n;
     return shot;
   }
 

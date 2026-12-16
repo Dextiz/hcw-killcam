@@ -4,6 +4,13 @@ HCW Kill Cam is a standalone RuneLite plugin that reconstructs your own Hardcore
 
 **Install** · [HCW Kill Cam on the RuneLite Plugin Hub](https://runelite.net/plugin-hub/show/hcw-killcam).
 
+## What's new in 1.1.2
+
+- Click the **backpack** or **equipment** icon next to the player card to see what the recording player carried at the time of the death or PK. Click again to close the panel. Scrubbing through the replay keeps that snapshot in place. Shared snapshots require support from both clients and the relay. Older replays can show visible gear only.
+- If you previously enabled **Death Replay Sharing**, review the updated notice before automatic uploads resume. The snapshot can include item quantities. **Viewer only** still requires confirmation for each replay you share.
+- New recordings capture more of Zulrah's projectiles, including attacks aimed at the ground and shots where the game initially omits the attacker.
+- In combat the plugin checks the player and primary NPC for changes every client tick (about 20 ms). It records finer turns and movement between tiles. Low-memory safeguards and the 20 KiB upload limit still apply.
+
 ## What's new in 1.1.1
 
 - Your confirmed HCW deaths are saved on this device in every mode. They survive a restart and stay until you remove the star.
@@ -63,7 +70,7 @@ The **Death replays** sidebar shows the upload status for your own recordings. *
 
 The relay can serve a compatible version of a complete replay to older clients. A replay with a missing lead-in requires version 1.1. Older favorites and the three bundled demos still play locally.
 
-The server sees the connecting IP and receives a randomly generated session ID. **Viewer only** requests shared replays and never uploads your replays automatically. A shared upload can include character names, gear and location. The author's own death replay can include their estimated bank value. Live autoplay uses a matching in-game death announcement on the viewer's client.
+The server sees the connecting IP and receives a randomly generated session ID. **Viewer only** requests shared replays and never uploads your replays automatically. A shared upload can include character names, location, inventory and equipment, including stack sizes. The author's own death replay can include their estimated bank value. Live autoplay uses a matching in-game death announcement on the viewer's client.
 
 ### Recent deaths
 
@@ -83,9 +90,13 @@ The separate session history stays in memory for up to one hour. Session history
 
 On first start, choose **Accept sharing** or **Viewer only** in the **Death Replay Sharing** dialog. **Accept sharing** covers live sharing and up to 24 hours in the replay history. Closing the dialog leaves both options off. You can turn either option on later in the plugin settings.
 
-**Death Replay Sharing** and **Viewer only** are opt-in modes and are mutually exclusive. Sharing uploads a compact log of gameplay events when the game confirms the loss of Hardcore status or announces your PvP kill on a Hardcore World. A killer-perspective replay requires the plugin to have observed the announced victim in combat during the preceding seven seconds. A clip covers up to seven seconds before and seven seconds after the event. It includes the sender's character name, equipment, location and gameplay events. A clip from the killer's perspective also includes the victim's name. Only a clip of the sender's own death can include their estimated bank value. The plugin only shares other player tracks when it can match the PvP opponent to an observed fighter. A matched PvP replay can show gear, movement, animations and projectiles from up to ten other players involved in the fight. The opponent's track is prioritized within the replay size limit. The plugin uses observed targeting, combat activity and projectiles to select other fighters. These extra player tracks contain no character names. This selection is a best effort. Gear and location may still be recognizable. The demos and test replays stay local. The standard development launcher runs without a connection to the live relay.
+**Death Replay Sharing** and **Viewer only** are opt-in modes and are mutually exclusive. Sharing uploads a compact log of gameplay events when the game confirms the loss of Hardcore status or announces your PvP kill on a Hardcore World. A killer-perspective replay requires the plugin to have observed the announced victim in combat during the preceding seven seconds. A clip covers up to seven seconds before and seven seconds after the event. It includes the sender's character name, equipment, inventory, stack sizes, location and gameplay events. A clip from the killer's perspective also includes the victim's name. Only a clip of the sender's own death can include their estimated bank value. The plugin only shares other player tracks when it can match the PvP opponent to an observed fighter. A matched PvP replay can show gear, movement, animations and projectiles from up to ten other players involved in the fight. The opponent's track is prioritized within the replay size limit. The plugin uses observed targeting, combat activity and projectiles to select other fighters. These extra player tracks contain no character names. This selection is a best effort. Gear and location may still be recognizable. The demos and test replays stay local. The standard development launcher runs without a connection to the live relay.
 
-The client's estimate comes from the last bank it saw in that session. In sharing mode, the client can download a common price list from the VPS without sending item IDs or quantities. The replay contains only the estimated total and a flag for missing prices. Everyone who receives it sees the same amount beside the coins icon. If the player hasn't opened their bank or the client can't estimate a value, the card displays `null`.
+After updating from a version that only shared visible gear, accept the updated sharing notice before automatic uploads resume. Only the recording character supplies inventory and equipment contents. For a PK replay these belong to the killer. The snapshot contains item IDs, slot positions and quantities. It omits the contents of the bank and any bags or pouches.
+
+The plugin leaves the snapshot out of the upload if the relay does not advertise `HCW-Items` support or if adding the snapshot would exceed 20 KiB. Your local copy keeps the snapshot. Older viewers receive the existing replay format.
+
+The client's estimate comes from the last bank it saw in that session. In sharing mode, the client can download a common price list from the VPS without sending bank item IDs or quantities. The bank field contains only the estimated total and a flag for missing prices. Everyone who receives it sees the same amount beside the coins icon. If the player hasn't opened their bank or the client can't estimate a value, the card displays `null`.
 
 When playing a shared Hardcore Worlds death, clients look up the replay subject's public HCW Hiscores on the VPS. The response supplies total level, highest skill and best-ranked boss with kill count and rank. The lookup sends the replay subject's name. It excludes the viewer's own character in **Viewer only** and is disabled for local playback, demos and ordinary-world tests.
 
@@ -93,7 +104,7 @@ When playing a shared Hardcore Worlds death, clients look up the replay subject'
 
 **Viewer only** saves your confirmed HCW deaths and your own PKs on this device until you remove the star. A PK requires a game announcement naming you as the killer and a matching opponent observed in combat in the previous seven seconds. The sidebar lists the victim’s name followed by **PK**. Viewer only never uploads replays automatically or records your bank estimate.
 
-- To share one replay, log in with the character who recorded it, open **Death replays** and click **Share**. Review the warning and choose **Share this replay** or **Cancel**. Our server can link your character name to your IP address. Other plugin users can see your name, gear, location, total level when available and up to 14 seconds of gameplay. A PK shows both the killer’s and the victim’s names. Viewers can save their own copies.
+- To share one replay, log in with the character who recorded it, open **Death replays** and click **Share**. Review the warning and choose **Share this replay** or **Cancel**. Our server can link your character name to your IP address. Other plugin users can see your name, equipment, inventory, stack sizes, location, total level when available and up to 14 seconds of gameplay. A PK shows both the killer’s and the victim’s names. Viewers can save their own copies.
 - If an upload fails, click **Try again** and confirm. Viewer only excludes the bank estimate even when you retry a death originally captured with sharing enabled. The saved copy stays intact.
 - Confirmation applies to one replay and its automatic delivery retries. Future replays stay private. A replay shared later can appear in **Recent deaths** for up to 24 hours after upload. Live playback still needs a matching in-game death announcement.
 

@@ -149,7 +149,9 @@ final class FavoriteReplays {
     if (!clip.isOwnRecording() || !clip.name.equals(current.ownerName)
         || (clip.pkVictim != null) != current.pk || !clip.deceased().equals(current.displayName))
       throw new IOException("Not a private HCW replay");
-    if (current.pk) SavedPk.restore(clip, data, read(folder, current, ".pk", SavedPk.LIMIT));
+    // Keep the existing sidecar format. Older personal deaths have no selection file.
+    if (current.pk || folder.joinSegment(current.basename() + ".pk").exists())
+      SavedTracks.restore(clip, data, read(folder, current, ".pk", SavedTracks.LIMIT));
     clip.archiveTotalLevel = current.ownTotal;
     return clip;
   }
@@ -159,7 +161,7 @@ final class FavoriteReplays {
     folder.createDirectories();
     String basename = death.receivedAt + "_" + death.id;
     writeAtomically(folder, basename + ".hcw", death.data);
-    if (death.pkSelection != null) writeAtomically(folder, basename + ".pk", death.pkSelection);
+    if (death.trackSelection != null) writeAtomically(folder, basename + ".pk", death.trackSelection);
     Entry entry = label(death);
     writeLabel(folder, entry);
     return entry;

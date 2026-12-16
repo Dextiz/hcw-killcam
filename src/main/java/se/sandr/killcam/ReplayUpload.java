@@ -27,11 +27,12 @@ final class ReplayUpload {
   static ReplayUpload prepare(ReplayClip clip, long mode, long session, ReplayRelay.Capabilities known, UUID id)
       throws IOException {
     if (known != null && clip.pkVictim != null && !known.pk) throw new IOException("Relay lacks PK support");
-    // Only complete deaths have a legacy fallback before the first handshake.
-    boolean wait = known == null && (clip.pkVictim != null || clip.availableFrom > 0);
+    // Let the relay negotiate optional snapshots before falling back to an older format.
+    boolean wait = known == null && (clip.pkVictim != null || clip.availableFrom > 0 || clip.items != null);
     int limit = known != null ? known.limit : wait ? ReplayCodec.LIMIT : ReplayCodec.LEGACY_RELAY_LIMIT;
     byte[] filtered = ReplayCodec.encodeForRelay(clip, wait || known != null && known.pvp, limit,
         wait || known != null && known.rich);
+    if (known != null && !known.items) filtered = ReplayCodec.withoutItems(filtered);
     return new ReplayUpload(mode, session, clip.archiveTotalLevel, filtered, wait, id);
   }
 
@@ -56,7 +57,8 @@ final class ReplayUpload {
     if (now >= deadline) return Action.FAILED;
     if (known == null) return Action.WAIT;
     try {
-      bytes = ReplayCodec.adaptUpload(bytes, known.limit, known.rich, known.pvp, known.pk);
+      bytes = ReplayCodec.adaptUpload(known.items ? bytes : ReplayCodec.withoutItems(bytes),
+          known.limit, known.rich, known.pvp, known.pk);
       waitingForRelay = false;
       return Action.SEND;
     } catch (IOException incompatible) {

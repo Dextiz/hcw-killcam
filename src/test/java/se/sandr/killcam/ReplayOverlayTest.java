@@ -139,6 +139,36 @@ public class ReplayOverlayTest {
     assertTrue(commands.isEmpty());
   }
 
+  @Test public void switchesBetweenItemsClosesOnSecondClickAndResetsBetweenReplays() {
+    for (boolean fixed : new boolean[]{true, false}) {
+      replay.setFixed(fixed);
+      size.setSize(fixed ? 765 : 1500, fixed ? 503 : 950);
+      replay.open(1, ReplayItemsTest.recorded());
+      replay.frame(frame());
+      render();
+      Rectangle r = replay.getBounds();
+      int tabX = r.x + (fixed ? 152 : 162);
+      Point bag = new Point(tabX, r.y + 49), worn = new Point(tabX, r.y + 85);
+      Point content = new Point(r.x + 212, r.y + 80);
+      int closed = render().getRGB(content.x, content.y);
+      click(bag, 1, 0);
+      var first = render();
+      assertNotEquals(closed, first.getRGB(content.x, content.y));
+      drag(content, new Point(content.x + 6, content.y + 2), 0);
+      click(worn, 1, 0);
+      var second = render();
+      assertNotEquals(first.getRGB(tabX + 8, worn.y), second.getRGB(tabX + 8, worn.y));
+      click(worn, 1, 0);
+      assertEquals(closed, render().getRGB(content.x, content.y));
+      click(bag, 1, 0);
+      replay.end();
+      open();
+      replay.frame(frame());
+      assertEquals(closed, render().getRGB(content.x, content.y));
+      assertTrue(commands.isEmpty());
+    }
+  }
+
   private void open() {
     replay.open(1, ReplayFixture.clip(243));
   }

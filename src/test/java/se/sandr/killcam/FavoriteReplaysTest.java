@@ -142,7 +142,7 @@ public class FavoriteReplaysTest {
     file.write(ReplayCodec.encode(clip));
     assertThrows(java.io.IOException.class, () -> store.openForSharing(entry));
     file.write(data);
-    selection.write(new byte[own.pkSelection.length]);
+    selection.write(new byte[own.trackSelection.length]);
     assertThrows(java.io.IOException.class, () -> store.openForSharing(entry));
     selection.deleteIfExists();
     assertThrows(java.io.IOException.class, () -> store.openForSharing(entry));

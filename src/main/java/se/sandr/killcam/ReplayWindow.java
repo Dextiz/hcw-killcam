@@ -16,6 +16,8 @@ import java.nio.ByteBuffer;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import java.util.function.Supplier;
+import net.runelite.client.game.ItemManager;
+import net.runelite.client.game.SpriteManager;
 import net.runelite.client.input.MouseListener;
 import net.runelite.client.input.MouseWheelListener;
 import net.runelite.client.ui.FontManager;
@@ -41,6 +43,7 @@ final class ReplayWindow extends Overlay implements MouseListener, MouseWheelLis
       {"Drag the scene", "Rotate camera"}, {"Hold Shift + drag", "Pan camera"},
       {"Scroll over the scene", "Zoom"}, {"Double-click middle button", "Reset camera"},
       {"Play button", "Play or pause"}, {"Click or drag timeline", "Seek"},
+      {"Backpack or helmet", "Toggle items at death"},
       {"Hold Alt + drag", "Move replay window"}, {"Alt + right-click", "Reset window position"},
       {"Drag bottom-right corner", "Resize window"}, {"× or right-click the scene", "Close replay"}
   };
@@ -49,7 +52,7 @@ final class ReplayWindow extends Overlay implements MouseListener, MouseWheelLis
     void send(int id, char op, int a, int b);
   }
 
-  private enum Action { CAMERA, PLAY, SEEK, HELP, CLOSE, MOVE, RESET, RESIZE, BLOCK }
+  private enum Action { CAMERA, PLAY, SEEK, HELP, CLOSE, MOVE, RESET, RESIZE, INVENTORY, EQUIPMENT, BLOCK }
 
   private final Supplier<Dimension> canvasSize;
   private final Controls controls;
@@ -70,6 +73,7 @@ final class ReplayWindow extends Overlay implements MouseListener, MouseWheelLis
   private boolean fixed, open, closed, playing, hideHelp, helpOpen;
   private String title = TITLE, playerName, bankValue;
   private ReplayStats displayedProfile;
+  private ReplayItemPanel itemPanel;
   private BufferedImage displayedSkill, displayedBoss, displayedCoins;
 
   ReplayWindow(Supplier<Dimension> canvasSize, Point location, Consumer<Point> saveLocation,
@@ -167,9 +171,11 @@ final class ReplayWindow extends Overlay implements MouseListener, MouseWheelLis
   }
 
   private void paintProfile(Graphics2D graphics, int headerHeight) {
+    itemPanel.clearBounds();
     int x = 8, y = headerHeight + 4;
     int room = layout.height - y - Math.min(42, layout.height / 4);
-    double scale = Math.min(1.10, Math.min((layout.width - 2. * x) / ReplayProfileCard.WIDTH,
+    // Keep the collapsed tabs clear of the player at the centre, also in fixed mode.
+    double scale = Math.min(1.10, Math.min((layout.width / 2. - x - 6) / (ReplayProfileCard.WIDTH + 32),
         (double) room / ReplayProfileCard.HEIGHT));
     if (scale < .55) return;
     Graphics2D g = (Graphics2D) graphics.create(x, y, (int) (ReplayProfileCard.WIDTH * scale),
@@ -177,6 +183,9 @@ final class ReplayWindow extends Overlay implements MouseListener, MouseWheelLis
     ReplayProfileCard.paint(g, null, playerName, displayedProfile, displayedSkill, displayedBoss, displayedCoins,
         bankValue, scale);
     g.dispose();
+    itemPanel.paint(graphics, x + (int) (ReplayProfileCard.WIDTH * scale) + 3, y,
+        layout.width, layout.controls.y - 3, layout.help.x,
+        pointer == null ? -1 : pointer.x - bounds.x, pointer == null ? -1 : pointer.y - bounds.y);
   }
 
   private void paintPlayback(Graphics2D g) {
@@ -265,6 +274,9 @@ final class ReplayWindow extends Overlay implements MouseListener, MouseWheelLis
     if (layout.play.contains(x, y) && button == MouseEvent.BUTTON1) return Action.PLAY;
     if (layout.timeline.contains(x, y) && button == MouseEvent.BUTTON1) return Action.SEEK;
     if (layout.close.contains(x, y) || layout.help.contains(x, y) || layout.controls.contains(x, y)) return Action.BLOCK;
+    if (itemPanel.bag.contains(x, y)) return button == MouseEvent.BUTTON1 ? Action.INVENTORY : Action.BLOCK;
+    if (itemPanel.worn.contains(x, y)) return button == MouseEvent.BUTTON1 ? Action.EQUIPMENT : Action.BLOCK;
+    if (itemPanel.panel.contains(x, y)) return Action.BLOCK;
     return button == MouseEvent.BUTTON3 ? Action.CLOSE : Action.CAMERA;
   }
 
@@ -365,6 +377,10 @@ final class ReplayWindow extends Overlay implements MouseListener, MouseWheelLis
         break;
       case PLAY:
         if (hovered == released) command('p', 0, 0);
+        break;
+      case INVENTORY:
+      case EQUIPMENT:
+        if (hovered == released) itemPanel.toggle(released == Action.EQUIPMENT);
         break;
       case HELP:
         if (hovered == released) {
@@ -480,6 +496,7 @@ final class ReplayWindow extends Overlay implements MouseListener, MouseWheelLis
     title = clip.pkVictim == null ? TITLE : TITLE + " · PK";
     String name = clip.name.replace('\u00a0', ' ').strip();
     playerName = name.isEmpty() ? "Player" : name;
+    itemPanel = new ReplayItemPanel(clip);
     displayedProfile = clip.stats;
     bankValue = LocalBankValue.label(clip.bank);
     duration = clip.duration;
@@ -493,6 +510,14 @@ final class ReplayWindow extends Overlay implements MouseListener, MouseWheelLis
     displayedProfile = stats;
     displayedSkill = skill;
     displayedBoss = boss;
+  }
+
+  synchronized void configureItems(int id, SpriteManager sprites, Runnable load) {
+    if (open && sceneId == id) itemPanel.configure(sprites, load);
+  }
+
+  synchronized boolean loadItems(int id, SpriteManager sprites, ItemManager items, int count) {
+    return !open || sceneId != id || itemPanel.loadBatch(sprites, items, count);
   }
 
   synchronized void setCoinIcon(int id, BufferedImage coins) {
@@ -580,6 +605,7 @@ final class ReplayWindow extends Overlay implements MouseListener, MouseWheelLis
     bounds.setBounds(0, 0, 0, 0);
     guideBounds.setBounds(0, 0, 0, 0);
     displayedProfile = null;
+    itemPanel = null;
     displayedSkill = displayedBoss = displayedCoins = null;
   }
 

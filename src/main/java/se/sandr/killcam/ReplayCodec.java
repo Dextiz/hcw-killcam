@@ -30,7 +30,8 @@ final class ReplayCodec {
   static final int LOCAL_LIMIT = 131072;
   private static final int LOCAL_RAW_LIMIT = 524288;
   private static final int BASE = 5, OVERHEADS = 6, BANK = 7, LONG = 8, SCENES = 9, CROWD = 10, PK = 11,
-      LOCAL_MOTION = 12, LOCAL_ARENA = 13, LOCAL_OBJECTS = 14, RICH = 15;
+      LOCAL_MOTION = 12, LOCAL_ARENA = 13, LOCAL_OBJECTS = 14, RICH = 15, WITH_ITEMS = 16;
+  private static final int MAX_ITEM_BYTES = 2 + (ReplayItems.CAPACITY + ReplayItems.WORN.length) * 8;
   private static final int MAX_OBJECT_ID = (1 << 24) - 1;
   private static final int MODEL = 1, POSITION = 2, YAW = 4, SEQUENCE = 8, FRAME = 16;
   private static final int ALL_FIELDS = MODEL | POSITION | YAW | SEQUENCE | FRAME;
@@ -76,6 +77,7 @@ final class ReplayCodec {
       int secondary = level < 4 ? 10 : level == 4 ? 5 : level == 5 ? 2 : level == 6 ? 1 : 0;
       ReplayClip shared = relayClip(clip, Map.of(), 0, stride);
       shared.rich = shared.localMotion = shared.publicTrack = true;
+      shared.items = clip.items;
       shared.availableFrom = clip.availableFrom;
       Map<Integer, Integer> npcs = new HashMap<>();
       for (int i = 0; i < shared.frames.size(); i++) {
@@ -164,6 +166,10 @@ final class ReplayCodec {
   static byte[] reduceUpload(byte[] payload, int budget) throws IOException {
     ReplayClip clip = decode(payload);
     check(validRelayPayload(clip) && budget > 0 && budget < payload.length, "invalid reduced upload");
+    if (clip.items != null) {
+      byte[] events = withoutItems(payload);
+      if (events.length <= budget) return events;
+    }
     return reduced(clip, budget, clip.rich, !clip.crowd.empty());
   }
 
@@ -242,7 +248,8 @@ final class ReplayCodec {
     Map<Integer, Integer> lookIndices = new HashMap<>();
     for (int i = 0; i < clip.frames.size(); i++) {
       ReplayClip.Frame frame = clip.frames.get(i);
-      if (i % stride == 0 || i == clip.frames.size() - 1 || importantFrame(clip, frame, clip.frames.get(i - 1))) {
+      if (i % stride == 0 || i == clip.frames.size() - 1 || importantFrame(clip, frame, clip.frames.get(i - 1))
+          || stride <= 4 && animationChanged(frame.state, clip.frames.get(i - 1).state)) {
         int look = shareLook(clip, shared, lookIndices, frame.look);
         shared.frames.add(new ReplayClip.Frame(frame.time, look, frame.state));
       }
@@ -256,6 +263,12 @@ final class ReplayCodec {
         || frame.state.shot != null || frame.state.hp != previous.state.hp || frame.state.visible != previous.state.visible
         || npcModel(frame.state) != npcModel(previous.state)
         || clip.sceneChanges.stream().anyMatch(location -> frame.time == location.time);
+  }
+
+  // Keep short attacks and movement transitions between samples during the first size reductions.
+  private static boolean animationChanged(State current, State previous) {
+    return current.actor.seq != previous.actor.seq || current.npc != null && previous.npc != null
+        && current.npc.actor.seq != previous.npc.actor.seq;
   }
 
   private static int npcModel(State state) {
@@ -401,9 +414,38 @@ final class ReplayCodec {
     byte[] wire = new byte[Math.min(budget, limit) + 1];
     wire[0] = (byte) version;
     int count = compress(raw, wire, Deflater.DEFAULT_COMPRESSION);
-    if (count < 0 && budget <= LIMIT) count = compress(raw, wire, Deflater.BEST_COMPRESSION);
+    boolean triedBest = count < 0 && budget <= LIMIT;
+    if (triedBest) count = compress(raw, wire, Deflater.BEST_COMPRESSION);
     check(count >= 0, "replay exceeds encoded size limit");
-    return java.util.Arrays.copyOf(wire, count);
+    byte[] events = java.util.Arrays.copyOf(wire, count);
+    if (clip.items == null) return events;
+    check(version == RICH && (clip.items.inventory != null || clip.items.equipment != null), "invalid item snapshot");
+    // Keep the v15 event stream independently readable by older clients.
+    Writer items = new Writer();
+    items.stacks(clip.items.inventory, ReplayItems.CAPACITY);
+    items.stacks(clip.items.equipment, ReplayItems.WORN.length);
+    int size = items.out.size();
+    int available = Math.min(budget, limit) - size - 3;
+    if (!triedBest && count > available && available > 1) {
+      int packed = compress(raw, wire, Deflater.BEST_COMPRESSION);
+      if (packed > 0 && packed <= available) {
+        count = packed;
+        events = java.util.Arrays.copyOf(wire, count);
+      }
+    }
+    if (count > available) {
+      check(clip.publicTrack, "local replay with items exceeds encoded size limit");
+      return events;
+    }
+    return ByteBuffer.allocate(count + size + 3).put((byte) WITH_ITEMS).putShort((short) size)
+        .put(items.out.toByteArray()).put(events).array();
+  }
+
+  // Only for already validated or locally encoded messages.
+  static byte[] withoutItems(byte[] wire) {
+    if (wire[0] != WITH_ITEMS) return wire;
+    int offset = 3 + Short.toUnsignedInt(ByteBuffer.wrap(wire).getShort(1));
+    return java.util.Arrays.copyOfRange(wire, offset, wire.length);
   }
 
   private static int compress(byte[] raw, byte[] wire, int level) {
@@ -420,6 +462,19 @@ final class ReplayCodec {
 
   static ReplayClip decode(byte[] wire) throws IOException {
     check(wire.length > 1 && wire.length <= LOCAL_LIMIT, "invalid event length");
+    if (wire[0] == WITH_ITEMS) {
+      check(wire.length >= 7, "missing item header");
+      int size = Short.toUnsignedInt(ByteBuffer.wrap(wire).getShort(1));
+      check(size >= 2 && size <= MAX_ITEM_BYTES && size + 4 < wire.length && wire[3 + size] == RICH,
+          "invalid item header");
+      Reader items = new Reader(ByteBuffer.wrap(wire, 3, size));
+      var inventory = items.stacks(ReplayItems.CAPACITY);
+      var equipment = items.stacks(ReplayItems.WORN.length);
+      check(!items.in.hasRemaining() && (inventory != null || equipment != null), "invalid item snapshot");
+      ReplayClip clip = decode(withoutItems(wire));
+      clip.items = new ReplayItems(inventory, equipment);
+      return clip;
+    }
     int version = wire[0] & 255;
     check(version >= BASE && version <= RICH, "invalid event version");
     check(version >= LOCAL_ARENA || wire.length <= CROWD_LIMIT, "invalid crowd event length");
@@ -503,7 +558,7 @@ final class ReplayCodec {
         "invalid PK subject");
     check(clip.bank == null || clip.bank.gp >= 0, "invalid bank value");
     validateLocation(clip.origin);
-    int marker = clip.duration == ReplayClip.LENGTH ? ReplayClip.BEFORE : 5000;
+    int marker = clip.eventTime();
     int maxFrames = clip.duration == ReplayClip.LENGTH ? ReplayClip.MAX_FRAMES : 240;
     check(!clip.looks.isEmpty() && clip.looks.size() <= (clip.crowd.empty() && !clip.rich ? ReplayClip.LEGACY_MAX_LOOKS : ReplayClip.MAX_LOOKS),
         "invalid outfit count");
@@ -669,6 +724,19 @@ final class ReplayCodec {
     final ByteArrayOutputStream out = new ByteArrayOutputStream();
 
     void octet(int n) { out.write(n); }
+    void stacks(ReplayItems.Stack[] stacks, int size) throws IOException {
+      flag(stacks != null);
+      if (stacks == null) return;
+      check(stacks.length == size, "invalid container length");
+      for (var item : stacks) {
+        if (item == null) uint(0);
+        else {
+          check(item.id >= 0 && item.id <= ReplayItems.MAX_ID && item.quantity > 0, "invalid item stack");
+          uint(item.id + 1);
+          uint(item.quantity);
+        }
+      }
+    }
     void flag(boolean value) { octet(value ? 1 : 0); }
     void sint(int n) { uint(((long) n << 1) ^ (n >> 31)); }
 
@@ -910,6 +978,19 @@ final class ReplayCodec {
     final ByteBuffer in;
 
     Reader(ByteBuffer in) { this.in = in; }
+
+    ReplayItems.Stack[] stacks(int size) throws IOException {
+      if (!flag()) return null;
+      var stacks = new ReplayItems.Stack[size];
+      for (int i = 0; i < size; i++) {
+        int id = uint(ReplayItems.MAX_ID + 1) - 1;
+        if (id < 0) continue;
+        int quantity = uint(Integer.MAX_VALUE);
+        check(quantity > 0, "empty item stack");
+        stacks[i] = new ReplayItems.Stack(id, quantity);
+      }
+      return stacks;
+    }
 
     int octet() throws IOException {
       check(in.hasRemaining(), "incomplete event data");

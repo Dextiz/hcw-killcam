@@ -10,7 +10,10 @@ import net.runelite.api.NPC;
 import net.runelite.api.Player;
 import net.runelite.api.Projectile;
 import net.runelite.api.WorldView;
+import net.runelite.api.coords.WorldArea;
 import net.runelite.api.coords.WorldPoint;
+import net.runelite.api.gameval.NpcID;
+import net.runelite.api.gameval.SpotanimID;
 
 /** Samples only actors near the local player, using short-lived identities within the current scene. */
 final class ReplayCrowdCapture {
@@ -153,9 +156,37 @@ final class ReplayCrowdCapture {
     return actor.getLocalLocation() != null && actor.getWorldLocation().distanceTo(position) <= range;
   }
 
+  static boolean zulrah(Actor actor) {
+    if (!(actor instanceof NPC)) return false;
+    int id = ((NPC) actor).getId();
+    return id == NpcID.SNAKEBOSS_BOSS_RANGED || id == NpcID.SNAKEBOSS_BOSS_MAGIC
+        || id == NpcID.SNAKEBOSS_BOSS_MELEE;
+  }
+
+  static boolean zulrahEffect(int effect) {
+    return effect == SpotanimID.SNAKEBOSS_ORB || effect == SpotanimID.SNAKEBOSS_DOUBLE_ORB
+        || effect == SpotanimID.SNAKEBOSS_FIREBALL || effect == SpotanimID.SNAKEBOSS_EGG;
+  }
+
+  // Neither actor reference is guaranteed. Never infer a projectile from a hitsplat,
+  // or classify a player's attack as an NPC shot just because they share a tile.
+  private static boolean matchesOrigin(Actor npc, Player local, WorldPoint from) {
+    if (!zulrah(npc) || npc.getWorldView() != local.getWorldView()) return false;
+    WorldArea area = npc.getWorldArea();
+    return area != null && area.contains(from);
+  }
+
+  private boolean zulrahAt(Player local, WorldPoint from) {
+    if (matchesOrigin(pinned, local, from) || matchesOrigin(local.getInteracting(), local, from)) return true;
+    for (Actor actor : actors) if (matchesOrigin(actor, local, from)) return true;
+    return false;
+  }
+
   ReplayCrowd.Shot shot(Projectile projectile, Player local, int cycle) {
     Actor source = projectile.getSourceActor(), target = projectile.getTargetActor();
-    if (source != local && target != local && !keys.containsKey(source) && !keys.containsKey(target)) return null;
+    boolean bossEffect = zulrahEffect(projectile.getId()) && (target == null || target == local);
+    boolean involved = source == local || target == local || keys.containsKey(source) || keys.containsKey(target);
+    if (!involved && !(bossEffect && (source == null || zulrah(source)))) return null;
     WorldPoint position = local.getWorldLocation();
     WorldPoint from = projectile.getSourcePoint(), to = projectile.getTargetPoint();
     if (from == null && source != null) from = source.getWorldLocation();
@@ -166,13 +197,17 @@ final class ReplayCrowdCapture {
     int duration = (projectile.getEndCycle() - projectile.getStartCycle()) * 20;
     int effect = projectile.getId();
     if (duration <= 0 || duration > 5000 || Math.abs(delay) > 5000 || effect < 0 || effect > 65535) return null;
+    boolean npcShot = source instanceof NPC && keys.containsKey(source) && !(target instanceof Player && target != local);
+    if (bossEffect && !npcShot)
+      npcShot = source == null ? zulrahAt(local, from) : matchesOrigin(source, local, from);
+    if (!involved && !npcShot) return null;
     Actor other = source == local ? target : target == local ? source : null;
     if (other instanceof Player) {
       projectileFighter = (Player) other;
       nextRoster = nextSample = 0;
     }
     String combatant = other instanceof Player ? ((Player) other).getName() : null;
-    return new ReplayCrowd.Shot(0, effect, delay, duration, from.getX(), from.getY(), to.getX(), to.getY(), combatant,
-        source instanceof NPC && keys.containsKey(source) && !(target instanceof Player && target != local));
+    return new ReplayCrowd.Shot(0, effect, delay, duration, from.getX(), from.getY(), to.getX(), to.getY(),
+        combatant, npcShot);
   }
 }

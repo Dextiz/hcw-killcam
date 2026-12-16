@@ -32,7 +32,7 @@ final class RecentDeaths {
     final long expiresAt;
     final boolean pk;
     final ReplayStats stats;
-    final byte[] data, pkSelection;
+    final byte[] data, trackSelection;
     final boolean fromRelay;
     // Only the recorder sets ownerName. The archived level belongs to the deceased (0 if unknown).
     final String ownerName;
@@ -57,7 +57,8 @@ final class RecentDeaths {
       pk = clip.pkVictim != null;
       stats = clip.stats;
       this.data = data;
-      pkSelection = pk && ownTotal >= 0 ? SavedPk.encode(clip, data) : null;
+      trackSelection = ownTotal >= 0 && (pk || clip.crowd.shots.stream().anyMatch(shot -> shot.npcShot))
+          ? SavedTracks.encode(clip, data) : null;
       fromRelay = clip.fromRelay;
       delivery = fromRelay ? null : ownTotal >= 0 ? Delivery.PRIVATE : Delivery.LOCAL;
       this.visible = visible;

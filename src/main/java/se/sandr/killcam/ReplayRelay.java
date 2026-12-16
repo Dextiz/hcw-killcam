@@ -28,6 +28,7 @@ final class ReplayRelay implements AutoCloseable {
   private static final String PVP = "HCW-PvP";
   private static final String PK = "HCW-PK";
   static final String RICH = "HCW-Rich";
+  static final String ITEMS = "HCW-Items";
   static final String MAX_PAYLOAD = "HCW-Max-Payload";
   private static final long TEMPORARY_ERROR_DELAY_MS = 5_000;
   private static final int MAX_UPLOADS = 8;
@@ -96,13 +97,14 @@ final class ReplayRelay implements AutoCloseable {
   private final Deque<Upload> uploads = new ArrayDeque<>();
 
   static final class Capabilities {
-    final boolean pk, pvp, rich;
+    final boolean pk, pvp, rich, items;
     final int limit;
 
     Capabilities(Response response) {
       pk = "1".equals(response.header(PK));
       pvp = pk || "1".equals(response.header(PVP));
       rich = "1".equals(response.header(RICH));
+      items = rich && "1".equals(response.header(ITEMS));
       limit = Integer.toString(ReplayCodec.LIMIT).equals(response.header(MAX_PAYLOAD))
           ? ReplayCodec.LIMIT : ReplayCodec.LEGACY_RELAY_LIMIT;
     }
@@ -148,7 +150,7 @@ final class ReplayRelay implements AutoCloseable {
     if (closed || listening != null || packets >= MAX_PACKETS || now < retryAt) return;
     HttpUrl url = endpoint.newBuilder().addQueryParameter("session", session)
         .addQueryParameter("after", Long.toString(cursor)).build();
-    listening = http.newCall(request(url).header(PVP, "1").header(PK, "1").header(RICH, "1")
+    listening = http.newCall(request(url).header(PVP, "1").header(PK, "1").header(RICH, "1").header(ITEMS, "1")
         .header(MAX_PAYLOAD, Integer.toString(ReplayCodec.LIMIT)).build());
     listening.enqueue(new Callback() {
       @Override public void onFailure(Call call, IOException e) {
@@ -244,7 +246,7 @@ final class ReplayRelay implements AutoCloseable {
     Upload upload = uploads.removeFirst();
     HttpUrl url = endpoint.newBuilder().addQueryParameter("session", session).build();
     Request.Builder request = request(url).header(ReplayArchiveClient.HEADER, "1")
-        .header("HCW-Upload-Id", upload.id.toString()).header(RICH, "1");
+        .header("HCW-Upload-Id", upload.id.toString()).header(RICH, "1").header(ITEMS, "1");
     if (upload.totalLevel > 0) request.header("HCW-Total-Level", Integer.toString(upload.totalLevel));
     sending = http.newCall(request.post(RequestBody.create(EVENTS, upload.bytes)).build());
     sending.enqueue(new Callback() {

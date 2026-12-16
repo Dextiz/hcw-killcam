@@ -5,23 +5,25 @@ import java.nio.ByteBuffer;
 import java.util.Map;
 import java.util.zip.CRC32;
 
-/** Local-only fighter selection for a later Share. No other character names are persisted. */
-final class SavedPk {
+/** Local-only fighter and NPC projectile selection for a later Share. No other names are persisted. */
+final class SavedTracks {
   private static final byte OTHER = -1, NPC = -2;
   static final int LIMIT = Integer.BYTES + ReplayCrowd.MAX_SNAPSHOTS * ReplayCrowd.PLAYER_LIMIT
       + ReplayCrowd.MAX_SHOTS;
 
-  private SavedPk() {}
+  private SavedTracks() {}
 
-  // Rich recordings preserve member and projectile order. One byte per player or projectile
-  // is enough to reconstruct which tracks the normal PvP filter can include after a restart.
+  // Rich recordings preserve order. Personal deaths only need one flag per projectile.
+  // Keep the original player and projectile slots for PKs.
   static byte[] encode(ReplayClip clip, byte[] replay) {
-    Map<String, Integer> fighters = ReplayCodec.pvpFighters(clip);
+    Map<String, Integer> fighters = clip.pkVictim == null ? Map.of() : ReplayCodec.pvpFighters(clip);
     ByteBuffer out = ByteBuffer.allocate(size(clip));
     out.position(Integer.BYTES);
-    for (var frame : clip.crowd.frames) {
-      for (var member : frame.members) {
-        if (member.model < 0) out.put(slot(fighters, clip.combatants.get(member.key)));
+    if (clip.pkVictim != null) {
+      for (var frame : clip.crowd.frames) {
+        for (var member : frame.members) {
+          if (member.model < 0) out.put(slot(fighters, clip.combatants.get(member.key)));
+        }
       }
     }
     for (var shot : clip.crowd.shots) {
@@ -33,6 +35,7 @@ final class SavedPk {
 
   private static int size(ReplayClip clip) {
     int length = Integer.BYTES + clip.crowd.shots.size();
+    if (clip.pkVictim == null) return length;
     for (var frame : clip.crowd.frames)
       for (var member : frame.members) if (member.model < 0) length++;
     return length;
@@ -54,16 +57,18 @@ final class SavedPk {
   static void restore(ReplayClip clip, byte[] replay, byte[] selection) throws IOException {
     ByteBuffer in = ByteBuffer.wrap(selection);
     if (selection.length != size(clip) || in.getInt() != checksum(replay, selection))
-      throw new IOException("Saved PK tracks do not match this replay");
+      throw new IOException("Saved tracks do not match this replay");
     // Only the victim's name is needed for matching. Other fighters get opaque local keys.
-    String[] fighters = new String[ReplayCrowd.PLAYER_LIMIT];
-    fighters[0] = RecentDeaths.playerKey(clip.pkVictim);
-    for (int i = 1; i < fighters.length; i++) fighters[i] = "#" + i;
-    for (var frame : clip.crowd.frames) {
-      for (var member : frame.members) {
-        if (member.model >= 0) continue;
-        String fighter = fighter(fighters, in.get());
-        if (fighter != null) clip.combatants.put(member.key, fighter);
+    String[] fighters = new String[clip.pkVictim == null ? 0 : ReplayCrowd.PLAYER_LIMIT];
+    if (clip.pkVictim != null) {
+      fighters[0] = RecentDeaths.playerKey(clip.pkVictim);
+      for (int i = 1; i < fighters.length; i++) fighters[i] = "#" + i;
+      for (var frame : clip.crowd.frames) {
+        for (var member : frame.members) {
+          if (member.model >= 0) continue;
+          String fighter = fighter(fighters, in.get());
+          if (fighter != null) clip.combatants.put(member.key, fighter);
+        }
       }
     }
     var shots = clip.crowd.shots;

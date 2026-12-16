@@ -18,6 +18,7 @@ final class ReplayClip {
 
   String name;
   String pkVictim;
+  ReplayItems items;
   boolean test, normalWorld, localMotion;
   // v15 has two variants. Only the filtered copy may be accepted by the relay.
   boolean rich, publicTrack;
@@ -84,6 +85,8 @@ final class ReplayClip {
       this.icons = icons;
     }
   }
+
+  int eventTime() { return duration == LENGTH ? BEFORE : 5000; }
 
   int frameAt(int time) {
     int lo = 0, hi = frames.size();

@@ -24,7 +24,7 @@ public interface KillCamConfig extends Config {
       keyName = SHARING_KEY,
       name = "Death Replay Sharing",
       description = "Keep your HCW deaths locally and share them and your announced PKs automatically. "
-          + "Replays include names from the announcement, gear, location and gameplay. Your death can include a bank estimate.",
+          + "Replays include names, location, inventory, equipment and stack sizes. Your death can include a bank estimate.",
       warning = RELAY_WARNING,
       position = 3)
   default boolean shareDeathReplays() {

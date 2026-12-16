@@ -240,6 +240,7 @@ public class ReplaySharingTest {
     final LinkedBlockingQueue<String> ids = new LinkedBlockingQueue<>();
     final LinkedBlockingQueue<String> totals = new LinkedBlockingQueue<>();
     final OkHttpClient http;
+    boolean items;
 
     DelayedRelay(boolean rich, int... results) {
       AtomicInteger count = new AtomicInteger();
@@ -264,6 +265,7 @@ public class ReplaySharingTest {
         }
         subscribed.countDown();
         if (rich) response.header("HCW-Rich", "1").header("HCW-Max-Payload", "20480");
+        if (items && "1".equals(request.header("HCW-Items"))) response.header("HCW-Items", "1");
         return response.code(204).header("HCW-Cursor", "0").header("HCW-PK", "1").build();
       }).build();
     }
@@ -518,6 +520,9 @@ public class ReplaySharingTest {
       if (sample.death) {
         sample.stats = new ReplayStats(1678, 99, null, null, 0, 0);
         sample.bank = bank;
+        var pack = new ReplayItems.Stack[ReplayItems.CAPACITY];
+        pack[24] = new ReplayItems.Stack(995, 12345);
+        sample.items = new ReplayItems(pack, null);
       }
       assertTrue(viewer.observe(start + t, sample));
     }
@@ -749,11 +754,31 @@ public class ReplaySharingTest {
     }
   }
 
+  @Test public void automaticSharingNegotiatesTheItemSnapshotWithoutLosingTheDeath() throws Exception {
+    for (boolean supported : new boolean[]{true, false}) {
+      try (var relay = new DelayedRelay(true); var sender = engine(new LinkedBlockingQueue<>())) {
+        relay.items = supported;
+        relay.connect(sender, true);
+        sender.setClientRevision(243);
+        var death = recordOwnDeath(sender, null);
+        assertEquals(12345, ReplayCodec.decode(death.data).items.inventory[24].quantity);
+        relay.handshake.countDown();
+        byte[] upload = relay.posts.poll(3, TimeUnit.SECONDS);
+        assertNotNull(upload);
+        var shared = ReplayCodec.decode(upload);
+        assertTrue(ReplayCodec.validRelayPayload(shared));
+        if (supported) assertEquals(12345, shared.items.inventory[24].quantity);
+        else assertNull(shared.items);
+      }
+    }
+  }
+
   @Test public void viewerAutomaticallySavesAndCanShareOneDeathAfterRestart() throws Exception {
     TemporaryFolder folder = new TemporaryFolder();
     folder.create();
     Filepath root = Filepath.Unchecked.getRooted(folder.getRoot().toPath());
     try (var relay = new DelayedRelay(true)) {
+      relay.items = true;
       FavoriteReplays store = new FavoriteReplays(() -> root);
       try (var viewer = engine(new LinkedBlockingQueue<>())) {
         connectViewer(viewer, relay, store);
@@ -796,6 +821,7 @@ public class ReplaySharingTest {
         assertNotNull(bytes);
         var shared = ReplayCodec.decode(bytes);
         assertEquals("HCW Demo", shared.name);
+        assertEquals(12345, shared.items.inventory[24].quantity);
         assertTrue(ReplayCodec.validRelayPayload(shared));
         assertTrue(shared.publicTrack);
         assertNull(shared.bank);

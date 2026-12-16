@@ -395,7 +395,8 @@ final class ReplayHistoryPanel extends PluginPanel {
     String names = entry.pk ? "both character names" : "your name";
     return "Share " + subject + " from " + when + "?\n\n"
         + "Our server will receive your character name and can link it to your IP address.\n"
-        + "Other plugin users can see " + names + ", gear, location,\n"
+        + "Other plugin users can see " + names + ", location,\n"
+        + "your inventory and equipped items (including quantities) if recorded,\n"
         + "total level when available and up to 14 seconds of gameplay.\n"
         + (sharingEnabled && !entry.pk ? "Your bank estimate is included if recorded." : "Your bank value is excluded.")
         + "\n\nThe replay can appear in Recent deaths for up to 24 hours. Viewers can keep a copy."
