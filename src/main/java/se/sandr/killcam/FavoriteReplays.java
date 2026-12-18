@@ -205,7 +205,7 @@ final class FavoriteReplays {
         (type + entry.displayName + status).getBytes(StandardCharsets.UTF_8));
   }
 
-  private static void writeAtomically(Filepath folder, String name, byte[] bytes) throws IOException {
+  static void writeAtomically(Filepath folder, String name, byte[] bytes) throws IOException {
     Filepath destination = folder.joinSegment(name);
     Filepath staging = folder.createTempFile("replay-", ".tmp");
     try {

@@ -74,7 +74,7 @@ The server sees the connecting IP and receives a randomly generated session ID. 
 
 ### Recent deaths
 
-The live relay keeps shared uploads for up to 24 hours. This includes new uploads from older versions with **Death Replay Sharing** enabled. **Recent deaths** loads up to 40 entries of metadata per page and sorts them on the server. The plugin downloads the replay payload when you press **Play** or the star. The star saves a copy on your device until you remove it, even after the relay expires the original.
+The live relay keeps shared uploads for up to 24 hours. This includes new uploads from older versions with **Death Replay Sharing** enabled. **Recent deaths** loads up to 40 entries of metadata per page and sorts them on the server. The plugin downloads the replay payload when you press **Play** or the star. Played clips are cached on your device for 24 hours from download (up to 512 clips, oldest removed first). They appear as Downloaded in the main replay list and play without fetching the clip again, even after a restart or after the relay expires the original. The star keeps a copy until you remove it.
 
 ## Recording and privacy
 

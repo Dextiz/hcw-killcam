@@ -333,7 +333,8 @@ public class ReplayReleaseTest {
       var failed = favorites.updateOwnDelivery(entry, RecentDeaths.Delivery.FAILED);
       var sent = favorites.updateOwnDelivery(failed, RecentDeaths.Delivery.SENT);
       SwingUtilities.invokeAndWait(() -> {
-        ReplayHistoryPanel panel = new ReplayHistoryPanel(engine, favorites, null, null, null,
+        ReplayHistoryPanel panel = new ReplayHistoryPanel(engine, favorites, new DownloadedReplays(() -> root, System::currentTimeMillis),
+            null, null, null,
             demo -> {}, () -> false, hidden -> {});
         try {
           engine.localPlayerName(entry.pk ? entry.displayName : "Other");
@@ -376,10 +377,62 @@ public class ReplayReleaseTest {
     }
   }
 
+  @Test public void restartedSidebarCanPlayADownloadedReplayWithoutTheRelay() throws Exception {
+    var folder = new org.junit.rules.TemporaryFolder();
+    folder.create();
+    var root = net.runelite.client.util.Filepath.Unchecked.getRooted(folder.getRoot().toPath());
+    var favorites = new FavoriteReplays(() -> root);
+    var played = new LinkedBlockingQueue<RecentDeaths.Death>();
+    byte[] data = ReplayCodec.encodeForRelay(ReplayFixture.clip(243), true);
+    ReplayClip clip = ReplayCodec.decode(data);
+    clip.fromRelay = true;
+    long now = System.currentTimeMillis();
+    var id = new java.util.UUID(0, 42);
+    new DownloadedReplays(() -> root, () -> now).save(new RecentDeaths.Death(id, clip, data,
+        now - ReplayArchiveClient.RETENTION_MS - 1000, 0, true));
+    try (var engine = new ReplayEngine(new Listener())) {
+      assertNull(engine.archive());
+      var panel = new java.util.concurrent.atomic.AtomicReference<ReplayHistoryPanel>();
+      SwingUtilities.invokeAndWait(() -> {
+        panel.set(new ReplayHistoryPanel(engine, favorites, new DownloadedReplays(() -> root, () -> now),
+            null, played::add, entry -> {}, demo -> {}, () -> false, hidden -> {}));
+        panel.get().onActivate();
+      });
+      try {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(7);
+        var clicked = new java.util.concurrent.atomic.AtomicBoolean();
+        while (!clicked.get() && System.nanoTime() < deadline) {
+          SwingUtilities.invokeAndWait(() -> {
+            Component label = visibleText(panel.get(), "Downloaded");
+            if (label == null) return;
+            var button = (JButton) visibleText(label.getParent().getParent(), "Play");
+            assertNotNull(button);
+            if (!button.isEnabled()) return;
+            button.doClick(0);
+            clicked.set(true);
+          });
+          if (!clicked.get()) Thread.sleep(25);
+        }
+        assertTrue("Downloaded replay was not shown in the sidebar", clicked.get());
+        var result = played.poll(5, TimeUnit.SECONDS);
+        assertNotNull(result);
+        assertEquals(id, result.id);
+        assertArrayEquals(data, result.data);
+        assertNull(engine.archive());
+      } finally {
+        SwingUtilities.invokeAndWait(panel.get()::close);
+      }
+    } finally {
+      folder.delete();
+    }
+  }
+
   @Test public void devPreviewNeverQueuesAReplayOrRevivesAnUpload() throws Exception {
     try (ReplayEngine engine = new ReplayEngine(new Listener())) {
       SwingUtilities.invokeAndWait(() -> {
-        ReplayHistoryPanel panel = new ReplayHistoryPanel(engine, null, null, null, null,
+        ReplayHistoryPanel panel = new ReplayHistoryPanel(engine, null,
+            new DownloadedReplays(() -> { throw new java.io.IOException("No test storage"); },
+                System::currentTimeMillis), null, null, null,
             demo -> {}, () -> false, hidden -> {});
         try {
           assertNotNull(visibleText(panel, "Uploads · Local only"));

@@ -67,7 +67,7 @@ final class KillCamRuntime {
           + "Our server keeps replays in <b>Recent deaths</b> for up to <b>24 hours</b>.<br>"
           + "Replays may show names, location, estimated bank value and total level. "
           + "Viewers can see your inventory and equipment, including quantities, at the time of your death or PK.<br>"
-          + "Viewers can keep favorites beyond 24 hours.<br><br>"
+          + "Viewers keep played clips locally for up to 24 hours after download and can keep favorites longer.<br><br>"
           + "<i>But since you never die, this doesn’t matter… Right?</i>";
   private static final String CONNECTION_DETAILS = DEVELOPMENT_CAPTURE
       ? "This development client keeps replays local."
@@ -201,17 +201,17 @@ final class KillCamRuntime {
     });
     engine.setAutomaticEnabled(config.autoPlayDeaths());
     engine.setAutomaticPaused(config.pauseAutomaticReplays());
-    createHistory(engine, favorites);
+    createHistory(engine, favorites, new DownloadedReplays(pluginDirectory, System::currentTimeMillis));
     normalizeDeathFilters(null, false);
     restoreReplayMode();
     if (DEVELOPMENT_CAPTURE)
       org.slf4j.LoggerFactory.getLogger(KillCamRuntime.class).info("HCW Kill Cam development capture ready");
   }
 
-  private void createHistory(ReplayEngine worker, FavoriteReplays favorites) {
+  private void createHistory(ReplayEngine worker, FavoriteReplays favorites, DownloadedReplays downloads) {
     SwingUtilities.invokeLater(() -> {
       if (engine != worker) return;
-      history = new ReplayHistoryPanel(worker, favorites,
+      history = new ReplayHistoryPanel(worker, favorites, downloads,
           entry -> showIncomingDeath(window, new DeathBroadcast.Death(entry.player, null, Integer.toString(entry.total))),
           death -> playFromHistory(worker, revision -> worker.playHistoryDeath(death, revision)),
           entry -> playFromHistory(worker, revision -> worker.playFavorite(favorites, entry, revision)),
