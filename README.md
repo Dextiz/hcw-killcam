@@ -4,6 +4,11 @@ HCW Kill Cam is a standalone RuneLite plugin that reconstructs your own Hardcore
 
 **Install** · [HCW Kill Cam on the RuneLite Plugin Hub](https://runelite.net/plugin-hub/show/hcw-killcam).
 
+## What's new in 1.1.3
+
+- Downloaded replays stay on this device for up to 24 hours after the first download and can be replayed without fetching them again, even after restarting RuneLite.
+- Star a replay to keep a separate permanent local copy. Favorites stay playable after both the shared replay and the temporary download expire, until you remove the star.
+
 ## What's new in 1.1.2
 
 - Click the **backpack** or **equipment** icon next to the player card to see what the recording player carried at the time of the death or PK. Click again to close the panel. Scrubbing through the replay keeps that snapshot in place. Shared snapshots require support from both clients and the relay. Older replays can show visible gear only.

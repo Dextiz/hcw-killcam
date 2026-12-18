@@ -295,7 +295,8 @@ public class ReplayReleaseTest {
     for (Component component : parent.getComponents()) {
       if (!component.isVisible()) continue;
       if (component instanceof JLabel && ((JLabel) component).getText().endsWith(text)) return component;
-      if (component instanceof JButton && text.equals(((JButton) component).getText())) return component;
+      if (component instanceof javax.swing.AbstractButton
+          && text.equals(((javax.swing.AbstractButton) component).getText())) return component;
       if (component instanceof Container) {
         Component match = visibleText((Container) component, text);
         if (match != null) return match;
@@ -425,6 +426,105 @@ public class ReplayReleaseTest {
     } finally {
       folder.delete();
     }
+  }
+
+  @Test public void starringAnArchiveReplayKeepsItPlayableAfterCacheExpiryAndRestart() throws Exception {
+    var folder = new org.junit.rules.TemporaryFolder();
+    folder.create();
+    var root = net.runelite.client.util.Filepath.Unchecked.getRooted(folder.getRoot().toPath());
+    var favorites = new FavoriteReplays(() -> root);
+    long at = System.currentTimeMillis() - 1000;
+    var now = new AtomicLong(at + 1000);
+    var downloads = new DownloadedReplays(() -> root, now::get);
+    byte[] data = ReplayCodec.encodeForRelay(ReplayFixture.clip(243), true);
+    var expected = ReplayCodec.decode(data);
+    var id = new java.util.UUID(0, 42);
+    var fetches = new AtomicInteger();
+    var played = new LinkedBlockingQueue<RecentDeaths.Death>();
+    var saved = new LinkedBlockingQueue<FavoriteReplays.Entry>();
+    var http = new OkHttpClient.Builder().addInterceptor(chain -> {
+      var request = chain.request();
+      byte[] payload = new byte[0];
+      if (request.url().queryParameter("history") != null) {
+        payload = ("42\t" + at + "\t243\t0\t" + expected.deceased() + "\t0\t-1\n")
+            .getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+      } else if (request.url().queryParameter("replay") != null) {
+        fetches.incrementAndGet();
+        payload = data;
+      }
+      return new Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+          .code(200).message("OK").header(ReplayArchiveClient.HEADER, "1")
+          .body(ResponseBody.create(null, payload)).build();
+    }).build();
+    try (var engine = new ReplayEngine(new Listener())) {
+      engine.setRelayMode(http, HttpUrl.get("https://relay.example.test/events"), false, favorites);
+      var panel = new java.util.concurrent.atomic.AtomicReference<ReplayHistoryPanel>();
+      SwingUtilities.invokeAndWait(() -> {
+        panel.set(new ReplayHistoryPanel(engine, favorites, downloads,
+            entry -> java.util.concurrent.CompletableFuture.completedFuture(true),
+            played::add, saved::add, demo -> {}, () -> true, hidden -> {}));
+        panel.get().onActivate();
+        ((javax.swing.AbstractButton) visibleText(panel.get(), "Recent deaths")).doClick(0);
+      });
+      try {
+        clickReplayButton(panel.get(), expected.deceased(), "Play");
+        assertArrayEquals(data, java.util.Objects.requireNonNull(played.poll(5, TimeUnit.SECONDS)).data);
+        clickReplayButton(panel.get(), expected.deceased(), "\u2606");
+        clickReplayButton(panel.get(), expected.deceased(), "Play", "\u2605");
+        assertEquals(id, java.util.Objects.requireNonNull(saved.poll(5, TimeUnit.SECONDS)).id);
+        assertEquals("Starring and playing a favorite must not fetch again", 1, fetches.get());
+      } finally {
+        SwingUtilities.invokeAndWait(panel.get()::close);
+      }
+    }
+    try (var engine = new ReplayEngine(new Listener())) {
+      now.addAndGet(DownloadedReplays.RETENTION_MS);
+      var reopened = new FavoriteReplays(() -> root);
+      assertTrue(downloads.load().isEmpty());
+      var panel = new java.util.concurrent.atomic.AtomicReference<ReplayHistoryPanel>();
+      SwingUtilities.invokeAndWait(() -> {
+        panel.set(new ReplayHistoryPanel(engine, reopened, downloads, null, played::add,
+            saved::add, demo -> {}, () -> true, hidden -> {}));
+        panel.get().onActivate();
+      });
+      try {
+        assertNull(engine.archive());
+        clickReplayButton(panel.get(), expected.deceased(), "Play");
+        var entry = java.util.Objects.requireNonNull(saved.poll(5, TimeUnit.SECONDS));
+        assertEquals(id, entry.id);
+        assertEquals(expected.deceased(), reopened.open(entry).deceased());
+        assertTrue(reopened.open(entry).fromRelay);
+        assertEquals(1, fetches.get());
+      } finally {
+        SwingUtilities.invokeAndWait(panel.get()::close);
+      }
+    } finally {
+      folder.delete();
+    }
+  }
+
+  private static void clickReplayButton(ReplayHistoryPanel panel, String label, String button) throws Exception {
+    clickReplayButton(panel, label, button, null);
+  }
+
+  private static void clickReplayButton(ReplayHistoryPanel panel, String label, String button,
+      String requiredButton) throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(7);
+    var clicked = new java.util.concurrent.atomic.AtomicBoolean();
+    while (!clicked.get() && System.nanoTime() < deadline) {
+      SwingUtilities.invokeAndWait(() -> {
+        Component title = visibleText(panel, label);
+        if (title == null) return;
+        var row = title.getParent().getParent();
+        if (requiredButton != null && visibleText(row, requiredButton) == null) return;
+        var action = (JButton) visibleText(row, button);
+        if (action == null || !action.isEnabled()) return;
+        action.doClick(0);
+        clicked.set(true);
+      });
+      if (!clicked.get()) Thread.sleep(25);
+    }
+    assertTrue("Could not click " + button + " for " + label, clicked.get());
   }
 
   @Test public void devPreviewNeverQueuesAReplayOrRevivesAnUpload() throws Exception {
