@@ -1,22 +1,8 @@
 package se.sandr.killcam;
 
-import java.awt.Color;
-import java.awt.Component;
-import java.awt.Container;
-import java.awt.Dimension;
-import java.awt.FlowLayout;
-import java.awt.Font;
-import java.awt.GridLayout;
-import java.awt.Insets;
-import java.awt.Window;
-import javax.swing.BorderFactory;
-import javax.swing.JButton;
-import javax.swing.JDialog;
-import javax.swing.JLabel;
-import javax.swing.JOptionPane;
-import javax.swing.JPanel;
-import javax.swing.JToggleButton;
-import javax.swing.SwingUtilities;
+import java.awt.*;
+import javax.swing.*;
+import static javax.swing.JOptionPane.*;
 import net.runelite.client.util.LinkBrowser;
 
 /** No consent changes until the parent dialog's explicit action is chosen. */
@@ -31,6 +17,13 @@ final class SharingNotice {
   static String acceptanceKey(boolean live) {
     // Neither the old replay-only agreement nor the local test can enable forwarding.
     return live ? "replayAndHcwNotices120Accepted" : "localRecording120Accepted";
+  }
+
+  // The dev and live clients can share a settings profile. A local opt-in must
+  // never reactivate a live agreement left over from an earlier session.
+  static void recordChoice(boolean live, boolean accepted, java.util.function.BiConsumer<String, Boolean> save) {
+    save.accept(acceptanceKey(true), live && accepted);
+    if (!live) save.accept(acceptanceKey(false), accepted);
   }
 
   static String[] choices(boolean initial, boolean live) {
@@ -67,15 +60,15 @@ final class SharingNotice {
     final JPanel footer = new JPanel(new GridLayout(1, 0, 8, 0));
 
     Prompt(boolean initial, boolean live) {
-      this(content(initial, live), choices(initial, live), Style.SHARE, JOptionPane.INFORMATION_MESSAGE);
+      this(content(initial, live), choices(initial, live), Style.SHARE, INFORMATION_MESSAGE);
     }
 
     static Prompt withHighlights(boolean askToShare) {
       ReleaseHighlights news = new ReleaseHighlights();
       if (!askToShare) return new Prompt(new Object[]{news}, new String[]{"Got it"},
-          Style.SHARE, JOptionPane.PLAIN_MESSAGE);
+          Style.SHARE, PLAIN_MESSAGE);
       news.setBorder(BorderFactory.createEmptyBorder(0, 0, 12, 0));
-      return new Prompt(content(true, true, news), choices(true, true), Style.SHARE, JOptionPane.PLAIN_MESSAGE);
+      return new Prompt(content(true, true, news), choices(true, true), Style.SHARE, PLAIN_MESSAGE);
     }
 
     static Prompt viewerOnly() {
@@ -83,20 +76,20 @@ final class SharingNotice {
           + "<b>Watch replays without automatic uploads.</b><br>"
           + "Your deaths and PKs stay on this device unless you choose Share. "
           + "No HCW announcements are forwarded.<br><br>" + SERVER + END},
-          new String[]{"Viewer only", "Cancel"}, Style.VIEWER, JOptionPane.INFORMATION_MESSAGE);
+          new String[]{"Viewer only", "Cancel"}, Style.VIEWER, INFORMATION_MESSAGE);
     }
 
     private Prompt(Object[] message, String[] options, Style style, int type) {
       pane = new JOptionPane(message, type,
-          JOptionPane.DEFAULT_OPTION, null, new Object[0], null);
+          DEFAULT_OPTION, null, new Object[0], null);
       accept = action(options[0], style, true);
       accept.setDefaultCapable(false);
-      accept.addActionListener(event -> pane.setValue(JOptionPane.OK_OPTION));
+      accept.addActionListener(event -> pane.setValue(OK_OPTION));
       footer.setBorder(BorderFactory.createEmptyBorder(0, 12, 12, 12));
       footer.add(accept);
       cancel = options.length == 1 ? null : action(options[1], Style.CANCEL, true);
       if (cancel != null) {
-        cancel.addActionListener(event -> pane.setValue(JOptionPane.CANCEL_OPTION));
+        cancel.addActionListener(event -> pane.setValue(CANCEL_OPTION));
         footer.add(cancel);
       }
     }
@@ -104,12 +97,12 @@ final class SharingNotice {
     boolean show(Component owner, String title) {
       JDialog dialog = pane.createDialog(owner, title);
       try {
-        dialog.getContentPane().add(footer, java.awt.BorderLayout.SOUTH);
+        dialog.getContentPane().add(footer, BorderLayout.SOUTH);
         dialog.getRootPane().setDefaultButton(cancel);
         dialog.pack();
         dialog.setLocationRelativeTo(owner);
         dialog.setVisible(true);
-        return Integer.valueOf(JOptionPane.OK_OPTION).equals(pane.getValue());
+        return Integer.valueOf(OK_OPTION).equals(pane.getValue());
       } finally {
         dialog.dispose();
       }
@@ -136,7 +129,7 @@ final class SharingNotice {
 
     JLabel more = new JLabel(INTRO + "<b>When</b> · Losing HCW or HCIM status, a confirmed HCGIM life loss "
         + "or an announced HCW PK. Up to 10 seconds before and 4 after.<br><br>"
-        + "<b>Replay data</b> · Player names and combat levels, skills, total level, game mode, items and "
+        + "<b>Replay data</b> · Your name and the names of other combat participants, combat levels, skills, total level, game mode, items and "
         + "quantities, including ground items. Auto-sharing requests boss KC and rank once. "
         + "Our server also sees a random session ID.<br><br>"
         + "<b>HCW broadcasts</b> · Selected sharing clients relay the game's public death lines, "
@@ -170,7 +163,7 @@ final class SharingNotice {
         }
       });
       links.add(expand);
-      links.add(javax.swing.Box.createHorizontalStrut(6));
+      links.add(Box.createHorizontalStrut(6));
     }
     JButton learn = new JButton("Learn how it works");
     learn.addActionListener(event -> LinkBrowser.browse(GUIDE));

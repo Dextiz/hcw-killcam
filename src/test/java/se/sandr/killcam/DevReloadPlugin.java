@@ -87,6 +87,8 @@ public final class DevReloadPlugin extends Plugin {
     boolean previousDetached = false;
     Plugin next = null;
     try {
+      if (nextLoader.findResource("hcw-dev-bundle") == null)
+        throw new IllegalStateException("The reload launcher only accepts offline development builds");
       ReflectUtil.installLookupHelper(nextLoader);
       Class<?> type = nextLoader.loadClass(PLUGIN_CLASS);
       if (type.getClassLoader() != nextLoader)
@@ -94,6 +96,9 @@ public final class DevReloadPlugin extends Plugin {
       List<Plugin> loaded = plugins.loadPlugins(List.of(type), null);
       if (loaded.size() != 1) throw new IllegalStateException("Could not instantiate HCW Kill Cam");
       next = loaded.get(0);
+      // Resolve the dev hooks from this build, never from the launcher or production JAR.
+      if (nextLoader.findResource("se/sandr/killcam/DevCapture.class") != null)
+        nextLoader.loadClass("se.sandr.killcam.DevCapture").getMethod("attach", Plugin.class).invoke(null, next);
       if (wasRunning) plugins.stopPlugin(active);
       if (active != null) {
         plugins.remove(active);

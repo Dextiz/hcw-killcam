@@ -349,8 +349,10 @@ public class ReplayReleaseTest {
           assertNotNull(visibleText(panel, "Share"));
           assertNull(visibleText(panel, "Try again"));
           String warning = ReplayHistoryPanel.shareWarning(entry, false);
-          for (String phrase : List.of(clip.name, "character name", "IP address", "7 days", "recorded player names", "Viewer only"))
+          for (String phrase : List.of(clip.name, "character name", "IP address", "7 days",
+              "recorded player names", "names of other combat participants", "Viewer only"))
             assertTrue(warning.contains(phrase));
+          assertTrue(ReplayHistoryPanel.shareWarning(entry, true).contains("names of other combat participants"));
           if (entry.pk) {
             assertNotNull(visibleText(panel, clip.pkVictim + " · PK"));
             assertTrue(warning.contains(clip.pkVictim));
@@ -376,6 +378,40 @@ public class ReplayReleaseTest {
       http.connectionPool().evictAll();
       folder.delete();
     }
+  }
+
+  @Test public void savedDeathDuringFailedFavoritesLoadStillAppearsWithoutReopening() throws Exception {
+    var folder = new org.junit.rules.TemporaryFolder();
+    folder.create();
+    var root = net.runelite.client.util.Filepath.Unchecked.getRooted(folder.getRoot().toPath());
+    var accesses = new AtomicInteger();
+    var favorites = new FavoriteReplays(() -> {
+      // The serialized file worker prunes on construction and on activation before the first list request.
+      if (accesses.incrementAndGet() == 3) throw new java.io.IOException("Transient list failure");
+      return root;
+    });
+    try (var engine = new ReplayEngine(new Listener())) {
+      var clip = ReplayFixture.clip(243);
+      var entry = new FavoriteReplays(() -> root).save(new RecentDeaths.Death(java.util.UUID.randomUUID(),
+          clip, ReplayCodec.encode(clip), System.currentTimeMillis(), Long.MAX_VALUE, true, true));
+      var played = new LinkedBlockingQueue<FavoriteReplays.Entry>();
+      var ref = new java.util.concurrent.atomic.AtomicReference<ReplayHistoryPanel>();
+      SwingUtilities.invokeAndWait(() -> {
+        var panel = new ReplayHistoryPanel(engine, favorites, new DownloadedReplays(() -> root, System::currentTimeMillis),
+            null, null, played::add, demo -> {}, () -> true, hidden -> {});
+        ref.set(panel);
+        panel.onActivate();
+        panel.ownDeathSaved(entry);
+        ((javax.swing.AbstractButton) visibleText(panel, "Local Deaths")).doClick(0);
+      });
+      try {
+        clickReplayButton(ref.get(), entry.displayName, "Play");
+        assertEquals(entry.id, java.util.Objects.requireNonNull(played.poll(2, TimeUnit.SECONDS)).id);
+        assertEquals(4, accesses.get());
+      } finally {
+        SwingUtilities.invokeAndWait(ref.get()::close);
+      }
+    } finally { folder.delete(); }
   }
 
   @Test public void restartedSidebarCanPlayADownloadedReplayWithoutTheRelay() throws Exception {
@@ -643,7 +679,7 @@ public class ReplayReleaseTest {
         try {
           assertNotNull(visibleText(panel, "Uploads · Local only"));
           assertNull(visibleText(panel, "Try again"));
-          panel.addUploadPreview(() -> {});
+          DevHistory.addUploadPreview(panel, () -> {});
           for (RecentDeaths.Delivery state : RecentDeaths.Delivery.values())
             assertNotNull(visibleText(panel, " · " + state.label));
           ((JButton) visibleText(panel, "Try again")).doClick(0);

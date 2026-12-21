@@ -1,15 +1,9 @@
 package se.sandr.killcam;
 
-import java.awt.Component;
-import java.awt.Container;
-import java.awt.Dimension;
+import java.awt.*;
 import java.awt.event.ContainerAdapter;
 import java.awt.event.ContainerEvent;
-import javax.swing.JCheckBox;
-import javax.swing.JComboBox;
-import javax.swing.JLabel;
-import javax.swing.JPanel;
-import javax.swing.SwingUtilities;
+import javax.swing.*;
 import net.runelite.client.ui.MultiplexingPluginPanel;
 
 /** Follow settings navigation, including a rebuild while our settings are already open. */
@@ -54,12 +48,16 @@ final class IronWorldsPanel extends ContainerAdapter {
   }
 
   @Override public void componentRemoved(ContainerEvent e) {
-    if (e.getContainer() == sidebar && stack != null && SwingUtilities.isDescendingFrom(stack, e.getChild()))
+    if (removed(e, sidebar, stack))
       detachSettings();
-    else if (e.getContainer() == stack && form != null && SwingUtilities.isDescendingFrom(form, e.getChild()))
+    else if (removed(e, stack, form))
       detachForm();
-    else if (e.getContainer() == form && section != null && SwingUtilities.isDescendingFrom(section, e.getChild()))
+    else if (removed(e, form, section))
       section = null; // Keep watching the same form when RuneLite replaces its rows.
+  }
+
+  private static boolean removed(ContainerEvent event, Container parent, Container watched) {
+    return event.getContainer() == parent && watched != null && SwingUtilities.isDescendingFrom(watched, event.getChild());
   }
 
   private void watchSettings(Component child) {
@@ -95,7 +93,7 @@ final class IronWorldsPanel extends ContainerAdapter {
       return !navigation && box.getItemCount() > 0 && box.getItemAt(0) instanceof KillCamConfig.Audience
           && box.getParent() != null ? box.getParent().getParent() : null;
     }
-    if (node instanceof Container && !(node instanceof javax.swing.AbstractButton)
+    if (node instanceof Container && !(node instanceof AbstractButton)
         && !(node instanceof javax.swing.text.JTextComponent)) {
       for (Component child : ((Container) node).getComponents()) {
         Container match = find(child, navigation);

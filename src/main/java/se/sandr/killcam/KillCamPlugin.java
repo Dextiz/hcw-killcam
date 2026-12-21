@@ -18,6 +18,10 @@ public final class KillCamPlugin extends Plugin {
   @Inject private KillCamRuntime replay;
   @Inject private EventBus eventBus;
 
+  void preview(KillCamRuntime.Preview preview) {
+    replay.preview(preview);
+  }
+
   @Provides
   KillCamConfig config(ConfigManager settings) {
     return settings.getConfig(KillCamConfig.class);

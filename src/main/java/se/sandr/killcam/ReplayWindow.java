@@ -1,13 +1,8 @@
 package se.sandr.killcam;
 
-import java.awt.Color;
-import java.awt.Dimension;
-import java.awt.Font;
-import java.awt.FontMetrics;
-import java.awt.Graphics2D;
-import java.awt.Point;
-import java.awt.Rectangle;
-import java.awt.RenderingHints;
+import java.awt.*;
+import static java.awt.event.MouseEvent.*;
+import static java.lang.Math.*;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseEvent;
 import java.awt.event.MouseWheelEvent;
@@ -72,7 +67,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     if (camera != null) camera.cancelPositioning();
     if (action == Action.NOTICE) {
       action = null;
-      pressedButton = MouseEvent.NOBUTTON;
+      pressedButton = NOBUTTON;
     }
   }
 
@@ -200,8 +195,8 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     }
     g.setFont(font);
     FontMetrics metrics = g.getFontMetrics();
-    Rectangle header = new Rectangle(2, 2, Math.min(layout.headerWidth, metrics.stringWidth(title) + 16),
-        Math.min(layout.height - 4, metrics.getHeight() + 6));
+    Rectangle header = new Rectangle(2, 2, min(layout.headerWidth, metrics.stringWidth(title) + 16),
+        min(layout.height - 4, metrics.getHeight() + 6));
     paintBox(g, header, PANEL);
     titleArea.setBounds(header);
     Graphics2D caption = (Graphics2D) g.create(header.x, header.y, header.width, header.height);
@@ -234,24 +229,21 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     itemPanel.clearBounds();
     profileArea.setBounds(0, 0, 0, 0);
     int x = 8, y = headerHeight + 4;
-    int room = layout.height - y - Math.min(42, layout.height / 4);
+    int room = layout.height - y - min(42, layout.height / 4);
     // Keep the collapsed tabs clear of the player at the centre, also in fixed mode.
-    double scale = Math.min(1.10, Math.min((layout.width / 2. - x - 6) / (ReplayProfileCard.WIDTH + 32),
+    double scale = min(1.10, min((layout.width / 2. - x - 6) / (ReplayProfileCard.WIDTH + 32),
         (double) room / ReplayProfileCard.HEIGHT));
-    if (scale < .55 || itemPanel.showInsteadOfCard(layout.width)) {
-      itemPanel.time = time;
-      itemPanel.paint(graphics,6,y,layout.width,layout.controls.y-3,layout.help.x,
-          pointer == null ? -1 : pointer.x-bounds.x,pointer == null ? -1 : pointer.y-bounds.y);
-      return;
+    int panelX = 6;
+    if (scale >= .55 && !itemPanel.showInsteadOfCard(layout.width)) {
+      profileArea.setBounds(x, y, (int) (ReplayProfileCard.WIDTH * scale), (int) (ReplayProfileCard.HEIGHT * scale));
+      Graphics2D g = (Graphics2D) graphics.create(x, y, profileArea.width, profileArea.height);
+      ReplayProfileCard.paint(g, null, playerName, displayedProfile, displayedSkill, displayedBoss, displayedCoins,
+          bankValue, scale);
+      g.dispose();
+      panelX = x + profileArea.width + 3;
     }
-    profileArea.setBounds(x, y, (int) (ReplayProfileCard.WIDTH * scale), (int) (ReplayProfileCard.HEIGHT * scale));
-    Graphics2D g = (Graphics2D) graphics.create(x, y, (int) (ReplayProfileCard.WIDTH * scale),
-        (int) (ReplayProfileCard.HEIGHT * scale));
-    ReplayProfileCard.paint(g, null, playerName, displayedProfile, displayedSkill, displayedBoss, displayedCoins,
-        bankValue, scale);
-    g.dispose();
     itemPanel.time = time;
-    itemPanel.paint(graphics, x + (int) (ReplayProfileCard.WIDTH * scale) + 3, y,
+    itemPanel.paint(graphics, panelX, y,
         layout.width, layout.controls.y - 3, layout.help.x,
         pointer == null ? -1 : pointer.x - bounds.x, pointer == null ? -1 : pointer.y - bounds.y);
   }
@@ -268,10 +260,10 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
       g.fillPolygon(new int[] {x - 4, x - 4, x + 7}, new int[] {y - 8, y + 8, y}, 3);
     }
     int start = layout.trackStart(), width = layout.trackWidth();
-    int head = duration == 0 ? 0 : (int) Math.round(width * time / (double) duration);
+    int head = duration == 0 ? 0 : (int) round(width * time / (double) duration);
     g.setColor(TRACK);
     g.fillRoundRect(start, y - 2, width, 4, 4, 4);
-    int missing = duration == 0 ? 0 : (int) Math.round(width * availableFrom / (double) duration);
+    int missing = duration == 0 ? 0 : (int) round(width * availableFrom / (double) duration);
     if (missing > 0) {
       g.setColor(PANEL);
       g.fillRect(start, y - 2, missing, 4);
@@ -279,7 +271,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
       g.drawLine(start + missing, y - 4, start + missing, y + 4);
     }
     g.setColor(PROGRESS);
-    g.fillRoundRect(start + missing, y - 2, Math.max(0, head - missing), 4, 4, 4);
+    g.fillRoundRect(start + missing, y - 2, max(0, head - missing), 4, 4, 4);
     g.setColor(Color.WHITE);
     g.fillOval(start + head - 5, y - 5, 10, 10);
   }
@@ -301,14 +293,14 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     FontMetrics keyMetrics = g.getFontMetrics(key), detailMetrics = g.getFontMetrics(detail);
     int column = 0, details = 0;
     for (String[] row : GUIDE) {
-      column = Math.max(column, keyMetrics.stringWidth(row[0]));
-      details = Math.max(details, detailMetrics.stringWidth(row[1]));
+      column = max(column, keyMetrics.stringWidth(row[0]));
+      details = max(details, detailMetrics.stringWidth(row[1]));
     }
-    int rowHeight = Math.max(keyMetrics.getHeight(), detailMetrics.getHeight()) + 3;
-    int width = Math.min(column + details + 30, canvas.width);
-    int height = Math.min(GUIDE.length * rowHeight + 16, canvas.height);
-    int x = Math.max(0, Math.min(bounds.x + layout.help.x + layout.help.width - width, canvas.width - width));
-    int y = Math.max(0, Math.min(bounds.y + layout.help.height + 2, canvas.height - height));
+    int rowHeight = max(keyMetrics.getHeight(), detailMetrics.getHeight()) + 3;
+    int width = min(column + details + 30, canvas.width);
+    int height = min(GUIDE.length * rowHeight + 16, canvas.height);
+    int x = max(0, min(bounds.x + layout.help.x + layout.help.width - width, canvas.width - width));
+    int y = max(0, min(bounds.y + layout.help.height + 2, canvas.height - height));
     guideBounds.setBounds(x, y, width, height);
     Graphics2D menu = (Graphics2D) g.create(x, y, width, height);
     paintBox(menu, new Rectangle(0, 0, width, height), PANEL);
@@ -328,27 +320,28 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
   }
 
   private Action hit(Point point, int button, boolean alt) {
-    if (camera != null && camera.contains(point) && (button == 1 || button == 3)) return Action.NOTICE;
+    boolean left = button == BUTTON1, right = button == BUTTON3;
+    if (camera != null && camera.contains(point) && (left || right)) return Action.NOTICE;
     if (!open || layout == null) return null;
     if (inspection != null && inspectBounds.contains(point)) return Action.BLOCK;
     int x = point.x - bounds.x, y = point.y - bounds.y;
     if (bounds.contains(point)) {
-      if (alt && button == MouseEvent.BUTTON1) return Action.MOVE;
-      if (alt && button == MouseEvent.BUTTON3) return Action.RESET;
-      if (button == MouseEvent.BUTTON1 && layout.help.contains(x, y)) return Action.HELP;
-      if (button == MouseEvent.BUTTON1 && layout.close.contains(x, y)) return Action.CLOSE;
+      if (alt && left) return Action.MOVE;
+      if (alt && right) return Action.RESET;
+      if (left && layout.help.contains(x, y)) return Action.HELP;
+      if (left && layout.close.contains(x, y)) return Action.CLOSE;
     }
     if (guideBounds.contains(point)) return Action.BLOCK;
     if (!bounds.contains(point)) return null;
-    if (layout.grip.contains(x, y) && button == MouseEvent.BUTTON1) return Action.RESIZE;
-    if (layout.play.contains(x, y) && button == MouseEvent.BUTTON1) return Action.PLAY;
-    if (layout.timeline.contains(x, y) && button == MouseEvent.BUTTON1) return Action.SEEK;
+    if (layout.grip.contains(x, y) && left) return Action.RESIZE;
+    if (layout.play.contains(x, y) && left) return Action.PLAY;
+    if (layout.timeline.contains(x, y) && left) return Action.SEEK;
     if (layout.close.contains(x, y) || layout.help.contains(x, y) || layout.controls.contains(x, y)) return Action.BLOCK;
-    if (itemPanel.stats.contains(x, y)) return button == MouseEvent.BUTTON1 ? Action.STATS : Action.BLOCK;
-    if (itemPanel.bag.contains(x, y)) return button == MouseEvent.BUTTON1 ? Action.INVENTORY : Action.BLOCK;
-    if (itemPanel.worn.contains(x, y)) return button == MouseEvent.BUTTON1 ? Action.EQUIPMENT : Action.BLOCK;
+    if (itemPanel.stats.contains(x, y)) return left ? Action.STATS : Action.BLOCK;
+    if (itemPanel.bag.contains(x, y)) return left ? Action.INVENTORY : Action.BLOCK;
+    if (itemPanel.worn.contains(x, y)) return left ? Action.EQUIPMENT : Action.BLOCK;
     if (itemPanel.panel.contains(x, y)) return Action.BLOCK;
-    if (button != MouseEvent.BUTTON3) return Action.CAMERA;
+    if (!right) return Action.CAMERA;
     if (profileArea.contains(x, y) || titleArea.contains(x, y) || layout.grip.contains(x, y)) return Action.BLOCK;
     return Action.INSPECT;
   }
@@ -361,17 +354,17 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     blockedClicks &= ~mask;
     // A fresh press of the same button can follow a release outside the client.
     if (pressedButton == button) {
-      pressedButton = MouseEvent.NOBUTTON;
+      pressedButton = NOBUTTON;
       action = null;
     }
-    if (pressedButton != MouseEvent.NOBUTTON) {
+    if (pressedButton != NOBUTTON) {
       if (open && (bounds.contains(pointer) || guideBounds.contains(pointer))) {
         blockedButtons |= mask;
         e.consume();
       }
       return e;
     }
-    Action target = hit(pointer, e.getButton(), e.isAltDown());
+    Action target = hit(pointer, button, e.isAltDown());
     dismissInspection();
     if (target == null) {
       helpOpen = false;
@@ -381,7 +374,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     e.consume();
     action = target;
     if (target == Action.NOTICE) camera.press(pointer, e.isAltDown());
-    pressedButton = e.getButton();
+    pressedButton = button;
     anchor = lastPointer = pointer;
     dragStart = new Rectangle(bounds);
     moved = false;
@@ -400,10 +393,10 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
   @Override
   public synchronized MouseEvent mouseDragged(MouseEvent e) {
     pointer = e.getPoint();
-    if (pressedButton == MouseEvent.NOBUTTON) return e;
+    if (pressedButton == NOBUTTON) return e;
     e.consume();
     if (action == Action.NOTICE) {
-      if (pressedButton == MouseEvent.BUTTON1) camera.drag(pointer,canvas);
+      if (pressedButton == BUTTON1) camera.drag(pointer,canvas);
       return e;
     }
     if (!open || action == null) return e;
@@ -416,8 +409,8 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     } else if (action == Action.SEEK) {
       seek(pointer);
     } else if (action == Action.CAMERA) {
-      int dx = Math.round((pointer.x - lastPointer.x) * WIDTH / (float) Math.max(1, bounds.width));
-      int dy = Math.round((pointer.y - lastPointer.y) * HEIGHT / (float) Math.max(1, bounds.height));
+      int dx = round((pointer.x - lastPointer.x) * WIDTH / (float) max(1, bounds.width));
+      int dy = round((pointer.y - lastPointer.y) * HEIGHT / (float) max(1, bounds.height));
       if (dx != 0 || dy != 0) command(e.isShiftDown() ? 'm' : 'o', dx, dy);
     }
     lastPointer = pointer;
@@ -434,17 +427,17 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
       e.consume();
       return e;
     }
-    if (pressedButton == MouseEvent.NOBUTTON || e.getButton() != pressedButton) return e;
+    if (pressedButton == NOBUTTON || e.getButton() != pressedButton) return e;
     e.consume();
     blockedClicks |= mask;
     Action released = action;
     clickedButton = pressedButton;
     clickedAction = released;
     clickedSceneId = sceneId;
-    pressedButton = MouseEvent.NOBUTTON;
+    pressedButton = NOBUTTON;
     action = null;
     if (released == Action.NOTICE && camera != null) {
-      camera.release(pointer, e.getButton() == MouseEvent.BUTTON3);
+      camera.release(pointer, e.getButton() == BUTTON3);
       return e;
     }
     if (!open || released == null) return e;
@@ -502,10 +495,10 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     blockedClicks &= ~mask;
     if (clickedButton == e.getButton()) {
       if (open && sceneId == clickedSceneId && clickedAction == Action.CAMERA
-          && clickedButton == MouseEvent.BUTTON2 && e.getClickCount() == 2) {
+          && clickedButton == BUTTON2 && e.getClickCount() == 2) {
         command('r', 0, 0);
       }
-      clickedButton = MouseEvent.NOBUTTON;
+      clickedButton = NOBUTTON;
     }
     return e;
   }
@@ -514,12 +507,12 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
   public synchronized MouseWheelEvent mouseWheelMoved(MouseWheelEvent e) {
     if (inspection != null && nearInspection(e.getPoint())) {
       int last = inspection.rows.size() - ReplayMenu.pageSize(canvas.height);
-      inspectStart = Math.max(0, Math.min(last, inspectStart + e.getWheelRotation()));
+      inspectStart = max(0, min(last, inspectStart + e.getWheelRotation()));
       e.consume();
       return e;
     }
     pointer = e.getPoint();
-    Action target = hit(pointer, MouseEvent.BUTTON1, false);
+    Action target = hit(pointer, BUTTON1, false);
     if (target != null) {
       e.consume();
       if (target == Action.CAMERA) command('z', e.getWheelRotation(), 0);
@@ -528,8 +521,8 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
   }
 
   private boolean nearInspection(Point p) {
-    if (inspectBounds.isEmpty()) return Math.abs(p.x - bounds.x - inspectX) <= 12
-        && Math.abs(p.y - bounds.y - inspectY) <= 12;
+    if (inspectBounds.isEmpty()) return abs(p.x - bounds.x - inspectX) <= 12
+        && abs(p.y - bounds.y - inspectY) <= 12;
     return inspectBounds.intersects(p.x - 12, p.y - 12, 25, 25);
   }
 
@@ -552,8 +545,8 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
 
   private void seek(Point point) {
     int x = point.x - bounds.x - layout.trackStart();
-    double fraction = Math.max(0., Math.min(1., x / (double) Math.max(1, layout.trackWidth())));
-    int next = Math.max(availableFrom, (int) Math.round(duration * fraction));
+    double fraction = max(0., min(1., x / (double) max(1, layout.trackWidth())));
+    int next = max(availableFrom, (int) round(duration * fraction));
     if (next != time || playing) {
       time = next;
       playing = false;
@@ -564,11 +557,11 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
   private void resize(Point point) {
     double dx = point.x - anchor.x;
     double dy = (point.y - anchor.y) * ((double) WIDTH / HEIGHT);
-    double change = Math.abs(dx) >= Math.abs(dy) ? dx : dy;
-    if (!moved && Math.abs(change) < 3) return;
-    double width = Math.max(MIN_DRAG_WIDTH, dragStart.width + change);
+    double change = abs(dx) >= abs(dy) ? dx : dy;
+    if (!moved && abs(change) < 3) return;
+    double width = max(MIN_DRAG_WIDTH, dragStart.width + change);
     double area = 100. * width * width * HEIGHT / ((double) WIDTH * canvas.width * canvas.height);
-    int percent = (int) Math.round(Math.max(1., Math.min(100., area)));
+    int percent = (int) round(max(1., min(100., area)));
     Rectangle size = replayBounds(canvas, fixed, percent);
     if (size.getSize().equals(bounds.getSize())) return;
     replayLocation = clampLocation(dragStart.getLocation(), canvas, size.getSize());
@@ -578,18 +571,18 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
 
   private static Point clampLocation(Point offset, Rectangle canvasBounds, Dimension size) {
     return new Point(
-        Math.max(0, Math.min(offset.x, canvasBounds.width - size.width)),
-        Math.max(0, Math.min(offset.y, canvasBounds.height - size.height)));
+        max(0, min(offset.x, canvasBounds.width - size.width)),
+        max(0, min(offset.y, canvasBounds.height - size.height)));
   }
 
   static Rectangle replayBounds(Rectangle visibleCanvas, boolean fixed, int customArea) {
     int margin = visibleCanvas.width > 50 && visibleCanvas.height > 50 ? 8 : 0;
-    int area = customArea > 0 ? Math.min(customArea, 100) : AUTO_AREA;
-    double fit = Math.min((visibleCanvas.width - 2. * margin) / WIDTH,
+    int area = customArea > 0 ? min(customArea, 100) : AUTO_AREA;
+    double fit = min((visibleCanvas.width - 2. * margin) / WIDTH,
         (visibleCanvas.height - 2. * margin) / HEIGHT);
-    double limit = Math.sqrt((double) visibleCanvas.width * visibleCanvas.height * area / (100. * WIDTH * HEIGHT));
+    double limit = sqrt((double) visibleCanvas.width * visibleCanvas.height * area / (100. * WIDTH * HEIGHT));
     double preferred = customArea > 0 ? fit : fixed ? .5 : 1.;
-    double scale = Math.min(preferred, Math.min(fit, limit));
+    double scale = min(preferred, min(fit, limit));
     int width = (int) (WIDTH * scale), height = (int) (HEIGHT * scale);
     return new Rectangle(visibleCanvas.x + visibleCanvas.width - width - margin, visibleCanvas.y + margin,
         width, height);
@@ -773,23 +766,23 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     Layout(int width, int height, boolean hideHelp) {
       this.width = width;
       this.height = height;
-      int contentWidth = Math.max(0, width - 4), contentHeight = Math.max(0, height - 4);
-      int button = Math.min(42, Math.min(contentWidth, contentHeight));
-      int helpWidth = hideHelp ? 0 : Math.min(26, contentWidth - button);
+      int contentWidth = max(0, width - 4), contentHeight = max(0, height - 4);
+      int button = min(42, min(contentWidth, contentHeight));
+      int helpWidth = hideHelp ? 0 : min(26, contentWidth - button);
       headerWidth = contentWidth - button - helpWidth;
       close = new Rectangle(width - 2 - button, 2, button, button);
       help = new Rectangle(close.x - helpWidth, 2, helpWidth, button);
       int margin = height >= 60 && width >= 80 ? 8 : 2;
-      int barHeight = Math.min(width < 480 ? 30 : 36, Math.max(0, height - 2 * margin));
-      controls = new Rectangle(margin, height - barHeight - margin, Math.max(0, width - 2 * margin), barHeight);
-      int playWidth = Math.min(38, controls.width);
+      int barHeight = min(width < 480 ? 30 : 36, max(0, height - 2 * margin));
+      controls = new Rectangle(margin, height - barHeight - margin, max(0, width - 2 * margin), barHeight);
+      int playWidth = min(38, controls.width);
       play = new Rectangle(controls.x, controls.y, playWidth, barHeight);
       timeline = new Rectangle(controls.x + playWidth, controls.y, controls.width - playWidth, barHeight);
-      int gripSize = Math.min(GRIP_SIZE, Math.min(width, height));
+      int gripSize = min(GRIP_SIZE, min(width, height));
       grip = new Rectangle(width - gripSize, height - gripSize, gripSize, gripSize);
     }
 
-    int trackStart() { return timeline.x + Math.min(8, timeline.width / 2); }
-    int trackWidth() { return Math.max(0, timeline.width - 2 * Math.min(8, timeline.width / 2)); }
+    int trackStart() { return timeline.x + min(8, timeline.width / 2); }
+    int trackWidth() { return max(0, timeline.width - 2 * min(8, timeline.width / 2)); }
   }
 }

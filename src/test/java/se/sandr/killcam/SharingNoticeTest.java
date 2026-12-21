@@ -12,6 +12,21 @@ import static se.sandr.killcam.KillCamRuntime.ReplayMode.*;
 import static org.junit.Assert.*;
 
 public class SharingNoticeTest {
+  @Test public void offlineTestCannotRestoreEarlierLiveConsentOnASharedProfile() {
+    var profile = new java.util.HashMap<String, Boolean>();
+    String live = SharingNotice.acceptanceKey(true);
+    SharingNotice.recordChoice(true, true, profile::put);
+    assertTrue(profile.get(live));
+    SharingNotice.recordChoice(false, false, profile::put);
+    assertFalse(profile.get(live));
+    SharingNotice.recordChoice(false, true, profile::put);
+    assertTrue(profile.get(SharingNotice.acceptanceKey(false)));
+    assertFalse(profile.get(live));
+    SharingNotice.recordChoice(true, true, profile::put);
+    SharingNotice.recordChoice(true, false, profile::put);
+    assertFalse(profile.get(live));
+  }
+
   @Test public void updateForAnExistingUserIsInformationalOnly() throws Exception {
     SwingUtilities.invokeAndWait(() -> {
       var news = SharingNotice.Prompt.withHighlights(false);
@@ -162,7 +177,7 @@ public class SharingNoticeTest {
       toggle.doClick(0);
       assertTrue(details.isVisible());
       assertTrue(pane.getPreferredSize().height > height);
-      for (String phrase : new String[]{"HCGIM","ground items","quantities","until unstarred","rank","session ID",
+      for (String phrase : new String[]{"HCGIM","names of other combat participants","ground items","quantities","until unstarred","rank","session ID",
           "Viewer only NEVER", "damage", "Recording &amp; sharing"})
         assertTrue(phrase, details.getText().contains(phrase));
       toggle.doClick(0);

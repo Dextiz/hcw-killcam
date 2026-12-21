@@ -98,7 +98,7 @@ Ordinary deaths and unconfirmed losses are ineligible for automatic sharing. A c
 
 ### What can be included?
 
-- Character names, combat levels, location, game mode, skills, total level, appearance, combat events and visible ground items with quantities. Shared player tracks are filtered to combat participants. Both names can appear in a PK.
+- Character names, combat levels, location, game mode, skills, total level, appearance, combat events and visible ground items with quantities. Shared player tracks are filtered to combat participants. A PK can include both character names and the names of other recorded combat participants.
 - The recording player's inventory and equipment, including stack sizes, at the event. When automatically sharing, the plugin can request boss KC and rank from the relay using the recording player's name.
 - An estimated bank total for the recording player's own death if available. The replay contains no bank item list. A missing estimate appears as `null`. PKs and one-time shares in Viewer only exclude the bank estimate.
 - Our relay sees your connection IP address and a random session ID in either online mode. Replay recipients do not receive your IP address. An uploaded character name can be linked to the uploading connection.
@@ -122,7 +122,9 @@ Build and run the automated tests with JDK 17.
 ./gradlew run
 ```
 
-**Enable local test** only saves replays on this device. It does not grant consent for live sharing.
+The public JAR uses only `src/main`. The offline JAR adds `src/dev` for `::killcamtest`, local capture tools and the upload preview. It includes a synthetic battle alongside the three public demos and omits the live relay marker. **Enable local test** only saves replays on this device. If a development profile is shared with a live client, accepting local testing clears previous live approval.
+
+Run `./gradlew verifyReleaseJar verifyDevJar` to check the packaged classes, Java 11 target, notices, markers, palette and demos without launching a client. The release check also runs during `build`. Use `node src/test/review-size.cjs` with `js-tiktoken` available, or pass a local directory containing `tikTokenizerWorker.js` and both encoding tables. This optional estimate covers production Java without comments. The Plugin Hub bot determines eligibility.
 
 Run `./gradlew --continuous publishDevBundle` in a second terminal to rebuild and reload the plugin after source changes. The development launcher watches the last successful build. To share builds between development clients, start them with the same `-PhcwDevBundle` path. `-PhcwDevHome` selects an existing development profile directory when launching a client.
 

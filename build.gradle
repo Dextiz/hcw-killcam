@@ -1,3 +1,4 @@
+import java.util.jar.JarFile
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
@@ -31,6 +32,17 @@ tasks.withType(JavaCompile).configureEach {
     options.release.set(11)
 }
 
+// The launcher must load these classes from the hot-reloaded JAR, not its parent.
+sourceSets {
+    dev {
+        compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+    }
+    test {
+        compileClasspath += sourceSets.dev.output
+        runtimeClasspath += sourceSets.dev.output
+    }
+}
+
 def devPointer = providers.gradleProperty('hcwDevBundle').orElse(providers.provider {
     layout.buildDirectory.file('dev-bundle.txt').get().asFile.absolutePath
 })
@@ -50,7 +62,8 @@ def devJar = tasks.register('devJar', Jar) {
     archiveFileName = 'hcw-killcam-dev.jar'
     preserveFileTimestamps = false
     reproducibleFileOrder = true
-    from(sourceSets.main.output)
+    from(sourceSets.main.output) { exclude 'hcw-live-relay' }
+    from(sourceSets.dev.output)
     from(layout.buildDirectory.dir('generated/battle'))
     from('runelite-plugin.properties', 'LICENSE', 'src/test/support/hcw-dev-bundle')
 }
@@ -84,7 +97,7 @@ def publishDevBundle = tasks.register('publishDevBundle') {
 
 tasks.register('run', JavaExec) {
     dependsOn tasks.named('testClasses'), publishDevBundle
-    classpath = sourceSets.test.runtimeClasspath - sourceSets.main.output
+    classpath = sourceSets.test.runtimeClasspath - sourceSets.main.output - sourceSets.dev.output
     mainClass = 'se.sandr.killcam.KillCamDev'
     args '--developer-mode', '--disable-telemetry'
     jvmArgs '-ea'
@@ -103,3 +116,43 @@ tasks.named('jar', Jar) {
     reproducibleFileOrder = true
     from('runelite-plugin.properties', 'LICENSE')
 }
+
+// Check the actual archives, including resources that the standard Hub build packages.
+def verifyPlugin = { String taskName, jarTask, boolean offline ->
+    tasks.register(taskName) {
+        group = 'verification'
+        def archive = jarTask.flatMap { it.archiveFile }
+        inputs.file(archive)
+        doLast {
+            new JarFile(archive.get().asFile).withCloseable { jar ->
+                def names = jar.entries().collect { it.name }
+                def pkg = 'se/sandr/killcam/'
+                assert names.size() == names.toSet().size()
+                assert names.containsAll(['LICENSE', 'runelite-plugin.properties', 'META-INF/THIRD-PARTY-NOTICES.txt',
+                    pkg + 'KillCamPlugin.class', pkg + 'cache/definitions/TileColour.class',
+                    pkg + 'history-icon.png', pkg + 'body-colours.properties'])
+                assert names.contains('hcw-live-relay') == !offline
+                assert names.contains('hcw-dev-bundle') == offline
+                assert names.contains(pkg + 'DevCapture.class') == offline
+                assert names.contains(pkg + 'DevHistory.class') == offline
+                def demos = ['obor', 'doom', 'gauntlet']
+                if (offline) demos.add('battle')
+                assert names.findAll { it.endsWith('.hcw') }.sort() == demos.collect { pkg + it + '-demo.hcw' }.sort()
+                names.findAll { it.endsWith('.class') }.each { name ->
+                    assert name.startsWith(pkg)
+                    assert !(name =~ /(Test|DevReloadPlugin|KillCamDev|HostedReplayRelay|BattleFixture)(\$.*)?\.class$/)
+                    if (!offline) assert !name.startsWith(pkg + 'Dev')
+                    new DataInputStream(jar.getInputStream(jar.getJarEntry(name))).withCloseable { input ->
+                        input.readInt()
+                        input.readUnsignedShort()
+                        assert input.readUnsignedShort() == 55
+                    }
+                }
+            }
+        }
+    }
+}
+
+def verifyRelease = verifyPlugin('verifyReleaseJar', tasks.named('jar', Jar), false)
+verifyPlugin('verifyDevJar', devJar, true)
+tasks.named('check') { dependsOn verifyRelease }
