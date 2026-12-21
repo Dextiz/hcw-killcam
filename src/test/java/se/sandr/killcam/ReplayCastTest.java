@@ -4,8 +4,11 @@ import static org.junit.Assert.*;
 
 import java.util.Arrays;
 import java.util.List;
+import net.runelite.api.PlayerComposition;
 import net.runelite.api.gameval.AnimationID;
+import net.runelite.api.gameval.ItemID;
 import net.runelite.api.gameval.SpotanimID;
+import net.runelite.api.kit.KitType;
 import org.junit.Test;
 import se.sandr.killcam.KillCamRuntime.ActorData;
 import se.sandr.killcam.KillCamRuntime.MotionData;
@@ -253,6 +256,188 @@ public class ReplayCastTest {
     crowd(clip,3300,after);
     assertTrue(ReplayCasts.recover(clip).isEmpty());
     observe(clip,3300);
+    assertTrue(ReplayCasts.recover(clip).isEmpty());
+  }
+
+  private static void twinStaff(ReplayClip clip, int time) {
+    var frame = clip.frames.get(clip.frameAt(time));
+    clip.looks.get(frame.look).slots[KitType.WEAPON.getIndex()] =
+        PlayerComposition.ITEM_OFFSET + ItemID.TWINFLAME_STAFF;
+  }
+
+  private static void damage(ReplayClip clip, int time, int amount) {
+    clip.frames.get(clip.frameAt(time)).state.hit = new int[] {1, amount};
+  }
+
+  private static ReplayClip twinWave() {
+    var clip = wave(9);
+    twinStaff(clip, 1300);
+    targetEffect(clip, 3400, SpotanimID.FIREWAVE_IMPACT, 1);
+    damage(clip, 3000, 1);
+    damage(clip, 3600, 0);
+    return clip;
+  }
+
+  @Test public void twinflameFiresTwoWavesFromOnePoseIncludingAZeroEcho() throws Exception {
+    var clip = twinWave();
+    twinStaff(clip, 4900);
+    observe(clip, 4900, new Impact(SpotanimID.FIREWAVE_CASTING, X*128+64, Y*128+64, 92, 13));
+    targetEffect(clip, 6900, SpotanimID.FIREWAVE_IMPACT, 0);
+    damage(clip, 6000, 4);
+    damage(clip, 6600, 33);
+    damage(clip, 7200, 13);
+    damage(clip, 7800, 4);
+    byte[] original = ReplayCodec.encode(clip);
+    var paths = ReplayCasts.recover(clip);
+    assertEquals(4, paths.size());
+    for (int i = 0; i < paths.size(); i += 2) {
+      var first = flight(clip, paths.get(i));
+      var second = flight(clip, paths.get(i+1));
+      assertEquals(SpotanimID.FIREWAVE_TRAVEL, first.spot);
+      assertEquals(first.spot, second.spot);
+      assertEquals(i == 0 ? 1300 : 4900, first.start);
+      assertEquals(first.start, second.start);
+      assertEquals(1700, first.duration);
+      assertEquals(2300, second.duration);
+      assertArrayEquals(first.at(0), second.at(0), .001f);
+      assertTrue(first.at(1000)[1] < second.at(1000)[1]);
+      assertEquals(first.at(first.duration)[1], second.at(second.duration)[1], .001);
+    }
+    new ReplayScene(clip).prepareFlights();
+    assertArrayEquals(original, ReplayCodec.encode(clip));
+  }
+
+  @Test public void twinflameNeedsMatchingEquipmentTimingDamageAndTarget() {
+    var ordinary = wave(9);
+    targetEffect(ordinary, 3400, SpotanimID.FIREWAVE_IMPACT, 1);
+    damage(ordinary, 3000, 33);
+    damage(ordinary, 3600, 13);
+    assertEquals(1, ReplayCasts.recover(ordinary).size());
+    var wrong = twinWave();
+    damage(wrong, 3600, 2);
+    assertEquals(1, ReplayCasts.recover(wrong).size());
+    var late = twinWave();
+    late.frames.get(late.frameAt(3600)).state.hit = null;
+    damage(late, 3900, 0);
+    assertEquals(1, ReplayCasts.recover(late).size());
+    var switched = twinWave();
+    switched.frames.get(switched.frameAt(3500)).state.npc.index++;
+    assertEquals(1, ReplayCasts.recover(switched).size());
+    var other = twinWave();
+    other.frames.get(other.frameAt(3600)).state.hit = new int[] {0, 0};
+    assertEquals(1, ReplayCasts.recover(other).size());
+    var anotherPlayersHit = twinWave();
+    anotherPlayersHit.frames.get(anotherPlayersHit.frameAt(3000)).state.hit = new int[] {-18, 1};
+    assertEquals(1, ReplayCasts.recover(anotherPlayersHit).size());
+  }
+
+  @Test public void twinflameOnlyRestoresTheMissingFlightWhenOneOrBothAreRecorded() {
+    var clip = twinWave();
+    var state = clip.frames.get(clip.frameAt(1300)).state;
+    var shot = state.shot = new KillCamRuntime.ShotData();
+    shot.id = SpotanimID.FIREWAVE_TRAVEL;
+    shot.outgoing = true;
+    shot.dy = -9;
+    shot.duration = 1700;
+    var paths = ReplayCasts.recover(clip);
+    assertEquals(1, paths.size());
+    assertEquals(3600, paths.get(0).end);
+    clip.crowd.shots.add(new ReplayCrowd.Shot(1300, shot.id, 0, 2300, X, Y, X, Y-9).tracking(10));
+    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    state.shot = null;
+    paths = ReplayCasts.recover(clip);
+    assertEquals(1, paths.size());
+    assertEquals(3000, paths.get(0).end);
+    clip.crowd.shots.clear();
+    state.shot = shot;
+    shot.dy = -5;
+    assertTrue(ReplayCasts.recover(clip).isEmpty());
+  }
+
+  @Test public void onlyBoltBlastAndWaveSpellsCanEcho() {
+    for (int spell : new int[]{SpotanimID.WINDBOLT_CASTING, SpotanimID.FIREBLAST_CASTING,
+        SpotanimID.FIRESTRIKE_CASTING, SpotanimID.FIRESURGE_CASTING}) {
+      var clip = clip();
+      twinStaff(clip, 1400);
+      if (spell == SpotanimID.FIRESURGE_CASTING)
+        clip.frames.get(clip.frameAt(1400)).state.actor.seq = AnimationID.HUMAN_CAST_SURGE;
+      observe(clip, 1400, new Impact(spell, X*128+64, Y*128+64, 92, 9));
+      observe(clip, 1900, hit(spell+2, 1));
+      damage(clip, 2000, 24);
+      damage(clip, 2600, 9);
+      int expected = spell == SpotanimID.WINDBOLT_CASTING || spell == SpotanimID.FIREBLAST_CASTING ? 2 : 1;
+      assertEquals("spell " + spell, expected, ReplayCasts.recover(clip).size());
+    }
+  }
+
+  @Test public void twinflameUsesThePlayersRecordedHitsAndRejectsAnAmbiguousChain() {
+    var clip = clip();
+    twinStaff(clip, 1400);
+    for (var f : clip.frames) f.state.npc = null;
+    observe(clip, 1400, cast(9));
+    crowd(clip, 1400, member(25, 0, false));
+    var target = member(25, 20, false);
+    target.actor.spots = new ReplayPrecision.Spot[]{new ReplayPrecision.Spot(CAST+2, 1, 128)};
+    crowd(clip, 1900, target);
+    crowd(clip, 2500, member(25, 40, false));
+    for (int t : new int[]{2000, 2600}) {
+      var state = clip.frames.get(clip.frameAt(t)).state;
+      state.hitPlayer = 25;
+      state.hit = new int[] {0, t == 2000 ? 20 : 8};
+    }
+    var paths = ReplayCasts.recover(clip);
+    assertEquals(2, paths.size());
+    assertEquals(25, paths.get(1).member);
+    assertEquals(2600, paths.get(1).end);
+    assertTrue(flight(clip, paths.get(1)).at(1200)[0] > flight(clip, paths.get(0)).at(600)[0]);
+    clip.frames.get(clip.frameAt(2600)).state.hitPlayer = 26;
+    assertEquals(1, ReplayCasts.recover(clip).size());
+
+    var twoPairs = twinWave();
+    damage(twoPairs, 2400, 4);
+    // Both adjacent pairs match a single impact when it occurs near the middle hit.
+    twoPairs.arena.frames.clear();
+    observe(twoPairs, 1300, new Impact(SpotanimID.FIREWAVE_CASTING, X*128+32, Y*128+64, 92, 13));
+    targetEffect(twoPairs, 3000, SpotanimID.FIREWAVE_IMPACT, 1);
+    assertEquals(1, ReplayCasts.recover(twoPairs).size());
+  }
+
+  @Test public void previousSceneCannotBlockAConfirmedPair() {
+    var clip = twinWave();
+    clip.sceneChanges.add(new ReplayClip.Location(1000, 0, X, Y, null));
+    var other = clip.frames.get(clip.frameAt(900)).state;
+    other.shot = new KillCamRuntime.ShotData();
+    other.shot.outgoing = true;
+    other.shot.id = SpotanimID.FIREWAVE_TRAVEL;
+    other.shot.duration = 900;
+    assertEquals(2, ReplayCasts.recover(clip).size());
+    clip.crowd.shots.add(new ReplayCrowd.Shot(1300, other.shot.id, 0, 2300, X, Y, X, Y-9).tracking(10));
+    var paths = ReplayCasts.recover(clip);
+    assertEquals(1, paths.size());
+    assertEquals(3000, paths.get(0).end);
+  }
+
+  @Test public void distantTwinflamePlayerRequiresTheExactElementAndContinuousPlayerSlot() {
+    var clip = twinWave();
+    for (var f : clip.frames) {
+      f.state.npc = null;
+      if (f.state.hit != null) {
+        f.state.hit[0] = 0;
+        f.state.hitPlayer = 25;
+      }
+    }
+    var before = member(25, 0, false);
+    var after = member(25, 0, false);
+    before.actor.y = after.actor.y = Y - 9;
+    crowd(clip, 1300, before);
+    crowd(clip, 3400, after);
+    after.actor.spots = new ReplayPrecision.Spot[]{new ReplayPrecision.Spot(SPLASH, 0, 124)};
+    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    after.actor.spots = new ReplayPrecision.Spot[]{new ReplayPrecision.Spot(SpotanimID.FIREWAVE_IMPACT, 0, 124)};
+    var paths = ReplayCasts.recover(clip);
+    assertEquals(2, paths.size());
+    assertEquals(25, paths.get(1).member);
+    clip.crowd.frames.add(1, new ReplayCrowd.Frame(2000, new Member[0]));
     assertTrue(ReplayCasts.recover(clip).isEmpty());
   }
 

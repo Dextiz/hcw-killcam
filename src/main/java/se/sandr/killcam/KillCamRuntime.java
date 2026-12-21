@@ -100,6 +100,7 @@ final class KillCamRuntime {
   private OverheadData lastOverheads;
   private int lastOpponentId = -1;
   private final IdentityHashMap<Projectile, Integer> shots = new IdentityHashMap<>();
+  private final IdentityHashMap<Projectile, Player> pendingShots = new IdentityHashMap<>();
   private final ReplayCrowdCapture crowd = new ReplayCrowdCapture();
   private final ReplayLootCapture loot = new ReplayLootCapture();
   private final ReplayArenaCapture arena = new ReplayArenaCapture();
@@ -589,6 +590,7 @@ final class KillCamRuntime {
     skills = null;
     skillUpdate = true;
     shots.clear();
+    pendingShots.clear();
     crowd.reset();
     arena.reset();
     loot.reset();
@@ -1207,6 +1209,7 @@ final class KillCamRuntime {
     long t = now();
     ReplayEngine worker = engine;
     if (worker == null) return;
+    if (!pendingShots.isEmpty()) retryShots();
     boolean detailed = !worker.lowOnMemory();
     if (detailed && t >= nextMotion && eligible()) {
       Player player = client.getLocalPlayer();
@@ -1352,9 +1355,38 @@ final class KillCamRuntime {
     }
   }
 
+  // A tile projectile may only get one movement event. Recheck our unresolved
+  // spells one cycle after launch even if the player is no longer interacting.
+  private void retryShots() {
+    if (!eligible()) {
+      pendingShots.clear();
+      return;
+    }
+    Player player = client.getLocalPlayer();
+    int cycle = client.getGameCycle();
+    var pending = pendingShots.entrySet().iterator();
+    while (pending.hasNext()) {
+      var entry = pending.next();
+      Projectile shot = entry.getKey();
+      if (entry.getValue() != player || shots.containsKey(shot) || shot.getEndCycle() <= cycle) {
+        pending.remove();
+      } else if (cycle > shot.getStartCycle()) {
+        pending.remove();
+        captureProjectile(shot, player, cycle);
+      }
+    }
+  }
+
   private void captureProjectile(Projectile proj, Player p, int cycle) {
     if (shots.containsKey(proj)) return;
     Actor source = crowd.shooter(proj, p);
+    if (source == p && proj.getTargetActor() == null && cycle <= proj.getStartCycle()
+        && proj.getStartCycle() - cycle <= 250 && proj.getEndCycle() > proj.getStartCycle() + 1
+        && ReplayCasts.boltBlastOrWave(proj.getId() - 1)
+        && (pendingShots.size() < 4 || pendingShots.containsKey(proj))) {
+      pendingShots.put(proj, p);
+      return;
+    }
     ReplayCrowd.Shot crowdShot = crowd.shot(proj, p, cycle, source);
     ShotData shot = playerShot(proj, p, cycle, crowdShot, source);
     if (shot == null && crowdShot == null) return;

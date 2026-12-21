@@ -75,7 +75,7 @@ The plugin keeps a rolling buffer of game state. A confirmed loss or an eligible
 
 The recorder supports up to 50 nearby players and 50 NPCs. It records movement, attacks, changing models, hitsplats, projectiles, scene changes and visible drops. Skills and item snapshots come from the recording. Available boss statistics are captured at the event. Older replays, missing assets and size limits can reduce detail.
 
-If a projectile is missing, playback can reconstruct an elemental spell or trident shot from a recorded cast and a matching impact on a single target. A matching trident impact can also reveal the end of a flight that was underway when recording began. These visual estimates leave the saved replay and damage unchanged.
+If a projectile is missing, playback can reconstruct an elemental spell or trident shot from a recorded cast and a matching impact on a single target. For Twinflame staff casts, two matching hits on that target can restore the missing Bolt, Blast or Wave echo. A matching trident impact can also reveal the end of a flight that was underway when recording began. These visual estimates leave the saved replay and damage unchanged.
 
 New clients and a compatible relay support up to **80,000 bytes** per compressed replay. The standard compatibility limit is **20,480 bytes**. The plugin tries stronger compression and can reduce detail to fit. A smaller upload can be attempted after a size rejection. If the replay still cannot fit, it stays local when possible. A synthetic 50-player, 50-NPC test with 700 projectiles used 70,014 bytes before HTTP overhead. Actual size depends on the fight.
 

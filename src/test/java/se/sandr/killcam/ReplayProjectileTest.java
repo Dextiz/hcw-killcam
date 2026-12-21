@@ -4,13 +4,21 @@ import static org.junit.Assert.*;
 
 import java.lang.reflect.Proxy;
 import java.util.Arrays;
+import java.util.EnumSet;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import net.runelite.api.Actor;
+import net.runelite.api.Client;
+import net.runelite.api.GameState;
 import net.runelite.api.NPC;
 import net.runelite.api.Player;
 import net.runelite.api.Projectile;
 import net.runelite.api.WorldView;
+import net.runelite.api.WorldType;
+import net.runelite.api.events.ProjectileMoved;
 import net.runelite.api.coords.WorldArea;
 import net.runelite.api.coords.WorldPoint;
 import net.runelite.api.gameval.NpcID;
@@ -72,6 +80,63 @@ public class ReplayProjectileTest {
     assertEquals(0, KillCamRuntime.motionInterval(hurt, null));
     var pvp = stub(Player.class, method -> method.equals("getInteracting") ? idle : null);
     assertEquals(0, KillCamRuntime.motionInterval(pvp, null));
+  }
+
+  @Test public void oneMovementEventIsEnoughForLateTargetsAndGroundShots() throws Exception {
+    var runtime = new KillCamRuntime();
+    var cycle = new AtomicInteger(100);
+    var target = new AtomicReference<Actor>();
+    var client = stub(Client.class, method -> {
+      switch (method) {
+        case "getGameState": return GameState.LOGGED_IN;
+        case "getWorldType": return EnumSet.of(WorldType.HARDCORE_MAIN);
+        case "getLocalPlayer": return local;
+        case "getGameCycle": return cycle.get();
+        default: return null;
+      }
+    });
+    try (var engine = new ReplayEngine(stub(ReplayEngine.Listener.class, m -> null))) {
+      field(runtime, "engine").set(runtime, engine);
+      field(runtime, "client").set(runtime, client);
+      field(runtime, "nextMotion").setLong(runtime, Long.MAX_VALUE);
+      var shots = (Map<?, ?>) field(runtime, "shots").get(runtime);
+      var pending = (Map<?, ?>) field(runtime, "pendingShots").get(runtime);
+      var event = new ProjectileMoved();
+      var ground = projectile(SpotanimID.FIREWAVE_TRAVEL, local, null, player, origin);
+      event.setProjectile(ground);
+      runtime.onProjectileMoved(event);
+      var aimed = stub(Projectile.class, method -> {
+        switch (method) {
+          case "getSourceActor": return local;
+          case "getTargetActor": return target.get();
+          case "getSourcePoint": return player;
+          case "getTargetPoint": return origin;
+          case "getId": return SpotanimID.FIREWAVE_TRAVEL;
+          case "getStartCycle": return 100;
+          case "getEndCycle": return 141;
+          default: return null;
+        }
+      });
+      event.setProjectile(aimed);
+      runtime.onProjectileMoved(event);
+      runtime.onProjectileMoved(event);
+      assertEquals(2, pending.size());
+      assertTrue(shots.isEmpty());
+      target.set(boss);
+      cycle.incrementAndGet();
+      runtime.onClientTick(null);
+      assertTrue(pending.isEmpty());
+      assertEquals(2, shots.size());
+      assertSame(boss, field(runtime, "opponent").get(runtime));
+      runtime.onProjectileMoved(event);
+      assertEquals(2, shots.size());
+    }
+  }
+
+  private static java.lang.reflect.Field field(KillCamRuntime runtime, String name) throws Exception {
+    var field = runtime.getClass().getDeclaredField(name);
+    field.setAccessible(true);
+    return field;
   }
 
   @Test public void capturesZulrahWithMissingSourceAndPreservesRealFlightTiming() throws Exception {
