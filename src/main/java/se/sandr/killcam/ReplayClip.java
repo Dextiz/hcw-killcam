@@ -4,6 +4,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.ToIntFunction;
+import lombok.AllArgsConstructor;
 import se.sandr.killcam.KillCamRuntime.OverheadData;
 import se.sandr.killcam.KillCamRuntime.State;
 
@@ -67,50 +69,39 @@ final class ReplayClip {
 
   String deceased() { return pkVictim == null ? name : pkVictim; }
 
+  @AllArgsConstructor
   static final class Location {
     final int time, plane, x, y;
     final int[] chunks;
-
-    Location(int time, int plane, int x, int y, int[] chunks) {
-      this.time = time;
-      this.plane = plane;
-      this.x = x;
-      this.y = y;
-      this.chunks = chunks;
-    }
   }
 
+  @AllArgsConstructor
   static final class Frame {
     final int time, look;
     final State state;
-
-    Frame(int time, int look, State state) {
-      this.time = time;
-      this.look = look;
-      this.state = state;
-    }
   }
 
+  @AllArgsConstructor
   static final class Overheads {
     final int time;
     final OverheadData icons;
-
-    Overheads(int time, OverheadData icons) {
-      this.time = time;
-      this.icons = icons;
-    }
   }
 
   int eventTime() { return duration != LENGTH ? 5000 : tenFour ? BEFORE : LEGACY_BEFORE; }
 
   int frameAt(int time) {
-    int lo = 0, hi = frames.size();
+    return Math.max(0, lastAt(frames, time, f -> f.time));
+  }
+
+  /** Last sample at or before time, or -1 if the track has not begun. */
+  static <T> int lastAt(List<T> samples, int time, ToIntFunction<T> timestamp) {
+    int lo = 0, hi = samples.size();
     while (lo < hi) {
       int mid = (lo + hi) / 2;
-      if (frames.get(mid).time <= time) lo = mid + 1;
+      if (timestamp.applyAsInt(samples.get(mid)) <= time) lo = mid + 1;
       else hi = mid;
     }
-    return Math.max(0, lo - 1);
+    return lo - 1;
   }
 
   int sceneAt(int time) {

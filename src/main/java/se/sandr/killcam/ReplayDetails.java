@@ -12,7 +12,8 @@ final class ReplayDetails {
 
   private static final int PROFILE = 64, TARGETS = 32, OVERFLOW = 16, LOOT = 8;
   private final ReplayLoot loot;
-  private final ReplayNames localNames, publicNames;
+  private final ReplayNames localNames;
+  final ReplayNames publicNames;
   private static final int SHOT_BYTES = 16;
   private byte[] overflow = new byte[0];
   private byte[] targets = new byte[0];
@@ -26,9 +27,13 @@ final class ReplayDetails {
   private final byte[] profile, levels, snapshot;
 
   ReplayDetails(ReplayClip clip) throws IOException {
+    this(clip, clip.publicTrack ? clip.sharedNames : ReplayNames.fighters(clip));
+  }
+
+  ReplayDetails(ReplayClip clip, ReplayNames publicNames) throws IOException {
     loot = clip.loot;
     localNames = clip.names;
-    publicNames = clip.publicTrack ? clip.sharedNames : ReplayNames.fighters(clip);
+    this.publicNames = publicNames;
     kind = clip.kind;
     if (!known(kind)) throw new IOException("Unknown death category");
     RecordedProfile card = clip.profile;
@@ -114,8 +119,10 @@ final class ReplayDetails {
   }
 
   byte[] wrap(byte[] events, boolean shared, int budget) throws IOException {
+    ReplayClip decoded = null;
     if (shared && (targets.length > 0 || overflow.length > 0)) {
-      int remaining = ReplayCodec.decode(events).crowd.shots.size();
+      decoded = ReplayCodec.decode(events);
+      int remaining = decoded.crowd.shots.size();
       if (remaining == 0) targets = overflow = new byte[0];
       else if (remaining + overflow.length / SHOT_BYTES != targetCount) throw new IOException("Changed projectile order");
     }
@@ -129,7 +136,7 @@ final class ReplayDetails {
     byte[] piles = loot.encode(spare - timeline.length - combat.length);
     int extra = spare - timeline.length - piles.length - combat.length;
     byte[] motion = precise ? ReplayPrecision.encode(source, kind, extra) : new byte[0];
-    if (motion.length != 0 && !sameRoster(source, ReplayCodec.decode(events)))
+    if (motion.length != 0 && !sameRoster(source, decoded != null ? decoded : ReplayCodec.decode(events)))
       motion = new byte[0];
     if (reserve() == 0 && piles.length == 0 && combat.length == 0 && motion.length == 0) return events;
     int length = profile.length + timeline.length + targets.length + overflow.length + piles.length + combat.length

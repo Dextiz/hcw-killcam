@@ -8,6 +8,7 @@ import java.util.BitSet;
 import java.util.zip.DataFormatException;
 import java.util.zip.Deflater;
 import java.util.zip.Inflater;
+import lombok.AllArgsConstructor;
 import se.sandr.killcam.KillCamRuntime.ActorData;
 import se.sandr.killcam.KillCamRuntime.MotionData;
 
@@ -15,19 +16,17 @@ import se.sandr.killcam.KillCamRuntime.MotionData;
 final class ReplayPrecision {
   static final String HEADER = "HCW-Actor-Motion";
   static final int MAX_SPOTS = 3;
-  private static final int RAW_LIMIT = ReplayCrowd.MAX_SNAPSHOTS * ReplayCrowd.ACTOR_LIMIT * (7 + MAX_SPOTS * 6);
+  private static final int MAX_ACTORS = ReplayCrowd.MAX_SNAPSHOTS * ReplayCrowd.ACTOR_LIMIT;
+  private static final int ACTOR_BYTES = 7 + MAX_SPOTS * 6;
   private static final int PREFIX = 3;
 
+  @AllArgsConstructor
   static final class Spot {
     final int id, frame, height;
-    Spot(int id, int frame, int height) {
-      this.id = id;
-      this.frame = frame;
-      this.height = height;
-    }
   }
 
   static byte[] encode(ReplayClip clip, int kind, int room) {
+    if (room <= PREFIX) return new byte[0];
     int count = 0;
     boolean detailed = false, dense = false;
     for (var frame : clip.crowd.frames) {
@@ -36,8 +35,8 @@ final class ReplayPrecision {
       for (var member : frame.members)
         detailed |= member.actor.motion != null || member.actor.spots != null;
     }
-    if (!detailed || room <= PREFIX || count > ReplayCrowd.MAX_SNAPSHOTS * ReplayCrowd.ACTOR_LIMIT) return new byte[0];
-    ByteBuffer out = ByteBuffer.allocate(count * (7 + MAX_SPOTS * 6));
+    if (!detailed || count > MAX_ACTORS) return new byte[0];
+    ByteBuffer out = ByteBuffer.allocate(count * ACTOR_BYTES);
     byte[] block = new byte[Math.min(Math.min(room, 65535), out.capacity() + 128)];
     Deflater zip = new Deflater(Deflater.BEST_SPEED);
     try {
@@ -115,7 +114,7 @@ final class ReplayPrecision {
       input.position(input.position() + n);
       int count = 0;
       for (var frame : clip.crowd.frames) count += frame.members.length;
-      byte[] raw = new byte[Math.min(RAW_LIMIT, count * (7 + MAX_SPOTS * 6)) + 1];
+      byte[] raw = new byte[Math.min(MAX_ACTORS, count) * ACTOR_BYTES + 1];
       int size = decoder.inflate(raw);
       if (!decoder.finished() || decoder.getRemaining() != 0 || size >= raw.length)
         throw new IOException("Motion overflow");

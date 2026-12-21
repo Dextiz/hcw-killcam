@@ -1,6 +1,7 @@
 package se.sandr.killcam;
 
 import java.io.IOException;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.IntConsumer;
 
@@ -15,7 +16,6 @@ final class ReplayUpload {
   private final UUID id;
   private final int total;
   private byte[] bytes;
-  private ReplayNames pendingNames;
   private int kind = ReplayDetails.HCW;
   private ReplayDetails details;
   private boolean waitingForRelay, reduced;
@@ -33,30 +33,32 @@ final class ReplayUpload {
     // Let the relay negotiate optional snapshots before falling back to an older format.
     boolean wait = known == null && (clip.rich || clip.pkVictim != null || clip.availableFrom > 0 || clip.items != null);
     int limit = known != null ? known.limit : wait ? ReplayCodec.LIMIT : ReplayCodec.LEGACY_RELAY_LIMIT;
-    ReplayNames names = clip.rich && (wait || known != null && known.names) ? ReplayNames.fighters(clip) : null;
     if (clip.kind != ReplayDetails.HCW && known != null && !known.details)
       throw new IOException("Relay lacks Ironman support");
+    boolean pvp = wait || known != null && known.pvp;
+    boolean named = clip.rich && (known == null || known.names);
+    Map<String, Integer> slots = named ? ReplayCodec.pvpFighters(clip) : Map.of();
+    ReplayNames names = named ? ReplayNames.fighters(clip, slots) : null;
+    int budget = limit - (named ? names.bytes() : 0);
+    // Name slots and actors must use the same roster. A legacy time cut needs a fresh selection.
     if (known != null && !known.details) clip = ReplayCodec.previousWindow(clip);
-    ReplayDetails details = clip.rich && (wait || known != null && known.details) ? new ReplayDetails(clip) : null;
-    int budget = limit - (names == null ? 0 : names.bytes());
-    byte[] filtered = ReplayCodec.encodeForRelay(clip, wait || known != null && known.pvp, budget,
-        wait || known != null && known.rich, details);
+    ReplayDetails details = named && (known == null || known.details) ? new ReplayDetails(clip, names) : null;
+    byte[] filtered = details != null
+        ? ReplayCodec.encodeRich(clip, pvp ? slots : Map.of(), budget, details)
+        : ReplayCodec.encodeForRelay(clip, pvp, budget, wait || known != null && known.rich);
     if (known != null && !known.items) filtered = ReplayCodec.withoutItems(filtered);
     if (names != null && !wait) filtered = names.share(filtered,limit);
     ReplayUpload result = new ReplayUpload(mode, session, clip.archiveTotalLevel, filtered, wait, id);
     result.kind = clip.kind;
     result.details = details;
-    if (wait) result.pendingNames = names;
-    else if (details != null) {
-      if (!known.precision) details.omitPrecision();
-      result.addDetails(limit);
-    }
+    if (!wait && details != null) result.addDetails(known);
     return result;
   }
 
-  private void addDetails(int limit) throws IOException {
+  private void addDetails(ReplayRelay.Capabilities known) throws IOException {
     if (bytes[0] != ReplayNames.SHARED) throw new IOException("Missing seven-day agreement");
-    bytes = details.wrap(bytes,true,limit);
+    if (!known.precision) details.omitPrecision();
+    bytes = details.wrap(bytes, true, known.limit);
     details = null;
   }
 
@@ -82,10 +84,11 @@ final class ReplayUpload {
     if (known == null) return Action.WAIT;
     try {
       if (kind != ReplayDetails.HCW && !known.details) return Action.REJECTED;
+      ReplayNames names = details == null ? null : details.publicNames;
       // The first death can precede the relay handshake. Narrow the already filtered copy only.
       if (known.limit <= ReplayCodec.STANDARD_LIMIT && details != null
-          && details.needsBattle(bytes.length + pendingNames.bytes())) {
-        ReplayClip full = ReplayCodec.decode(details.wrap(pendingNames.share(bytes, ReplayCodec.LIMIT),
+          && details.needsBattle(bytes.length + names.bytes())) {
+        ReplayClip full = ReplayCodec.decode(details.wrap(names.share(bytes, ReplayCodec.LIMIT),
             true, ReplayCodec.LIMIT));
         if (full.pkVictim != null && !known.pk) return Action.REJECTED;
         bytes = ReplayCodec.standardCopy(full);
@@ -96,25 +99,18 @@ final class ReplayUpload {
           if (!known.names)
             bytes = ReplayCodec.adaptUpload(bytes, known.limit, known.rich, known.pvp, known.pk);
         }
-        details = null;
-        pendingNames = null;
-        waitingForRelay = false;
-        return bytes.length <= known.limit ? Action.SEND : Action.REJECTED;
-      }
-      boolean named = known.names && pendingNames != null;
-      if (!known.details) bytes = ReplayCodec.previousTrack(bytes);
-      int reserve = known.details && details != null ? details.reserve() : 0;
-      byte[] adapted = ReplayCodec.adaptUpload(known.items ? bytes : ReplayCodec.withoutItems(bytes),
-          known.limit - (named ? pendingNames.bytes() : 0) - reserve, known.rich, known.pvp, known.pk);
-      bytes = named ? pendingNames.share(adapted,known.limit) : adapted;
-      if (known.details && details != null) {
-        if (!known.precision) details.omitPrecision();
-        addDetails(known.limit);
+      } else {
+        boolean named = known.names && names != null;
+        if (!known.details) bytes = ReplayCodec.previousTrack(bytes);
+        int reserve = known.details && details != null ? details.reserve() : 0;
+        byte[] adapted = ReplayCodec.adaptUpload(known.items ? bytes : ReplayCodec.withoutItems(bytes),
+            known.limit - (named ? names.bytes() : 0) - reserve, known.rich, known.pvp, known.pk);
+        bytes = named ? names.share(adapted, known.limit) : adapted;
+        if (known.details && details != null) addDetails(known);
       }
       details = null;
-      pendingNames = null;
       waitingForRelay = false;
-      return Action.SEND;
+      return bytes.length <= known.limit ? Action.SEND : Action.REJECTED;
     } catch (IOException incompatible) {
       return Action.REJECTED;
     }
@@ -132,15 +128,11 @@ final class ReplayUpload {
       try {
         if (bytes.length > ReplayCodec.STANDARD_LIMIT) {
           bytes = ReplayCodec.standardCopy(ReplayCodec.decode(bytes));
-          reduced = true;
-          return Action.SEND;
-        }
-        if (bytes[0] == ReplayDetails.SHARED) {
+        } else if (bytes[0] == ReplayDetails.SHARED) {
           byte[] inner = ReplayDetails.inner(bytes);
           ReplayClip original = ReplayCodec.decode(bytes);
           // The smaller retry still contains every target from the compatible inner track.
-          if (original.crowd.shots.size() > ReplayCrowd.LEGACY_SHOTS)
-            original.crowd.shots.subList(ReplayCrowd.LEGACY_SHOTS,original.crowd.shots.size()).clear();
+          ReplayCodec.trimLegacyShots(original);
           ReplayDetails retained = new ReplayDetails(original);
           int room = budget - retained.reserve();
           ReplayNames names = original.sharedNames;

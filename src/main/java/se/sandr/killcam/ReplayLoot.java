@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.zip.DataFormatException;
 import java.util.zip.Deflater;
 import java.util.zip.Inflater;
+import lombok.AllArgsConstructor;
 
 /** One interval per visible tile/item/quantity, in the coordinates of the current replay scene. */
 final class ReplayLoot {
@@ -18,30 +19,18 @@ final class ReplayLoot {
   private static final byte[] EMPTY = new byte[0];
   final List<Drop> drops = new ArrayList<>();
 
+  @AllArgsConstructor
   static final class Stack {
     final int x, y, id;
     final long amount;
-
-    Stack(int x, int y, int id, long amount) {
-      this.x = x;
-      this.y = y;
-      this.id = id;
-      this.amount = amount;
-    }
   }
 
+  @AllArgsConstructor
   static final class Drop {
-    final int tile, id, start;
+    final int tile, id;
     final long amount;
+    final int start;
     int end;
-
-    Drop(int tile, int id, long amount, int start, int end) {
-      this.tile = tile;
-      this.id = id;
-      this.amount = amount;
-      this.start = start;
-      this.end = end;
-    }
 
     boolean visible(int time) { return start <= time && time < end; }
     int key() { return tile << 16 | id; }

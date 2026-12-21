@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import lombok.AllArgsConstructor;
 
 /** Resolve short, forward-only gaps against the cache after all recorded poses have priority. */
 final class ReplayKeyframes {
@@ -80,13 +81,10 @@ final class ReplayKeyframes {
     gaps.clear();
   }
 
+  @AllArgsConstructor
   private static final class Gap {
     final ReplayTween start;
     final CacheRequest.Pose[] segment;
-    Gap(ReplayTween start, CacheRequest.Pose[] segment) {
-      this.start = start;
-      this.segment = segment;
-    }
 
     void resolve(Map<Integer, ReplayMesh> meshes) {
       ReplayMesh base = meshes.get(start.mesh);

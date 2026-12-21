@@ -2,6 +2,8 @@ package se.sandr.killcam;
 
 import java.util.ArrayList;
 import java.util.List;
+import lombok.AccessLevel;
+import lombok.AllArgsConstructor;
 import se.sandr.killcam.KillCamRuntime.ActorData;
 
 /** Additional actors. Public member tracks contain only opaque keys. */
@@ -26,38 +28,22 @@ final class ReplayCrowd {
     frames.add(new Frame(time, visible.toArray(new Member[0])));
   }
 
+  @AllArgsConstructor
   static final class Observation {
     final int key, npc;
     final CacheRequest.Look look;
     final ActorData actor;
     final String combatant;
+    final long observedAt;
     final String localLabel;
     final int combatLevel;
-    final long observedAt;
 
     Observation(int key, int npc, CacheRequest.Look look, ActorData actor) {
       this(key, npc, look, actor, null, Long.MIN_VALUE);
     }
 
     Observation(int key, int npc, CacheRequest.Look look, ActorData actor, String combatant, long observedAt) {
-      this(key, npc, look, actor, combatant, observedAt, null);
-    }
-
-    Observation(int key, int npc, CacheRequest.Look look, ActorData actor, String combatant, long observedAt,
-        String localLabel) {
-      this(key, npc, look, actor, combatant, observedAt, localLabel, 0);
-    }
-
-    Observation(int key, int npc, CacheRequest.Look look, ActorData actor, String combatant, long observedAt,
-        String localLabel, int combatLevel) {
-      this.combatLevel = combatLevel;
-      this.localLabel = localLabel;
-      this.key = key;
-      this.npc = npc;
-      this.look = look;
-      this.actor = actor;
-      this.combatant = combatant;
-      this.observedAt = observedAt;
+      this(key, npc, look, actor, combatant, observedAt, null, 0);
     }
 
     boolean foughtBetween(long start, long end) {
@@ -65,37 +51,29 @@ final class ReplayCrowd {
     }
   }
 
+  @AllArgsConstructor
   static final class Member {
     final int key, model;
     final ActorData actor;
-
-    Member(int key, int model, ActorData actor) {
-      this.key = key;
-      this.model = model;
-      this.actor = actor;
-    }
   }
 
+  @AllArgsConstructor
   static final class Frame {
     final int time;
     final Member[] members;
-
-    Frame(int time, Member[] members) {
-      this.time = time;
-      this.members = members;
-    }
   }
 
+  @AllArgsConstructor(access = AccessLevel.PRIVATE)
   static final class Shot {
     static final int TILE = -1, LOCAL = -2;
-    final int time, effect, delay, duration, fromX, fromY, toX, toY, target;
+    final int time, effect, delay, duration, fromX, fromY, toX, toY;
     final String combatant;
+    final boolean npcShot;
+    final int target;
 
     Shot(int time, int effect, int delay, int duration, int fromX, int fromY, int toX, int toY) {
       this(time, effect, delay, duration, fromX, fromY, toX, toY, null);
     }
-
-    final boolean npcShot;
 
     Shot(int time, int effect, int delay, int duration, int fromX, int fromY, int toX, int toY, String combatant) {
       this(time, effect, delay, duration, fromX, fromY, toX, toY, combatant, false);
@@ -106,21 +84,6 @@ final class ReplayCrowd {
       this(time, effect, delay, duration, fromX, fromY, toX, toY, combatant, npcShot, TILE);
     }
 
-    private Shot(int time, int effect, int delay, int duration, int fromX, int fromY, int toX, int toY,
-        String combatant, boolean npcShot, int target) {
-      this.target = target;
-      this.time = time;
-      this.effect = effect;
-      this.delay = delay;
-      this.duration = duration;
-      this.fromX = fromX;
-      this.fromY = fromY;
-      this.toX = toX;
-      this.toY = toY;
-      this.npcShot = npcShot;
-      this.combatant = combatant;
-    }
-
     Shot at(int time) { return new Shot(time, effect, delay, duration, fromX, fromY, toX, toY, combatant, npcShot, target); }
 
     Shot tracking(int key) {
@@ -129,13 +92,7 @@ final class ReplayCrowd {
   }
 
   int frameAt(int time) {
-    int lo = 0, hi = frames.size();
-    while (lo < hi) {
-      int mid = (lo + hi) / 2;
-      if (frames.get(mid).time <= time) lo = mid + 1;
-      else hi = mid;
-    }
-    return lo - 1;
+    return ReplayClip.lastAt(frames, time, f -> f.time);
   }
 
   int playerIndex(int frame, int key) {

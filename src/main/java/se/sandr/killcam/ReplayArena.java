@@ -111,12 +111,6 @@ final class ReplayArena {
   }
 
   int frameAt(int time) {
-    int lo = 0, hi = frames.size();
-    while (lo < hi) {
-      int mid = (lo + hi) / 2;
-      if (frames.get(mid).time <= time) lo = mid + 1;
-      else hi = mid;
-    }
-    return lo - 1;
+    return ReplayClip.lastAt(frames, time, f -> f.time);
   }
 }

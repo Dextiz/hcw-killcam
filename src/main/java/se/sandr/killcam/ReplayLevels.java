@@ -5,14 +5,15 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import lombok.AllArgsConstructor;
 
 /** Recorder's skill levels in the 8 x 3 Skills tab order. No XP or other actors. */
 final class ReplayLevels {
   static final int COUNT = 24;
+  @AllArgsConstructor
   static final class State {
     final byte[] levels; // base, current
     final int total;
-    State(byte[] levels, int total) { this.levels = levels; this.total = total; }
     int base(int i) { return levels[2*i] & 255; }
     int current(int i) { return levels[2*i+1] & 255; }
   }
@@ -34,13 +35,8 @@ final class ReplayLevels {
   }
 
   State at(int time) {
-    int lo = 0, hi = times.size();
-    while (lo < hi) {
-      int mid = (lo + hi) >>> 1;
-      if (times.get(mid) <= time) lo = mid + 1;
-      else hi = mid;
-    }
-    return lo == 0 ? null : states.get(lo-1);
+    int index = ReplayClip.lastAt(times, time, Integer::intValue);
+    return index < 0 ? null : states.get(index);
   }
 
   boolean empty() { return states.isEmpty(); }

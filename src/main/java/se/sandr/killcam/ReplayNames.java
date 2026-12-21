@@ -104,8 +104,11 @@ final class ReplayNames {
 
   // Only slots already present in the filtered public track can receive a name.
   static ReplayNames fighters(ReplayClip source) {
+    return fighters(source, ReplayCodec.pvpFighters(source));
+  }
+
+  static ReplayNames fighters(ReplayClip source, Map<String, Integer> slots) {
     ReplayNames selected = new ReplayNames();
-    Map<String, Integer> slots = ReplayCodec.pvpFighters(source);
     if (slots.isEmpty()) return selected;
     source.combatants.forEach((key, fighter) -> {
       Integer slot = slots.get(fighter);
@@ -114,14 +117,18 @@ final class ReplayNames {
     return selected;
   }
 
+  private void copyVisible(ReplayClip clip, ReplayNames to) {
+    for (var frame : clip.crowd.frames)
+      for (var member : frame.members)
+        if (member.model < 0) to.remember(member.key, get(member.key));
+  }
+
   byte[] share(byte[] payload, int limit) throws IOException {
     ReplayClip publicClip = ReplayCodec.decode(payload);
     if (!publicClip.publicTrack || !ReplayCodec.validRelayPayload(publicClip) || payload[0] == SHARED)
       throw new IOException("Expected filtered public track");
     ReplayNames used = new ReplayNames();
-    for (ReplayCrowd.Frame frame : publicClip.crowd.frames)
-      for (ReplayCrowd.Member member : frame.members)
-        if (member.model < 0) used.remember(member.key, get(member.key));
+    copyVisible(publicClip, used);
     byte[] result = used.wrap(payload, SHARED, limit);
     if (result == payload) throw new IOException("Name table exceeds replay budget");
     return result;
@@ -163,9 +170,7 @@ final class ReplayNames {
     ReplayClip clip = ReplayCodec.decode(Arrays.copyOfRange(wire, in.position(), wire.length));
     if (shared) {
       if (!clip.publicTrack || !ReplayCodec.validRelayPayload(clip)) throw new IOException("Invalid shared replay");
-      for (ReplayCrowd.Frame frame : clip.crowd.frames)
-        for (ReplayCrowd.Member member : frame.members)
-          if (member.model < 0) clip.sharedNames.remember(member.key, names.get(member.key));
+      names.copyVisible(clip, clip.sharedNames);
       if (!names.labels.equals(clip.sharedNames.labels)) throw new IOException("Unmatched actor label");
     } else {
       if (clip.publicTrack) throw new IOException("Unexpected public track");

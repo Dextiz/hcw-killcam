@@ -3,20 +3,14 @@ package se.sandr.killcam;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import lombok.AllArgsConstructor;
 
 /** One immutable event card. No dependency on the client's HiscoreSkill enum in the relay. */
+@AllArgsConstructor
 final class RecordedProfile {
-  final int total, skill, level, kc, rank;
+  final int total, skill, level; // skill is the Skills tab position, or -1 if unavailable
   final String boss;
-
-  RecordedProfile(int total, int skill, int level, String boss, int kc, int rank) {
-    this.total = total;
-    this.skill = skill; // Skills tab position, or -1 if unavailable
-    this.level = level;
-    this.boss = boss;
-    this.kc = kc;
-    this.rank = rank;
-  }
+  final int kc, rank;
 
   private void validate() throws IOException {
     if (total < 1 || total > 3000 || skill < -1 || skill >= ReplayLevels.COUNT ||
