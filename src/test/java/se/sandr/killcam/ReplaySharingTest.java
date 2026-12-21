@@ -692,6 +692,25 @@ public class ReplaySharingTest {
     }
   }
 
+  @Test public void oldRelayReceivesTheSameGearAndShotsRegardlessOfHandshakeTiming() throws Exception {
+    var clip = ReplayFixture.pkClip(243);
+    clip.rich = clip.localMotion = true;
+    clip.crowd.shots.add(new ReplayCrowd.Shot(9600, 55, 0, 500, 3225, 3220, 3222, 3218, clip.pkVictim));
+    byte[] original = ReplayCodec.encodePrivate(clip);
+    var current = ReplayCodec.encodeForRelay(clip, true, ReplayCodec.STANDARD_LIMIT, true);
+    var trimmed = ReplayCodec.previousTrack(current);
+    var view = ReplayCodec.decode(trimmed);
+    assertEquals(2, view.looks.size());
+    assertEquals(2048 + 4587, view.looks.get(view.frames.get(0).look).slots[3]);
+    var victim = view.crowd.frames.get(0).members[0];
+    assertEquals(2048 + ItemID.ABYSSAL_WHIP, view.looks.get(~victim.model).slots[3]);
+    assertEquals(1, view.crowd.shots.size());
+    assertEquals(55, view.crowd.shots.get(0).effect);
+    assertArrayEquals(ReplayCodec.encodeForRelay(ReplayCodec.previousWindow(clip), true,
+        ReplayCodec.STANDARD_LIMIT, true), trimmed);
+    assertArrayEquals(original, ReplayCodec.encodePrivate(clip));
+  }
+
   @Test public void viewerSharesOwnPkOnlyAfterConfirmationAndRetriesAfterRestart() throws Exception {
     var folder = new TemporaryFolder();
     folder.create();

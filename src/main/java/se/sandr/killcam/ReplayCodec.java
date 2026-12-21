@@ -249,7 +249,9 @@ final class ReplayCodec {
     to.killer = from.killer;
     to.archiveTotalLevel = from.archiveTotalLevel;
     to.combatants.putAll(from.combatants);
-    to.looks.addAll(from.looks);
+    // Trimming before or after relay negotiation must retain the same outfits.
+    // Number only appearances still used in the shorter view, recorder first.
+    Map<Integer, Integer> looks = new HashMap<>();
     for (var map : from.sceneChanges)
       to.sceneChanges.add(new ReplayClip.Location(map.time-cut,map.plane,map.x,map.y,map.chunks));
     for (int i = 0; i < from.frames.size(); i++) {
@@ -261,7 +263,8 @@ final class ReplayCodec {
         state.hit = null;
         state.hitPlayer = -1;
       }
-      to.frames.add(new ReplayClip.Frame(Math.max(0,frame.time-cut),frame.look,state));
+      int look = shareLook(from, to, looks, frame.look);
+      to.frames.add(new ReplayClip.Frame(Math.max(0,frame.time-cut),look,state));
     }
     for (int i=0; i<from.overheads.size(); i++) {
       var f = from.overheads.get(i);
@@ -271,8 +274,15 @@ final class ReplayCodec {
     for (var f : from.arena.frames) to.arena.observe(Math.max(0,f.time-cut),f.snapshot);
     for (int i=0; i<from.crowd.frames.size(); i++) {
       var f = from.crowd.frames.get(i);
-      if (i+1 == from.crowd.frames.size() || from.crowd.frames.get(i+1).time > cut)
-        to.crowd.frames.add(new ReplayCrowd.Frame(Math.max(0,f.time-cut), f.members));
+      if (i+1 < from.crowd.frames.size() && from.crowd.frames.get(i+1).time <= cut) continue;
+      ReplayCrowd.Member[] members = f.members.clone();
+      for (int j = 0; j < members.length; j++) {
+        ReplayCrowd.Member member = members[j];
+        if (member.model >= 0) continue;
+        int look = shareLook(from, to, looks, ~member.model);
+        members[j] = new ReplayCrowd.Member(member.key, ~look, member.actor);
+      }
+      to.crowd.frames.add(new ReplayCrowd.Frame(Math.max(0,f.time-cut), members));
     }
     for (var shot : from.crowd.shots)
       if (shot.time >= cut) to.crowd.shots.add(shot.at(shot.time-cut));
