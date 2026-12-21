@@ -84,13 +84,17 @@ final class ReplayScene {
   }
 
   private void addEffect(int spot, int duration) {
-    for (int age = 0; age <= duration && effects.size() < 1024; age += ReplayMotion.EFFECT_STEP) {
+    boolean trident = ReplayTrident.projectile(spot);
+    int step = trident ? ReplayTrident.POSE_MS : ReplayMotion.EFFECT_STEP;
+    if (trident && duration > 0) duration = ReplayTrident.LOOP_MS - step;
+    for (int age = 0; age <= duration && effects.size() < 1024; age += step) {
       int key = effectKey(spot, age);
       if (effects.containsKey(key)) continue;
       CacheRequest.Effect effect = new CacheRequest.Effect();
       effect.id = -1 - effects.size();
       effect.spot = spot;
       effect.elapsed = age;
+      if (trident) effect.frame = age / step;
       effects.put(key, effect);
     }
   }
@@ -601,13 +605,17 @@ final class ReplayScene {
       int age = time - flight.start;
       if (flight.scene != scene || age < 0 || age >= flight.duration + ReplayMotion.EFFECT_STEP) continue;
       age = Math.min(age,flight.duration);
-      int step = ReplayMotion.EFFECT_STEP, at = age / step * step;
+      boolean trident = ReplayTrident.projectile(flight.spot);
+      int step = trident ? ReplayTrident.POSE_MS : ReplayMotion.EFFECT_STEP;
+      int phase = trident ? age % ReplayTrident.LOOP_MS : age;
+      int at = phase / step * step;
       ReplayMesh mesh = effectMesh(flight.spot, at);
       if (mesh == null) mesh = effectMesh(flight.spot,0);
       if (mesh == null) continue;
-      ReplayMesh next = effectMesh(flight.spot, at + step);
+      ReplayMesh next = effectMesh(flight.spot, trident ? (at + step) % ReplayTrident.LOOP_MS : at + step);
       float[] pose = flight.at(age);
-      raster.mesh(mesh, mesh.compatible(next) ? next : null, (float) (age - at) / step,
+      if (trident) ReplayTrident.alignMesh(pose);
+      raster.mesh(mesh, mesh.compatible(next) ? next : null, (float) (phase - at) / step,
           textures, pose[0], pose[1], pose[2], pose[3], pose[4]);
     }
   }

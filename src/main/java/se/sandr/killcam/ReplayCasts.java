@@ -7,7 +7,7 @@ import net.runelite.api.gameval.SpotanimID;
 import se.sandr.killcam.KillCamRuntime.ActorData;
 import se.sandr.killcam.ReplayArena.Impact;
 
-/** Connect the visible end of elemental casting animations to recorded or inferred flights. */
+/** Connect the visible casting animation to a recorded or inferred flight. */
 final class ReplayCasts {
   private ReplayCasts() {}
 
@@ -17,10 +17,13 @@ final class ReplayCasts {
         || group(id, SpotanimID.WINDBOLT_CASTING, SpotanimID.EARTHBLAST_CASTING)
         || group(id, SpotanimID.FIREWAVE_CASTING, SpotanimID.EARTHWAVE_CASTING)
         || group(id, SpotanimID.WINDSURGE_CASTING, SpotanimID.FIRESURGE_CASTING)
-        || id >= SpotanimID.WINDSURGE_CASTING_FAST && id <= SpotanimID.FIRESURGE_CASTING_FAST;
+        || id >= SpotanimID.WINDSURGE_CASTING_FAST && id <= SpotanimID.FIRESURGE_CASTING_FAST
+        || ReplayTrident.cast(id) != null;
   }
 
   private static int travel(int cast) {
+    var trident = ReplayTrident.cast(cast);
+    if (trident != null) return trident.travel;
     // The fast surge variants reuse the normal travel and impact models.
     return cast >= SpotanimID.WINDSURGE_CASTING_FAST
         ? SpotanimID.WINDSURGE_TRAVEL + 3 * (cast - SpotanimID.WINDSURGE_CASTING_FAST) : cast + 1;
@@ -30,7 +33,7 @@ final class ReplayCasts {
     return id >= first && id <= last && (id - first) % 3 == 0;
   }
 
-  private static boolean at(Impact effect, ActorData actor) {
+  static boolean at(Impact effect, ActorData actor) {
     float x = actor.motion == null ? actor.x + .5f : actor.preciseX();
     float y = actor.motion == null ? actor.y + .5f : actor.preciseY();
     return Math.abs(x * 128 - effect.x) <= 48 && Math.abs(y * 128 - effect.y) <= 48;
@@ -53,6 +56,8 @@ final class ReplayCasts {
       case AnimationID.HUMAN_CASTWAVE_STAFF:
       case AnimationID.HUMAN_CASTWAVE_WALKMERGE:
       case AnimationID.HUMAN_CASTWAVE_STAFF_WALKMERGE:
+        // A trident continues to animate after release. Sampling can skip frame 3.
+        if (ReplayTrident.cast(cast.id) != null) return cast.frame >= 3 && cast.frame <= 5;
         return cast.id >= SpotanimID.FIREWAVE_CASTING && cast.id <= SpotanimID.EARTHWAVE_CASTING && cast.frame == 13;
       case AnimationID.HUMAN_CAST_SURGE:
       case AnimationID.HUMAN_CAST_SURGE_WALKMERGE:
@@ -65,23 +70,32 @@ final class ReplayCasts {
 
   /** Place a local shot at the hand when the matching casting pose is present at launch. */
   static int fromHand(ReplayClip clip, ReplayMotion player, int time, int scene, int effect, float[] source) {
-    if (!casting(effect - 1) || time < 0 || time > clip.duration || clip.sceneAt(time) != scene) return 90;
+    boolean trident = ReplayTrident.projectile(effect);
+    int fallback = ReplayTrident.launchHeight(effect);
+    if ((!trident && !casting(effect - 1)) || time < 0 || time > clip.duration || clip.sceneAt(time) != scene)
+      return fallback;
     int index = clip.arena.frameAt(time);
-    if (index < 0) return 90;
+    if (index < 0) return fallback;
     var frame = clip.arena.frames.get(index);
-    if (time - frame.time > 400 || clip.sceneAt(frame.time) != scene) return 90;
+    if (time - frame.time > 400 || clip.sceneAt(frame.time) != scene) return fallback;
     var sample = clip.frames.get(clip.frameAt(frame.time)).state;
     for (Impact cast : frame.snapshot.impacts) {
       if (!onCaster(cast, sample.actor) || travel(cast.id) != effect) continue;
+      double angle = player.observedYaw(time, clip.frames.get(clip.frameAt(time)).state.actor) * ReplayMotion.ANGLE;
+      if (trident) {
+        // Measured centre of the casting particles in sequence 5460 at release.
+        source[0] -= (float) (12 * (Math.cos(angle) + Math.sin(angle)) / 128);
+        source[1] -= (float) (12 * (Math.cos(angle) - Math.sin(angle)) / 128);
+        return cast.height + 227;
+      }
       // Centre of the last visible cast frame for each of the three elemental models.
       boolean bolt = cast.id <= SpotanimID.EARTHBLAST_CASTING, wave = cast.id <= SpotanimID.EARTHWAVE_CASTING;
       float offset = (bolt ? 40 : wave ? 54 : 57) / 128f;
-      double angle = player.observedYaw(time, clip.frames.get(clip.frameAt(time)).state.actor) * ReplayMotion.ANGLE;
       source[0] -= (float) Math.sin(angle) * offset;
       source[1] -= (float) Math.cos(angle) * offset;
       return cast.height + (bolt ? 87 : wave ? 125 : 38);
     }
-    return 90;
+    return fallback;
   }
 
   static final class Path {
@@ -105,6 +119,13 @@ final class ReplayCasts {
       var state = clip.frames.get(clip.frameAt(frame.time)).state;
       if (!state.visible) continue;
       for (Impact cast : frame.snapshot.impacts) {
+        if (frame.time == 0 && cast.frame > 3 && ReplayTrident.cast(cast.id) != null && at(cast, state.actor)) {
+          var tail = ReplayTrident.cast(cast.id).inProgress(clip, cast);
+          if (tail == null) continue;
+          if (!recorded(clip, tail.effect, tail.start)) result.add(tail);
+          last = 0;
+          break;
+        }
         if (!releasing(cast, state.actor)) continue;
         last = frame.time;
         if (recorded(clip, travel(cast.id), last)) break;
@@ -120,12 +141,17 @@ final class ReplayCasts {
     for (var frame : clip.frames) {
       var shot = frame.state.shot;
       if (shot != null && shot.outgoing && shot.id == effect
-          && Math.abs(frame.time + shot.delay - release) <= 1100) return true;
+          && sameRelease(frame.time + shot.delay, shot.duration, release)) return true;
     }
     for (var shot : clip.crowd.shots)
       if (shot.effect == effect && shot.target != ReplayCrowd.Shot.LOCAL
-          && Math.abs(shot.time + shot.delay - release) <= 1100) return true;
+          && sameRelease(shot.time + shot.delay, shot.duration, release)) return true;
     return false;
+  }
+
+  private static boolean sameRelease(int start, int duration, int release) {
+    // At the clip boundary an existing flight can have a negative delay or be trimmed to time zero.
+    return release < 0 ? start <= 0 && start + duration > 0 : Math.abs(start - release) <= 1100;
   }
 
   private static boolean facing(ActorData caster, ActorData target) {
@@ -136,7 +162,14 @@ final class ReplayCasts {
   }
 
   private static boolean impact(int effect, int frame, Impact cast) {
-    return frame <= 5 && (effect == travel(cast.id) + 1 || effect == SpotanimID.FAILEDSPELL_IMPACT);
+    var trident = ReplayTrident.cast(cast.id);
+    int expected = trident == null ? travel(cast.id) + 1 : trident.impact;
+    return frame <= 5 && (effect == expected || effect == SpotanimID.FAILEDSPELL_IMPACT);
+  }
+
+  private static int impactHeight(Impact cast, int effect, int height) {
+    // Both trident impact meshes have their centre 144 units above their origin.
+    return ReplayTrident.cast(cast.id) == null ? height : ReplayTrident.impactHeight(effect, height);
   }
 
   private static boolean continued(ReplayArena.Frame previous, ActorData actor, Impact current) {
@@ -156,7 +189,7 @@ final class ReplayCasts {
 
   private static Path match(ReplayClip clip, ActorData caster, Impact cast, int start) {
     int scene = clip.sceneAt(start);
-    int until = Math.min(clip.duration, start + 1800);
+    int until = Math.min(clip.duration, start + (ReplayTrident.cast(cast.id) == null ? 1800 : 2100));
     var npc = clip.frames.get(clip.frameAt(start)).state.npc;
     Path match = null;
     if (npc != null && facing(caster, npc.actor)) {
@@ -171,7 +204,7 @@ final class ReplayCasts {
         for (Impact hit : f.snapshot.impacts) {
           if (f.time - start >= 60 && impact(hit.id, hit.frame, cast) && at(hit, target.actor)
               && !continued(clip.arena.frames.get(i-1), previous, hit)) {
-            match = new Path(start, f.time, cast, id, -1, hit.height);
+            match = new Path(start, f.time, cast, id, -1, impactHeight(cast, hit.id, hit.height));
             break;
           }
         }
@@ -192,7 +225,8 @@ final class ReplayCasts {
           for (var before : clip.crowd.frames.get(first).members) {
             if (before.key != target.key || before.model >= 0 || !facing(caster, before.actor)) continue;
             if (match != null && match.member != target.key) return null;
-            if (match == null) match = new Path(start, f.time, cast, -1, target.key, spot.height);
+            if (match == null) match = new Path(start, f.time, cast, -1, target.key,
+                impactHeight(cast, spot.id, spot.height));
           }
         }
       }

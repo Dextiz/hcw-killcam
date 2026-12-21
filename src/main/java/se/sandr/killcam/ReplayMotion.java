@@ -236,8 +236,9 @@ final class ReplayMotion {
       };
       float[] target = follow.apply(0);
       if (target == null) target = shot.outgoing ? other : local;
-      int height = shot.outgoing ? ReplayCasts.fromHand(clip, player, start, scene, spot, source) : 90;
-      samples = trajectory(source, target, follow, ground, duration, height, 90);
+      int height = shot.outgoing ? ReplayCasts.fromHand(clip, player, start, scene, spot, source)
+          : ReplayTrident.launchHeight(spot);
+      samples = trajectory(source, target, follow, ground, duration, height, arrival(clip, target, follow, -1));
     }
 
     Flight(ReplayClip clip, ReplayCasts.Path cast, ReplayGround ground, ReplayMotion player,
@@ -248,7 +249,7 @@ final class ReplayMotion {
       scene = clip.sceneAt(start);
       var location = clip.location(scene);
       ActorData actor = clip.frames.get(clip.frameAt(start)).state.actor;
-      float[] source = player.position(start, actor, location);
+      float[] source = player.position(Math.max(0, start), actor, location);
       int height = ReplayCasts.fromHand(clip, player, start, scene, spot, source);
       IntFunction<float[]> follow = age -> cast.member >= 0
           ? memberAt(clip, opponent, crowd, location, start + age, scene, cast.member)
@@ -277,7 +278,7 @@ final class ReplayMotion {
         follow = age -> actorAt(clip, player, location, start+age, scene, -1);
       else if (shot.target >= 0)
         follow = age -> memberAt(clip, opponent, crowd, location, start+age, scene, shot.target);
-      int height = 90;
+      int height = ReplayTrident.launchHeight(spot);
       if (shot.target >= 0 && !shot.npcShot) {
         var state = clip.frames.get(clip.frameAt(shot.time)).state;
         if (state.visible && state.actor.x == shot.fromX && state.actor.y == shot.fromY) {
@@ -292,7 +293,13 @@ final class ReplayMotion {
         float[] first = follow.apply(0);
         if (first != null) target = first;
       }
-      samples = trajectory(source, target, follow, ground, duration, height, 90);
+      samples = trajectory(source, target, follow, ground, duration, height, arrival(clip, target, follow, shot.target));
+    }
+
+    private int arrival(ReplayClip clip, float[] target, IntFunction<float[]> follow, int member) {
+      if (!ReplayTrident.projectile(spot)) return 90;
+      float[] end = follow == null ? null : follow.apply(duration);
+      return ReplayTrident.arrivalHeight(clip, spot, scene, start + duration, end == null ? target : end, member);
     }
 
     private static float[] memberAt(ReplayClip clip, ReplayMotion opponent, ReplayCrowdMotion crowd, ReplayClip.Location loc,
