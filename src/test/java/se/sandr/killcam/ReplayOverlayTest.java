@@ -140,6 +140,77 @@ public class ReplayOverlayTest {
     assertTrue(commands.isEmpty());
   }
 
+  @Test public void profileToggleHidesTabsAndResetsForTheNextReplay() {
+    for (boolean fixed : new boolean[]{true, false}) {
+      replay.setFixed(fixed);
+      size.setSize(fixed ? 765 : 1500, fixed ? 503 : 950);
+      open();
+      replay.frame(frame());
+      BufferedImage full = render();
+      Rectangle r = replay.getBounds();
+      // Locate the painted card below the title without depending on platform font metrics.
+      int left = r.x + 8, top = r.y + 5, green = Color.GREEN.getRGB();
+      while (top < r.y + 60 && full.getRGB(left, top) != green) top++;
+      while (top < r.y + 60 && full.getRGB(left, top) == green) top++;
+      int right = left;
+      while (right < r.x + r.width && full.getRGB(right, top + 2) != green) right++;
+      assertTrue(right - left > 100 && right - left < 140);
+      int inset = (int) Math.round(11.0 * (right - left) / ReplayProfileCard.WIDTH);
+      Point toggle = new Point(right - inset, top + inset);
+      Point body = new Point(left + 30, top + 48);
+      Point bag = new Point(right + 12, top + 12);
+      int expanded = full.getRGB(body.x, body.y);
+      assertNotEquals(green, expanded);
+      drag(toggle, body, 0);
+      assertEquals(expanded, render().getRGB(body.x, body.y));
+      click(toggle, 1, 0);
+      BufferedImage collapsed = render();
+      assertEquals(green, collapsed.getRGB(body.x, body.y));
+      for (int i = 0; i < 3; i++) {
+        Point tab = new Point(bag.x, bag.y + i * (ReplayItemPanel.TAB_SIZE + 2));
+        assertNotEquals(green, full.getRGB(tab.x, tab.y));
+        assertEquals(green, collapsed.getRGB(tab.x, tab.y));
+        drag(tab, body, 0);
+        assertEquals(List.of('o'), commands);
+        commands.clear();
+      }
+      click(toggle, 1, 0);
+      BufferedImage restored = render();
+      assertEquals(expanded, restored.getRGB(body.x, body.y));
+      assertEquals(full.getRGB(bag.x, bag.y), restored.getRGB(bag.x, bag.y));
+      click(toggle, 1, 0);
+      replay.end();
+      open();
+      replay.frame(frame());
+      assertEquals(expanded, render().getRGB(body.x, body.y));
+      assertTrue(commands.isEmpty());
+    }
+  }
+
+  @Test public void minimizingHidesAndRestoresTheSelectedPanel() {
+    size.setSize(1500, 950);
+    var clip = ReplayItemsTest.recorded();
+    clip.levels.observe(0, Replay12Test.stats(0, 115, 1920));
+    replay.open(1, clip);
+    replay.frame(frame());
+    render();
+    Rectangle r = replay.getBounds();
+    Point toggle = new Point(r.x + 132, r.y + 44);
+    Point content = new Point(r.x + 212, r.y + 80);
+    for (int i = 0; i < 3; i++) {
+      click(new Point(r.x + 162, r.y + 49 + i * (ReplayItemPanel.TAB_SIZE + 2)), 1, 0);
+      int panel = render().getRGB(content.x, content.y);
+      assertNotEquals(Color.GREEN.getRGB(), panel);
+      click(toggle, 1, 0);
+      assertEquals(Color.GREEN.getRGB(), render().getRGB(content.x, content.y));
+      drag(content, toggle, 0);
+      assertEquals(List.of('o'), commands);
+      commands.clear();
+      click(toggle, 1, 0);
+      assertEquals(panel, render().getRGB(content.x, content.y));
+    }
+  }
+
   @Test public void switchesBetweenItemsClosesOnSecondClickAndResetsBetweenReplays() {
     for (boolean fixed : new boolean[]{true, false}) {
       replay.setFixed(fixed);

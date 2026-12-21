@@ -214,6 +214,10 @@ final class KillCamRuntime {
         if (window == viewer && soundEnabled(config)) queueDeathSound(viewer);
       }
 
+      @Override public void historyChanged() {
+        withHistory(viewer, ReplayHistoryPanel::localChanged);
+      }
+
       @Override public void received(RecentDeaths.Death entry) {
         withHistory(viewer, panel -> panel.received(entry));
       }
@@ -412,7 +416,7 @@ final class KillCamRuntime {
       if (clan != null) for (var member : clan.getMembers())
         if (member.getName() != null) players.add(RecentDeaths.playerKey(member.getName()));
     }
-    if (selected == audience && worker == engine) worker.audience(players);
+    if (selected == audience && worker == engine && worker.audience(players)) filtersChanged();
   }
 
   private void showReplayStats(ReplayWindow viewer, int id, ReplayStats stats) {
@@ -486,7 +490,7 @@ final class KillCamRuntime {
     ReplayEngine worker = engine;
     if (worker != null) {
       worker.setRelayMode(http, mode == ReplayMode.LOCAL ? null : LIVE_RELAY, share, favorites);
-      refreshArchive();
+      filtersChanged();
       game.invokeLater(() -> {
         if (engine == worker && replayMode == mode) {
           clearCapture();
@@ -607,8 +611,8 @@ final class KillCamRuntime {
     });
   }
 
-  private void refreshArchive() {
-    withHistory(window, ReplayHistoryPanel::refreshArchive);
+  private void filtersChanged() {
+    withHistory(window, ReplayHistoryPanel::filtersChanged);
   }
 
   private void resetScene() {
@@ -719,7 +723,7 @@ final class KillCamRuntime {
         if (SwingUtilities.isEventDispatchThread()) ironOptions.refresh();
         else invokeLater(ironOptions::refresh);
       }
-      refreshArchive();
+      filtersChanged();
       return;
     }
     if (REPLAY_AREA_KEY.equals(key)) {
@@ -1558,7 +1562,8 @@ final class KillCamRuntime {
     if (worker != null) worker.setClientRevision(state == LOGGED_IN ? client.getRevision() : 0);
     if (state == LOGGED_IN || logout) {
       if (worker != null) refreshAudience(worker);
-      refreshArchive();
+      if (logout) filtersChanged();
+      else withHistory(window, ReplayHistoryPanel::refreshArchive);
     }
     if (logout || disconnect) {
       iron.reset();
@@ -1574,7 +1579,7 @@ final class KillCamRuntime {
       clearCapture();
       if (worker != null) {
         if (disconnect) worker.clearAnnouncements();
-        worker.leave(now(), DEVELOPMENT_CAPTURE && state == LOADING);
+        worker.leave(now(), state == LOADING);
       }
     } else if (state != LOGGED_IN) resetScene();
   }

@@ -479,7 +479,7 @@ public class ReplayReleaseTest {
     var http = new OkHttpClient.Builder().addInterceptor(chain -> {
       var request = chain.request();
       boolean history = request.url().queryParameter("history") != null;
-      int code = history ? (attempts.incrementAndGet() == 1 ? 503 : 200) : 204;
+      int code = history ? (attempts.incrementAndGet() <= 2 ? 503 : 200) : 204;
       return new Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
           .code(code).message("Mock").header("HCW-Cursor", "1").header(ReplayArchiveClient.HEADER, "1")
           .body(ResponseBody.create(null, new byte[0])).build();
@@ -503,7 +503,7 @@ public class ReplayReleaseTest {
             SwingUtilities.invokeAndWait(() -> {
               if (visibleText(panel, expected) == null) return;
               shown.set(true);
-              if (attempts.get() == 1) {
+              if (attempts.get() == 2) {
                 assertNotNull(visibleText(panel, "Downloaded"));
                 ((JButton)visibleText(panel, "Refresh")).doClick(0);
               }
@@ -512,7 +512,7 @@ public class ReplayReleaseTest {
           }
           assertTrue(expected, shown.get());
         }
-        assertEquals(2, attempts.get());
+        assertEquals(3, attempts.get());
       } finally {
         SwingUtilities.invokeAndWait(ref.get()::close);
       }

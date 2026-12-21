@@ -87,10 +87,12 @@ final class RecentDeaths {
     return death;
   }
 
-  synchronized void remember(Death death) {
-    if (closed) return;
-    if (deaths.size() >= CAPACITY) deaths.removeFirst();
+  // An unverified arrival can still evict a visible replay.
+  synchronized boolean remember(Death death) {
+    if (closed) return false;
+    Death evicted = deaths.size() >= CAPACITY ? deaths.removeFirst() : null;
     deaths.addLast(death);
+    return death.visible || evicted != null && evicted.visible;
   }
 
   void remember(ReplayClip clip, byte[] data, long receivedAt, long expiresAt) {

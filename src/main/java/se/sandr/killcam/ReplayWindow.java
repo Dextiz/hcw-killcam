@@ -79,7 +79,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     if (camera != null) camera.restore(location);
   }
 
-  private enum Action { NOTICE, CAMERA, PLAY, SEEK, HELP, CLOSE, MOVE, RESET, RESIZE, INVENTORY, EQUIPMENT, STATS, INSPECT, BLOCK }
+  private enum Action { NOTICE, CAMERA, PLAY, SEEK, HELP, CLOSE, MOVE, RESET, RESIZE, PROFILE, INVENTORY, EQUIPMENT, STATS, INSPECT, BLOCK }
 
   private final Supplier<Dimension> canvasSize;
   private final Controls controls;
@@ -89,7 +89,8 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
   private final Rectangle bounds = new Rectangle();
   private final Rectangle guideBounds = new Rectangle();
   private Frame displayed, spare;
-  private final Rectangle profileArea = new Rectangle(), titleArea = new Rectangle();
+  private final Rectangle titleArea = new Rectangle();
+  private ReplayProfileCard profile;
   private ReplayMenu inspection;
   private int playerCombat;
   private ReplayMenuFont menuFont;
@@ -227,21 +228,24 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
 
   private void paintProfile(Graphics2D graphics, int headerHeight) {
     itemPanel.clearBounds();
-    profileArea.setBounds(0, 0, 0, 0);
     int x = 8, y = headerHeight + 4;
     int room = layout.height - y - min(42, layout.height / 4);
     // Keep the collapsed tabs clear of the player at the centre, also in fixed mode.
     double scale = min(1.10, min((layout.width / 2. - x - 6) / (ReplayProfileCard.WIDTH + 32),
         (double) room / ReplayProfileCard.HEIGHT));
+    // Keep the restore button available if a minimized replay is resized with Stats selected.
+    if (profile.minimized && layout.width >= MIN_DRAG_WIDTH) scale = max(scale, ReplayProfileCard.MIN_SCALE);
+    else if (itemPanel.showInsteadOfCard(layout.width)) scale = 0;
     int panelX = 6;
-    if (scale >= .55 && !itemPanel.showInsteadOfCard(layout.width)) {
-      profileArea.setBounds(x, y, (int) (ReplayProfileCard.WIDTH * scale), (int) (ReplayProfileCard.HEIGHT * scale));
-      Graphics2D g = (Graphics2D) graphics.create(x, y, profileArea.width, profileArea.height);
-      ReplayProfileCard.paint(g, null, playerName, displayedProfile, displayedSkill, displayedBoss, displayedCoins,
-          bankValue, scale);
+    profile.layout(x, y, scale);
+    if (!profile.area.isEmpty()) {
+      Graphics2D g = (Graphics2D) graphics.create(x, y, profile.area.width, profile.area.height);
+      profile.paint(g, playerName, displayedProfile, displayedSkill, displayedBoss, displayedCoins,
+          bankValue, scale, over(profile.toggle));
       g.dispose();
-      panelX = x + profileArea.width + 3;
+      panelX = x + profile.area.width + 3;
     }
+    if (profile.minimized) return;
     itemPanel.time = time;
     itemPanel.paint(graphics, panelX, y,
         layout.width, layout.controls.y - 3, layout.help.x,
@@ -341,8 +345,9 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     if (itemPanel.bag.contains(x, y)) return left ? Action.INVENTORY : Action.BLOCK;
     if (itemPanel.worn.contains(x, y)) return left ? Action.EQUIPMENT : Action.BLOCK;
     if (itemPanel.panel.contains(x, y)) return Action.BLOCK;
+    if (profile.toggle.contains(x, y)) return left ? Action.PROFILE : Action.BLOCK;
     if (!right) return Action.CAMERA;
-    if (profileArea.contains(x, y) || titleArea.contains(x, y) || layout.grip.contains(x, y)) return Action.BLOCK;
+    if (profile.area.contains(x, y) || titleArea.contains(x, y) || layout.grip.contains(x, y)) return Action.BLOCK;
     return Action.INSPECT;
   }
 
@@ -461,6 +466,12 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
         break;
       case PLAY:
         if (hovered == released) command('p', 0, 0);
+        break;
+      case PROFILE:
+        if (hovered == released) {
+          profile.minimized = !profile.minimized;
+          if (profile.minimized) itemPanel.clearBounds();
+        }
         break;
       case STATS:
         if (hovered == released) itemPanel.select(3);
@@ -610,6 +621,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     String name = clip.name.replace('\u00a0', ' ').strip();
     playerName = name.isEmpty() ? "Player" : name;
     playerCombat = ReplayMenu.combat(clip.levels.at(clip.eventTime()));
+    profile = new ReplayProfileCard();
     itemPanel = new ReplayItemPanel(clip);
     displayedProfile = clip.stats;
     bankValue = LocalBankValue.label(clip.bank);
@@ -749,6 +761,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     bounds.setBounds(0, 0, 0, 0);
     guideBounds.setBounds(0, 0, 0, 0);
     displayedProfile = null;
+    profile = null;
     itemPanel = null;
     displayedSkill = displayedBoss = displayedCoins = null;
   }

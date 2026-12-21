@@ -95,6 +95,7 @@ public class ReplayChatTest {
   @Test public void aStandaloneNoticeStaysUnchangedEvenAfterTheMatchingWindow() {
     chat.announcement(client, NOTICE, 0);
     String original = log.get(0).value;
+    assertEquals("<col=803400>[HCW] " + LINE + "</col>", original);
     for (long time : new long[]{20_000, 89_999, 90_000, 90_001, 600_000}) {
       chat.expire(time);
       assertEquals(1, log.size());

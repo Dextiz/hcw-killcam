@@ -22,7 +22,7 @@ import se.sandr.killcam.ReplayCrowd.Member;
 /** Keeps the pre-death buffer until a local HCW loss has been confirmed. */
 final class ReplayRecorder {
   static final long CONFIRM_WINDOW = 60000;
-  private final Deque<Observation> history = new ArrayDeque<>();
+  private Deque<Observation> history = new ArrayDeque<>();
   private final List<ReplayClip.Location> sceneChanges = new ArrayList<>();
   private Observation marker;
   private Deque<Observation> beforeLoad;
@@ -59,6 +59,21 @@ final class ReplayRecorder {
 
     boolean sameSession(Sample other) {
       return other.world == sample.world && other.revision == sample.revision && other.name.equals(sample.name);
+    }
+
+    boolean sameMap(Sample other) {
+      ActorData a = state.actor, b = other.state.actor;
+      if (sample.plane != other.plane || Math.abs(a.x - b.x) > 24 || Math.abs(a.y - b.y) > 24) return false;
+      int[] from = sample.chunks, to = other.chunks;
+      if (from == null || to == null) return from == to;
+      // Instance templates are 5x5 windows centred on the player's current chunk.
+      int dx = (b.x >> 3) - (a.x >> 3), dy = (b.y >> 3) - (a.y >> 3);
+      if (Math.abs(dx) > 2 || Math.abs(dy) > 2 || from[12] < 0 || to[12] < 0) return false;
+      for (int i = 0; i < 25; i++) {
+        int x = i / 5 - dx, y = i % 5 - dy;
+        if (x >= 0 && x < 5 && y >= 0 && y < 5 && from[i] != to[x * 5 + y]) return false;
+      }
+      return true;
     }
 
     ReplayClip.Location location(int offset) {
@@ -107,19 +122,33 @@ final class ReplayRecorder {
     announcedVictim = announcedKiller = null;
   }
 
-  // Only for the offline dev client. Keep one short-lived reference to the pre-load
-  // buffer, never across a world hop, logout, mode or account change.
+  // Keep the fight out of reach until the first sample identifies the new scene.
   void loading(long now) {
     Observation last = history.peekLast();
-    if (marker == null && last != null && last.sample.ordinaryDev() && now - last.time <= LOAD_GRACE_MS) {
-      beforeLoad = new ArrayDeque<>(history);
+    if (marker == null && last != null && now >= last.time && now - last.time <= LOAD_GRACE_MS) {
+      beforeLoad = history;
+      history = new ArrayDeque<>();
       loadingAt = now;
-      history.clear();
     } else if (marker != null || last != null) leave(now);
   }
 
   private void expireLoad(long now) {
-    if (beforeLoad != null && now - loadingAt > LOAD_GRACE_MS) beforeLoad = null;
+    if (beforeLoad != null && now - beforeLoad.getLast().time > LOAD_GRACE_MS) {
+      beforeLoad = null;
+      holdPkHistoryUntil = 0;
+    }
+  }
+
+  private void resumeMap(long now, Sample sample) {
+    expireLoad(now);
+    if (beforeLoad == null) return;
+    Observation last = beforeLoad.getLast();
+    if (history.isEmpty() && now >= loadingAt && last.sameSession(sample)
+        && last.sample.hcw == sample.hcw && last.sample.kind == sample.kind
+        && last.sample.devCapture == sample.devCapture && last.sameMap(sample)) {
+      history = beforeLoad;
+      beforeLoad = null;
+    } else if (!last.sample.ordinaryDev()) resetCapture(); // Only offline dev can mark a death after respawn.
   }
 
   boolean localDeath(long now, int world, String name) {
@@ -131,9 +160,8 @@ final class ReplayRecorder {
         || now - last.time > LOAD_GRACE_MS) return false;
     Deque<Observation> afterLoad = null;
     if (beforeLoad != null) {
-      afterLoad = new ArrayDeque<>(history);
-      history.clear();
-      history.addAll(beforeLoad);
+      afterLoad = history;
+      history = beforeLoad;
       beforeLoad = null;
     }
     history.removeLast();
@@ -168,6 +196,7 @@ final class ReplayRecorder {
   }
 
   ReplayRecorder forkForPk(long now, Sample sample, String victim) {
+    resumeMap(now, sample);
     if (!sample.hcw || history.isEmpty()) return null;
     String key = playerKey(victim);
     if (key == null) return null;
@@ -204,9 +233,9 @@ final class ReplayRecorder {
   }
 
   private boolean sample(long now, Sample sample, String victim) {
+    resumeMap(now, sample);
     boolean normalCapture = sample.hcw || sample.devCapture || sample.kind != ReplayDetails.HCW;
     if (!normalCapture && marker == null) return false;
-    expireLoad(now);
     if (beforeLoad != null) {
       Observation prior = beforeLoad.peekLast();
       if (!sample.ordinaryDev() || !prior.sameSession(sample)) beforeLoad = null;

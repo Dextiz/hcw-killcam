@@ -10,6 +10,13 @@ Replay the last **10 seconds before** a hardcore death and **4 seconds after**. 
 
 Open **Death replays → Local Deaths** and press **Play** beside a demo. Or type `::killcamdemo` in game to cycle through Corrupted Gauntlet, Doom and Obor. Pick a specific one with `::killcamdemo cg`, `::killcamdemo doom` or `::killcamdemo obor`. The three bundled demos play locally. **Hide demos** collapses the list.
 
+## What's new in 1.2.1
+
+- **Recording** keeps the lead-up to a death or PK across a map reload when the same character returns to the same world and area within three seconds of the last recorded frame.
+- **Recent Deaths** keeps the list visible while checking for new replays. If the connection drops, the open tab retries automatically. Downloaded copies remain playable.
+- **Replay controls** let you press **−** beside the player's name to hide the profile, Inventory, Equipment and Stats. Press **+** to bring them back.
+- **HCW chat announcements** use a darker orange for better contrast on light chat backgrounds.
+
 ## What's new in 1.2.0
 
 - **Death and PK replays** use the new 10 + 4 second timeline. A PK can show damage on the opponent, including the final hit. Existing recordings keep their original timing.

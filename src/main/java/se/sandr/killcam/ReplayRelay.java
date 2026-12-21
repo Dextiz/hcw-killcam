@@ -25,7 +25,7 @@ final class ReplayRelay implements AutoCloseable {
   static final String MAX_PAYLOAD = "HCW-Max-Payload";
   private static final long TEMPORARY_ERROR_DELAY_MS = 5_000;
   private static final int MAX_UPLOADS = 8;
-  private final OkHttpClient http;
+  private final OkHttpClient http, reads;
   private final HttpUrl endpoint;
   final ReplayArchiveClient archive;
   // Keep the original arrival order and times while decoding is paused.
@@ -169,7 +169,9 @@ final class ReplayRelay implements AutoCloseable {
     this.http = http.newBuilder().cookieJar(CookieJar.NO_COOKIES).followRedirects(false).followSslRedirects(false)
         .readTimeout(25, TimeUnit.SECONDS).retryOnConnectionFailure(false).build();
     this.endpoint = endpoint;
-    archive = new ReplayArchiveClient(this.http, endpoint);
+    // Allow OkHttp to replace a stale pooled connection only for idempotent reads.
+    reads = this.http.newBuilder().retryOnConnectionFailure(true).build();
+    archive = new ReplayArchiveClient(reads, endpoint);
     loopback = "127.0.0.1".equals(endpoint.host());
   }
 
@@ -200,7 +202,7 @@ final class ReplayRelay implements AutoCloseable {
     Request.Builder reader = request(url, sources).header(PVP, "1").header(PK, "1");
     if (notices) reader.header(HcwNotice.HEADER, "1");
     else if (publisher != null) reader.header(HcwNotice.HEADER, HcwNotice.OFFER);
-    listening = http.newCall(reader.build());
+    listening = reads.newCall(reader.build());
     listening.enqueue(new Callback() {
       @Override public void onFailure(Call call, IOException e) {
         reportFailure(call, e.getClass().getSimpleName() + ": " + e.getMessage());

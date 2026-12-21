@@ -95,7 +95,7 @@ final class ReplayChat {
         row = candidate;
       }
     }
-    String message = "<col=ef6b15>[HCW] " + notice.text + "</col>";
+    String message = "<col=803400>[HCW] " + notice.text + "</col>";
     if (row == null) row = add(client, key, message);
     if (row == null) return;
     row.announcement = message;

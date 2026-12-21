@@ -81,6 +81,7 @@ final class ReplayArchiveClient implements AutoCloseable {
 
   static List<Entry> parsePage(byte[] bytes, Order order, Entry before) throws IOException {
     List<Entry> entries = new ArrayList<>();
+    Set<Long> ids = new HashSet<>();
     long lastId = before == null ? Long.MAX_VALUE : before.id;
     long lastRank = before == null ? Long.MAX_VALUE : before.rank(order);
     try {
@@ -90,7 +91,7 @@ final class ReplayArchiveClient implements AutoCloseable {
         long id = Long.parseLong(field[0]), at = Long.parseLong(field[1]);
         int revision = Integer.parseInt(field[2]), total = Integer.parseInt(field[5]);
         long bank = Long.parseLong(field[6]);
-        if (id <= 0 || at <= 0 || at > Long.MAX_VALUE - RETENTION_MS
+        if (id <= 0 || !ids.add(id) || at <= 0 || at > Long.MAX_VALUE - RETENTION_MS
             || revision < 1 || revision > 65535 || !("1".equals(field[3]) || "0".equals(field[3]))
             || total < 0 || total > 3000 || bank < -1 || !PLAYER.matcher(field[4]).matches()) {
           throw new IOException("Invalid history entry");
@@ -141,6 +142,15 @@ final class ReplayArchiveClient implements AutoCloseable {
     });
   }
 
+  static final class TemporaryFailure extends IOException {
+    final int minimumDelay;
+    TemporaryFailure(IOException cause) { this(cause, 0); }
+    TemporaryFailure(IOException cause, int minimumDelay) {
+      super(cause);
+      this.minimumDelay = minimumDelay;
+    }
+  }
+
   private synchronized CompletableFuture<byte[]> get(HttpUrl url, int limit) {
     if (closed) return CompletableFuture.failedFuture(new IOException("History disconnected"));
     var result = new CompletableFuture<byte[]>();
@@ -148,17 +158,30 @@ final class ReplayArchiveClient implements AutoCloseable {
     requests.add(call);
     call.enqueue(new Callback() {
       @Override public void onFailure(Call failed, IOException error) {
-        complete(failed, result, null, error);
+        complete(failed, result, null, new TemporaryFailure(error));
       }
 
       @Override public void onResponse(Call received, Response response) {
         try (Response value = response) {
           ResponseBody body = value.body();
+          int code = value.code();
+          if (code == 408 || code >= 500 && code < 600) {
+            String seconds = value.header("Retry-After", "0");
+            // Leave nonnumeric or out-of-range server deadlines to a manual refresh.
+            if (seconds.matches("[0-9]{1,6}"))
+              throw new TemporaryFailure(new IOException("History unavailable: HTTP " + code),
+                  Integer.parseInt(seconds) * 1000);
+          }
           if (!url.equals(value.request().url()) || value.code() != 200
               || !"1".equals(value.header(HEADER)) || body == null || body.contentLength() > limit) {
             throw new IOException("History unavailable: HTTP " + value.code());
           }
-          byte[] bytes = body.byteStream().readNBytes(limit + 1);
+          byte[] bytes;
+          try {
+            bytes = body.byteStream().readNBytes(limit + 1);
+          } catch (IOException interrupted) {
+            throw new TemporaryFailure(interrupted);
+          }
           if (bytes.length > limit) throw new IOException("History response too large");
           complete(received, result, bytes, null);
         } catch (IOException e) {
