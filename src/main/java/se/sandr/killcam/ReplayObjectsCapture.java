@@ -1,5 +1,7 @@
 package se.sandr.killcam;
 
+import static se.sandr.killcam.ReplayArena.MAX_PROPS;
+
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.HashMap;
@@ -9,6 +11,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import lombok.RequiredArgsConstructor;
 import net.runelite.api.Animation;
 import net.runelite.api.Client;
 import net.runelite.api.DecorativeObject;
@@ -102,7 +105,7 @@ final class ReplayObjectsCapture {
       Part part = probes.get(i);
       if (part.startedAnimating()) {
         track(part.key);
-        if (tracked.size() == ReplayArena.MAX_PROPS) break;
+        if (tracked.size() == MAX_PROPS) break;
       }
     }
     if (count != tracked.size()) indexParts();
@@ -127,7 +130,7 @@ final class ReplayObjectsCapture {
   private void indexParts() {
     probes.clear();
     watched.clear();
-    if (tracked.size() < ReplayArena.MAX_PROPS) {
+    if (tracked.size() < MAX_PROPS) {
       for (Map.Entry<PropKey, List<Part>> entry : nearby.entrySet()) {
         if (!tracked.contains(entry.getKey())) {
           List<Part> parts = entry.getValue();
@@ -138,11 +141,8 @@ final class ReplayObjectsCapture {
     for (PropKey key : tracked) {
       List<Part> parts = nearby.get(key);
       if (parts == null) watched.add(new Part(key, null, 0, 0));
-      else for (Part part : parts) {
-        watched.add(part);
-        if (watched.size() == ReplayArena.MAX_PROPS) return;
-      }
-      if (watched.size() == ReplayArena.MAX_PROPS) return;
+      else for (int i = 0; i < parts.size() && watched.size() < MAX_PROPS; i++) watched.add(parts.get(i));
+      if (watched.size() == MAX_PROPS) return;
     }
   }
 
@@ -179,7 +179,7 @@ final class ReplayObjectsCapture {
   }
 
   private void track(PropKey key) {
-    if (tracked.size() < ReplayArena.MAX_PROPS) tracked.add(key);
+    if (tracked.size() < MAX_PROPS) tracked.add(key);
   }
 
   private static boolean near(WorldPoint center, PropKey key) {
@@ -247,17 +247,11 @@ final class ReplayObjectsCapture {
     result.put(key, twoParts ? List.of(first, new Part(key, object, 1, (yaw + 512) & 2047)) : List.of(first));
   }
 
+  @RequiredArgsConstructor
   private static final class Part {
     final PropKey key;
     final TileObject object;
     final int part, yaw;
-
-    Part(PropKey key, TileObject object, int part, int yaw) {
-      this.key = key;
-      this.object = object;
-      this.part = part;
-      this.yaw = yaw;
-    }
 
     private Class<?> staticType;
 

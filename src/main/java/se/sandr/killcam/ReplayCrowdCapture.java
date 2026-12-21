@@ -2,6 +2,7 @@ package se.sandr.killcam;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -14,6 +15,9 @@ import net.runelite.api.coords.WorldArea;
 import net.runelite.api.coords.WorldPoint;
 import net.runelite.api.gameval.NpcID;
 import net.runelite.api.gameval.SpotanimID;
+import se.sandr.killcam.ReplayCrowd.Observation;
+import se.sandr.killcam.ReplayCrowd.Shot;
+import se.sandr.killcam.ReplayPrecision.Spot;
 
 /** Samples only actors near the local player, using short-lived identities within the current scene. */
 final class ReplayCrowdCapture {
@@ -32,7 +36,7 @@ final class ReplayCrowdCapture {
   private Player projectileFighter;
   private int nextKey;
   private long nextSample, nextRoster;
-  private ReplayCrowd.Observation[] snapshot = new ReplayCrowd.Observation[0];
+  private Observation[] snapshot = new Observation[0];
 
   void reset() {
     keys.clear();
@@ -46,7 +50,7 @@ final class ReplayCrowdCapture {
     pinned = null;
     projectileFighter = null;
     nextSample = nextRoster = 0;
-    snapshot = new ReplayCrowd.Observation[0];
+    snapshot = new Observation[0];
   }
 
   boolean needsSample(long now) { return !actors.isEmpty() && now >= nextSample; }
@@ -64,11 +68,11 @@ final class ReplayCrowdCapture {
     return true;
   }
 
-  ReplayCrowd.Observation[] sample(Player local, NPC primary, long now) {
+  Observation[] sample(Player local, NPC primary, long now) {
     return sample(local, primary, now, Integer.MAX_VALUE);
   }
 
-  ReplayCrowd.Observation[] sample(Player local, NPC primary, long now, int cycle) {
+  Observation[] sample(Player local, NPC primary, long now, int cycle) {
     return sample(local, primary, now, cycle, null);
   }
 
@@ -80,17 +84,26 @@ final class ReplayCrowdCapture {
 
   boolean recentlyFought(Player target, long now) {
     Long last = lastCombat.get(target);
-    return last != null && now >= last && now - last <= ReplayClip.BEFORE;
+    return last != null && now >= last && now - last <= ReplayClip.BEFORE && target.getWorldView() == view;
   }
 
-  int playerTarget(Player player, ReplayCrowd.Observation[] observed) {
+  // A combatant may leave the visible roster before ActorDeath arrives.
+  // Retain identity only within this scene, bounded to two full player rosters.
+  private void markCombat(Player target, long now) {
+    if (lastCombat.size() >= 2 * ReplayCrowd.PLAYER_LIMIT && !lastCombat.containsKey(target)) {
+      lastCombat.values().remove(Collections.min(lastCombat.values()));
+    }
+    lastCombat.put(target, now);
+  }
+
+  int playerTarget(Player player, Observation[] observed) {
     int id = key(player);
     if (id >= 0) for (var member : observed)
       if (member.key == id && member.look != null) return id;
     return -1;
   }
 
-  ReplayCrowd.Observation[] sample(Player local, NPC primary, long now, int cycle, Player hitByLocal) {
+  Observation[] sample(Player local, NPC primary, long now, int cycle, Player hitByLocal) {
     WorldPoint position = local.getWorldLocation();
     ensureScene(local, position);
     // Melee and instant attacks need no projectile. A personal hitsplat is combat evidence
@@ -106,12 +119,12 @@ final class ReplayCrowdCapture {
     if (now >= nextRoster) {
       view = local.getWorldView();
       center = position;
-      updateRoster(local, primary);
+      updateRoster(local, primary, now);
       nextRoster = now + 1200;
     }
     if (now < nextSample && (projectileFighter == null || markFighter(now))) return snapshot;
     nextSample = now + ReplayCrowd.SAMPLE_MS;
-    List<ReplayCrowd.Observation> observed = new ArrayList<>(actors.size());
+    List<Observation> observed = new ArrayList<>(actors.size());
     for (Actor actor : actors) {
       if (!near(actor, position, RANGE) || actor.getWorldView() != view) continue;
       CacheRequest.Look look = null;
@@ -137,15 +150,15 @@ final class ReplayCrowdCapture {
             || local.getInteracting() == player && local.getAnimation() >= 0;
         if (player == projectileFighter || targeting && (player.getHealthRatio() >= 0 || local.getHealthRatio() >= 0))
           combatant = label;
-        if (combatant != null) lastCombat.put(player, now);
+        if (combatant != null) markCombat(player, now);
       }
       var data = KillCamRuntime.ActorData.from(actor, actor instanceof Player);
       if (actor instanceof Player) data.spots = effects(actor, cycle);
-      observed.add(new ReplayCrowd.Observation(keys.get(actor), npc, look, data,
+      observed.add(new Observation(keys.get(actor), npc, look, data,
           combatant, now, label, combatLevel));
     }
     projectileFighter = null;
-    snapshot = observed.toArray(new ReplayCrowd.Observation[0]);
+    snapshot = observed.toArray(new Observation[0]);
     return snapshot;
   }
 
@@ -156,10 +169,10 @@ final class ReplayCrowdCapture {
     for (int i = 0; i < snapshot.length; i++) {
       var old = snapshot[i];
       if (old.key != fighter || old.look == null) continue;
-      lastCombat.put(projectileFighter, now);
+      markCombat(projectileFighter, now);
       if (old.observedAt != now || old.combatant == null) {
         snapshot = snapshot.clone();
-        snapshot[i] = new ReplayCrowd.Observation(fighter, old.npc, old.look, old.actor,
+        snapshot[i] = new Observation(fighter, old.npc, old.look, old.actor,
             old.localLabel, now, old.localLabel, old.combatLevel);
       }
       projectileFighter = null;
@@ -168,21 +181,21 @@ final class ReplayCrowdCapture {
     return false;
   }
 
-  private static ReplayPrecision.Spot[] effects(Actor actor, int cycle) {
+  private static Spot[] effects(Actor actor, int cycle) {
     var effects = actor.getSpotAnims();
     if (effects == null) return null;
-    List<ReplayPrecision.Spot> active = null;
+    List<Spot> active = null;
     for (net.runelite.api.ActorSpotAnim spot : effects) {
       if (spot.getStartCycle() > cycle || spot.getId() < 0 || spot.getId() > 65535 || spot.getFrame() < 0 || spot.getFrame() > 65535
           || spot.getHeight() < -4096 || spot.getHeight() > 4096) continue;
       if (active == null) active = new ArrayList<>(ReplayPrecision.MAX_SPOTS);
-      active.add(new ReplayPrecision.Spot(spot.getId(), spot.getFrame(), spot.getHeight()));
+      active.add(new Spot(spot.getId(), spot.getFrame(), spot.getHeight()));
       if (active.size() == ReplayPrecision.MAX_SPOTS) break;
     }
-    return active == null ? null : active.toArray(new ReplayPrecision.Spot[0]);
+    return active == null ? null : active.toArray(new Spot[0]);
   }
 
-  private void updateRoster(Player local, NPC primary) {
+  private void updateRoster(Player local, NPC primary, long now) {
     actors.clear();
     if (view != null) {
       for (NPC npc : view.npcs()) {
@@ -209,7 +222,7 @@ final class ReplayCrowdCapture {
     keys.clear();
     keys.putAll(active);
     looks.keySet().removeIf(player -> !keys.containsKey(player));
-    lastCombat.keySet().removeIf(player -> !keys.containsKey(player));
+    lastCombat.values().removeIf(time -> now < time || now - time > ReplayClip.BEFORE);
     labels.keySet().removeIf(player -> !keys.containsKey(player));
   }
 
@@ -290,11 +303,11 @@ final class ReplayCrowdCapture {
     return local;
   }
 
-  ReplayCrowd.Shot shot(Projectile projectile, Player local, int cycle) {
+  Shot shot(Projectile projectile, Player local, int cycle) {
     return shot(projectile, local, cycle, shooter(projectile, local));
   }
 
-  ReplayCrowd.Shot shot(Projectile projectile, Player local, int cycle, Actor source) {
+  Shot shot(Projectile projectile, Player local, int cycle, Actor source) {
     Actor target = projectile.getTargetActor();
     boolean bossEffect = zulrahEffect(projectile.getId()) && (target == null || target == local);
     boolean involved = source == local || target == local || keys.containsKey(source) || keys.containsKey(target);
@@ -321,14 +334,14 @@ final class ReplayCrowdCapture {
       if (!keys.containsKey(other)) nextRoster = nextSample = 0;
     }
     String combatant = other instanceof Player ? ((Player) other).getName() : null;
-    int tracking = ReplayCrowd.Shot.TILE;
-    if (target == local) tracking = ReplayCrowd.Shot.LOCAL;
+    int tracking = Shot.TILE;
+    if (target == local) tracking = Shot.LOCAL;
     else if (target != null) {
       // The first shot may arrive before the next roster sample. Use the same scene-local slot.
       if (target == projectileFighter && !keys.containsKey(target)) keys.put(target, nextKey++ & 65535);
       tracking = key(target);
     }
-    return new ReplayCrowd.Shot(0, effect, delay, duration, from.getX(), from.getY(), to.getX(), to.getY(),
+    return new Shot(0, effect, delay, duration, from.getX(), from.getY(), to.getX(), to.getY(),
         combatant, npcShot).tracking(tracking);
   }
 }

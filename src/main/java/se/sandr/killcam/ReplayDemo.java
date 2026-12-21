@@ -33,11 +33,7 @@ enum ReplayDemo {
     return load(command,cacheRevision);
   }
 
-  static ReplayClip loadBattle(int cacheRevision) throws IOException {
-    return load("battle",cacheRevision);
-  }
-
-  private static ReplayClip load(String command, int cacheRevision) throws IOException {
+  static ReplayClip load(String command, int cacheRevision) throws IOException {
     try (InputStream input = ReplayDemo.class.getResourceAsStream(command + "-demo.hcw")) {
       if (input == null) throw new IOException("Bundled replay is missing: " + command);
       ReplayClip clip = ReplayCodec.decode(input.readNBytes(ReplayCodec.LOCAL_LIMIT + 1));
