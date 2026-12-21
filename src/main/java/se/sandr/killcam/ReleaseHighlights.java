@@ -46,7 +46,7 @@ final class ReleaseHighlights extends JPanel {
     grid.add(item(icon(ICONS + "hiscore/hardcore_ironman.png"), "HCIM & HCGIM", "Opt in via Normal Worlds."));
     grid.add(item(icon(ICONS + "barbarianassault/clock.png"), "10s before, 4s after", "For deaths and PKs."));
     grid.add(item(icon(ICONS + "config/star_on.png"), "Recent Deaths", "7 days. Star to keep."));
-    grid.add(item(ReplayCamera.icon(), "Click to play", "Use chat or the camera."));
+    grid.add(item(ReplayCamera.icon(), "Camera icon", "Appears for new replays."));
     grid.add(item(icon(ICONS + "loottracker/panel_icon.png"), "Stats & loot", "See skills and drops."));
     grid.add(item(icon("/skill_icons/attack.png"), "Combat fixes", "Shots follow targets."));
     add(grid, BorderLayout.CENTER);

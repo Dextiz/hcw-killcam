@@ -735,10 +735,20 @@ final class KillCamRuntime {
     net.runelite.api.Point mouse = client.getMouseCanvasPosition();
     int x = mouse.getX(), y = mouse.getY();
     if (!chat.getBounds().contains(x, y)) return;
-    for (Widget line : chat.getDynamicChildren()) {
-      if (line == null || line.isHidden() || line.getIndex() % 4 != 1
-          || !line.getBounds().contains(x, y)) continue;
-      var linked = replayChat.match(line.getText(), now());
+    // ChatBuilder uses four dynamic children per row. A game message is all in
+    // the first child (script 199). Player chat uses both sender and body (203).
+    Widget[] parts = chat.getChildren();
+    if (parts == null) return;
+    for (int i = 0; i < parts.length; i += 4) {
+      Widget first = parts[i], second = i + 1 < parts.length ? parts[i + 1] : null;
+      boolean hasBody = second != null && !second.isHidden();
+      Widget line = hasBody ? second : first;
+      if (line == null || (!hasBody && line.isHidden()) || !line.getBounds().contains(x, y)) continue;
+      // Don't offer a menu action on a player's copy of a real link.
+      if (hasBody && first != null && !first.isHidden() && !DeathBroadcast.plain(first.getText()).isBlank()) return;
+      String text = line.getText();
+      if (text == null || (!text.contains("Click") && !text.contains("killed"))) return;
+      var linked = replayChat.match(text, now());
       if (linked != null) {
         client.getMenu().createMenuEntry(-1)
             .setOption("Play Kill Cam")
@@ -751,9 +761,9 @@ final class KillCamRuntime {
       }
       var messages = client.getChatLineMap();
       int revision = client.getRevision();
-      RecentDeaths.Death death = DeathBroadcast.matching(line.getText(),
+      RecentDeaths.Death death = DeathBroadcast.matching(text,
           messages.get(ChatMessageType.BROADCAST.getType()), worker, revision);
-      if (death == null) death = DeathBroadcast.matching(line.getText(),
+      if (death == null) death = DeathBroadcast.matching(text,
           messages.get(ChatMessageType.GAMEMESSAGE.getType()), worker, revision);
       if (death != null) {
         var id = death.id;

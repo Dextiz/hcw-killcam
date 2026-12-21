@@ -145,6 +145,20 @@ public class ReplayChatTest {
     assertEquals("Unrelated game message",log.get(1).value);
   }
 
+  @Test public void formattingCanChangeButARecycledOrReplacedNodeCannotPlay() {
+    var entry = entry(1200,false);
+    chat.ready(client,entry);
+    var row = log.get(0);
+    String link = row.value;
+    row.value = link.replace("0088cc","00ffff").replace(' ', '\u00a0');
+    assertEquals(entry.id, chat.match("[17:09:10] " + row.value, 3000));
+    row.value = "Another message";
+    assertNull(chat.match(link, 3000));
+    row.id++;
+    row.value = link;
+    assertNull(chat.match(link, 3000));
+  }
+
   @Test public void burstOfDuplicatesForBothPerspectivesLeavesOneClickableRow() {
     var first = entry(5000, false);
     for (int i=0; i<100; i++) {

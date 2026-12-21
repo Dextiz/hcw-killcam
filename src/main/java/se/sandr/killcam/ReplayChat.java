@@ -20,6 +20,7 @@ final class ReplayChat {
     final MessageNode node;
     final int nodeId;
     String message;
+    String plain;
     String announcement;
     long broadcast, created;
     UUID id;
@@ -33,6 +34,7 @@ final class ReplayChat {
       this.node = node;
       this.nodeId = node.getId();
       this.message = message;
+      this.plain = DeathBroadcast.plain(message);
     }
 
     boolean present() {
@@ -44,6 +46,7 @@ final class ReplayChat {
       if (message.equals(node.getRuneLiteFormatMessage())) node.setRuneLiteFormatMessage(replacement);
       node.setValue(replacement);
       message = replacement;
+      plain = DeathBroadcast.plain(replacement);
       client.refreshChat();
     }
 
@@ -130,11 +133,16 @@ final class ReplayChat {
   }
 
   UUID match(String rendered, long now) {
-    if (rows.isEmpty() || rendered == null || !rendered.contains("Click to play")) return null;
+    if (rows.isEmpty() || rendered == null || !rendered.contains("Click")) return null;
     String plain = DeathBroadcast.plain(rendered);
-    for (Row row : rows)
-      if (row.id != null && row.expires > now && row.present()
-          && DeathBroadcast.plain(row.message).equals(plain)) return row.id;
+    if (!plain.endsWith("Click to play")) return null;
+    for (Row row : rows) {
+      if (row.id == null || row.expires <= now || !row.plain.equals(plain) || row.node.getId() != row.nodeId) continue;
+      // Other chat plugins can recolour a node without changing what it says.
+      // Keep the stricter raw check in update() before writing to any node.
+      String value = row.node.getValue();
+      if (row.message.equals(value) || plain.equals(DeathBroadcast.plain(value))) return row.id;
+    }
     return null;
   }
 

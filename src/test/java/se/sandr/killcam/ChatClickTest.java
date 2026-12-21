@@ -3,6 +3,8 @@ package se.sandr.killcam;
 import java.awt.Rectangle;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -10,6 +12,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import net.runelite.api.ChatLineBuffer;
 import net.runelite.api.ChatMessageType;
 import net.runelite.api.Client;
 import net.runelite.api.Menu;
@@ -18,7 +21,9 @@ import net.runelite.api.MenuEntry;
 import net.runelite.api.MessageNode;
 import net.runelite.api.Point;
 import net.runelite.api.events.PostMenuSort;
+import net.runelite.api.gameval.InterfaceID;
 import net.runelite.api.widgets.Widget;
+import net.runelite.client.eventbus.EventBus;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -63,10 +68,38 @@ public class ChatClickTest {
   private static final class ChatBox {
     private String text;
     private int rows;
+    private int textSlot;
+    private boolean hidden, withSender, formatted;
+    private String rendered;
+    private final Map<Integer, ChatLineBuffer> messages = new HashMap<>();
+    private final EventBus events = new EventBus(error -> { throw new AssertionError(error); });
+
+    ReplayChat attach(ReplayEngine engine) throws Exception {
+      var runtime = new KillCamRuntime();
+      var field = KillCamRuntime.class.getDeclaredField("engine");
+      field.setAccessible(true);
+      field.set(runtime, engine);
+      var api = KillCamRuntime.class.getDeclaredField("client");
+      api.setAccessible(true);
+      api.set(runtime, client);
+      var config = KillCamRuntime.class.getDeclaredField("config");
+      config.setAccessible(true);
+      config.set(runtime, new KillCamConfig() {});
+      var chatField = KillCamRuntime.class.getDeclaredField("replayChat");
+      chatField.setAccessible(true);
+      events.register(runtime);
+      return (ReplayChat)chatField.get(runtime);
+    }
+
+    void hover() {
+      action = null;
+      events.post(new PostMenuSort());
+    }
     private Point cursor = new Point(35, 90);
     private Consumer<MenuEntry> action;
     private final MenuEntry entry = mock(MenuEntry.class, this::configure);
     private final Menu menu = mock(Menu.class, (p, method, args) -> {
+      if ("getMenuEntries".equals(method.getName())) return new MenuEntry[0];
       assertEquals("createMenuEntry", method.getName());
       assertEquals(-1, args[0]);
       return entry;
@@ -78,7 +111,10 @@ public class ChatClickTest {
         case "setOption": assertEquals("Play Kill Cam", args[0]); break;
         case "setType": assertEquals(MenuAction.RUNELITE, args[0]); break;
         case "setForceLeftClick": assertEquals(true, args[0]); break;
-        case "onClick": action = (Consumer<MenuEntry>)args[0]; break;
+        case "onClick":
+          assertNull("Only one entry per row", action);
+          action = (Consumer<MenuEntry>)args[0];
+          break;
         default: throw new AssertionError(method.getName());
       }
       return proxy;
@@ -86,26 +122,47 @@ public class ChatClickTest {
 
     private final Widget message = mock(Widget.class, (p, method, args) -> {
       switch (method.getName()) {
-        case "getIndex": return 5;
-        case "isHidden": return false;
-        case "getBounds": return new Rectangle(0, 10, 500, 20);
-        case "getText": return "[17:42:11] " + text;
+        case "getIndex": return 4 + textSlot;
+        case "isHidden": return hidden;
+        case "getBounds": return new Rectangle(3, 10, 497, 28);
+        case "getText":
+          if (rendered != null) return rendered;
+          return "[17:42:11] " + (formatted ? text.replace(' ', '\u00a0') : text);
         default: throw new AssertionError(method.getName());
       }
     });
+    private final Widget sender = mock(Widget.class, (p, method, args) -> {
+      switch (method.getName()) {
+        case "getIndex": return textSlot == 0 ? 5 : 4;
+        case "isHidden": return !withSender;
+        case "getBounds": return new Rectangle(3, 10, 497, 28);
+        case "getText": return withSender ? "Another player:" : "";
+        default: throw new AssertionError(method.getName());
+      }
+    });
+    private Widget[] parts() {
+      // Game messages occupy 4*n, with 4*n+1 hidden. A player line has both a sender and a body.
+      Widget[] cells = new Widget[8];
+      cells[textSlot == 0 ? 5 : 4] = sender;
+      cells[4 + textSlot] = message;
+      return cells;
+    }
     private final Widget chat = mock(Widget.class, (p, method, args) -> {
       switch (method.getName()) {
         case "isHidden": return false;
         case "getBounds": return new Rectangle(0, 0, 500, 100);
-        case "getDynamicChildren": return new Widget[]{null, message};
+        case "getChildren":
+        case "getDynamicChildren": return parts();
         default: throw new AssertionError(method.getName());
       }
     });
     private final Client client = mock(Client.class, (p, method, args) -> {
       switch (method.getName()) {
-        case "getWidget": return chat;
+        case "getWidget": assertEquals(InterfaceID.Chatbox.SCROLLAREA, args[0]); return chat;
         case "getMouseCanvasPosition": return cursor;
         case "getMenu": return menu;
+        case "getRevision": return 243;
+        case "getChatLineMap": return messages;
         case "refreshChat": return null;
         case "addChatMessage":
           rows++;
@@ -130,6 +187,18 @@ public class ChatClickTest {
     clickReceivedReplay(false, false);
   }
 
+  @Test public void secondTextSlotStillWorksWhenTheFirstIsHidden() throws Exception {
+    var box = new ChatBox();
+    box.textSlot = 1;
+    clickReceivedReplay(false, false, box);
+  }
+
+  @Test public void clickWorksWithNonBreakingSpacesOnBothLinesOfAWrappedAnnouncement() throws Exception {
+    var box = new ChatBox();
+    box.formatted = true;
+    clickReceivedReplay(true, false, box);
+  }
+
   @Test public void lateReplayMakesTheExistingNoticePlayableAfterTheWait() throws Exception {
     clickReceivedReplay(true, false);
   }
@@ -139,8 +208,10 @@ public class ChatClickTest {
   }
 
   private void clickReceivedReplay(boolean merged, boolean replayFirst) throws Exception {
-    var runtime = new KillCamRuntime();
-    var box = new ChatBox();
+    clickReceivedReplay(merged, replayFirst, new ChatBox());
+  }
+
+  private void clickReceivedReplay(boolean merged, boolean replayFirst, ChatBox box) throws Exception {
     try (var engine = new ReplayEngine(listener)) {
       engine.setClientRevision(243);
       engine.display(KillCamConfig.Display.NONE);
@@ -154,15 +225,7 @@ public class ChatClickTest {
       assertEquals(0, sounds.get());
       assertNull(opened.get());
 
-      var field = KillCamRuntime.class.getDeclaredField("engine");
-      field.setAccessible(true);
-      field.set(runtime, engine);
-      var client = KillCamRuntime.class.getDeclaredField("client");
-      client.setAccessible(true);
-      client.set(runtime, box.client);
-      var chat = KillCamRuntime.class.getDeclaredField("replayChat");
-      chat.setAccessible(true);
-      ReplayChat rows = (ReplayChat)chat.get(runtime);
+      ReplayChat rows = box.attach(engine);
       if (merged) {
         int time = (int)(death.receivedAt / 1000);
         var notice = HcwNotice.parse("HCW Demo(975) was killed in Varlamore.", time);
@@ -179,15 +242,76 @@ public class ChatClickTest {
       assertEquals(merged, box.text.contains("Varlamore"));
       assertTrue(box.text.contains("Click to play"));
 
-      runtime.onPostMenuSort(new PostMenuSort());
+      box.hover();
       assertNull("Mouse is over another line", box.action);
-      box.cursor = new Point(35, 15);
-      runtime.onPostMenuSort(new PostMenuSort());
-      assertNotNull(box.action);
+      box.cursor = new Point(194, 15);
+      box.hidden = true;
+      box.hover();
+      assertNull("Hidden chat must not offer replay actions", box.action);
+      box.hidden = false;
+      int originalSlot = box.textSlot;
+      box.textSlot = 1;
+      box.withSender = true;
+      box.hover();
+      assertNull("Player chat copying the link must not become clickable", box.action);
+      box.withSender = false;
+      box.textSlot = 2;
+      box.hover();
+      assertNull("Clan tags are not game messages", box.action);
+      box.textSlot = originalSlot;
+      box.rendered = "New Kill Cam for Unrelated - Click to play";
+      box.hover();
+      assertNull("Unregistered link", box.action);
+      box.rendered = null;
+      box.hover();
+      assertNotNull("No Play Kill Cam on the visible text", box.action);
+      box.cursor = new Point(182, 32);
+      box.hover();
+      assertNotNull("No Play Kill Cam on the second line", box.action);
       assertNull("Hover must not start playback", opened.get());
+      box.rendered = "Another message after scrolling";
       box.action.accept(box.entry);
       assertTrue("No rendered frame from chat click", frame.await(6, TimeUnit.SECONDS));
       assertEquals(clip.name, opened.get().name);
+      assertEquals(death.id, opened.get().playedId);
+      assertEquals(0, sounds.get());
+    }
+  }
+
+  @Test public void nativeGameLineUsesItsFirstTextCellAndRequiresAnActualAnnouncement() throws Exception {
+    var box = new ChatBox();
+    int time = (int)(System.currentTimeMillis() / 1000);
+    String line = "HCW Demo(975) was killed in Varlamore.";
+    try (var engine = new ReplayEngine(listener)) {
+      engine.setClientRevision(243);
+      engine.regularWorld(false);
+      engine.display(KillCamConfig.Display.NONE);
+      receive(engine, new ReplayRelay.Event(null, DeathBroadcast.parse(line), time));
+      receive(engine, new ReplayRelay.Event(ReplayCodec.encodeForRelay(ReplayFixture.clip(243)), null, 0));
+      var death = links.poll(4, TimeUnit.SECONDS);
+      assertNotNull(death);
+      box.attach(engine);
+      box.cursor = new Point(169, 18);
+      box.rendered = "[17:42:11] <col=ef6b15>" + line + "</col>";
+      box.hover();
+      assertNull("A message without a matching game node must not play", box.action);
+
+      MessageNode node = mock(MessageNode.class, (p, m, args) -> {
+        switch (m.getName()) {
+          case "getValue": return "@mes_hl_ora@" + line;
+          case "getTimestamp": return time;
+          default: throw new AssertionError(m.getName());
+        }
+      });
+      box.messages.put(ChatMessageType.GAMEMESSAGE.getType(), mock(ChatLineBuffer.class, (p, m, args) -> {
+        assertEquals("getLines", m.getName());
+        return new MessageNode[]{node};
+      }));
+      box.hover();
+      assertNotNull(box.action);
+      assertNull(opened.get());
+      box.action.accept(box.entry);
+      assertTrue(frame.await(6, TimeUnit.SECONDS));
       assertEquals(death.id, opened.get().playedId);
       assertEquals(0, sounds.get());
     }
