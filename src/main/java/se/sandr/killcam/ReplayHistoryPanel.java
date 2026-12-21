@@ -103,6 +103,7 @@ final class ReplayHistoryPanel extends PluginPanel {
   private boolean busy;
   private boolean reloadSaved;
   private String message;
+  private Runnable onOpen;
 
   ReplayHistoryPanel(ReplayEngine replays, FavoriteReplays favorites, DownloadedReplays downloads,
       Function<ReplayArchiveClient.Entry, CompletableFuture<Boolean>> archiveFilter,
@@ -283,6 +284,8 @@ final class ReplayHistoryPanel extends PluginPanel {
     preview.add(examples, BorderLayout.CENTER);
   }
 
+  void onOpen(Runnable action) { onOpen = action; }
+
   @Override public void onActivate() {
     if (closed) return;
     archiveView.setSelected(true);
@@ -291,6 +294,9 @@ final class ReplayHistoryPanel extends PluginPanel {
     refreshTimer.start();
     files.execute(this::loadDownloads);
     if (!busy) updateFavorites(() -> {});
+    if (onOpen != null) SwingUtilities.invokeLater(() -> {
+      if (!closed && isShowing()) onOpen.run();
+    });
   }
 
   @Override public void onDeactivate() { refreshTimer.stop(); }
@@ -606,9 +612,9 @@ final class ReplayHistoryPanel extends PluginPanel {
   private void updateUploads() {
     String mode = replays.uploadMode();
     uploads.setText("Uploads · " + mode);
-    uploads.setToolTipText("Sharing on".equals(mode) ? "Eligible HCW deaths and PKs can be shared. Demos stay local."
-        : "Viewer only".equals(mode) ? "Your HCW deaths and PKs are saved locally. Share requires confirmation."
-        : "Your HCW deaths stay on this device until you remove the star. No uploads.");
+    uploads.setToolTipText("Sharing on".equals(mode) ? "Eligible hardcore deaths and HCW kills can be shared. Demos stay local."
+        : "Viewer only".equals(mode) ? "Your hardcore deaths and HCW kills are saved locally. Share requires confirmation."
+        : "Your hardcore deaths stay on this device until you remove the star. No uploads.");
   }
 
   private void refresh() {

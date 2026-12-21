@@ -112,7 +112,7 @@ final class LocalBankValue {
 
   private void refresh() {
     Request query = new Request.Builder().url(HCW_PRICES)
-        .header("User-Agent", "HCW Kill Cam by SANDR (RuneLite HCW price estimate)")
+        .header("User-Agent", KillCamPlugin.NAME + " by SANDR (RuneLite HCW price estimate)")
         .header("Accept", "application/json").build();
     request = http.newCall(query);
     request.enqueue(new Callback() {

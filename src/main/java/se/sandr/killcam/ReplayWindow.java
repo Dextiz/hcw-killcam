@@ -33,7 +33,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
   private static final int AUTO_AREA = 20;
   private static final int GRIP_SIZE = 16;
   private static final int MIN_DRAG_WIDTH = 144;
-  private static final String TITLE = "HCW Kill Cam";
+  private static final String TITLE = KillCamPlugin.NAME;
   private static final Color FRAME = new Color(109, 101, 82);
   private static final Color EDGE = new Color(166, 149, 113);
   private static final Color PANEL = new Color(25, 22, 17);

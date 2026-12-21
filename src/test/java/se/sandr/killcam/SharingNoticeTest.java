@@ -12,6 +12,56 @@ import static se.sandr.killcam.KillCamRuntime.ReplayMode.*;
 import static org.junit.Assert.*;
 
 public class SharingNoticeTest {
+  @Test public void updateForAnExistingUserIsInformationalOnly() throws Exception {
+    SwingUtilities.invokeAndWait(() -> {
+      var news = SharingNotice.Prompt.withHighlights(false);
+      Object[] content = (Object[]) news.pane.getMessage();
+      assertEquals(1, content.length);
+      assertTrue(content[0] instanceof ReleaseHighlights);
+      assertNull(news.cancel);
+      assertEquals("Got it", news.accept.getText());
+      assertEquals(0, news.pane.getOptions().length);
+      assertNotEquals(SharingNotice.acceptanceKey(true), ReleaseHighlights.SEEN_KEY);
+      assertNotEquals(KillCamConfig.SHARING_KEY, ReleaseHighlights.SEEN_KEY);
+      assertNotEquals(KillCamConfig.VIEWER_ONLY_KEY, ReleaseHighlights.SEEN_KEY);
+      assertEquals(7, imageCount((ReleaseHighlights) content[0]));
+    });
+  }
+
+  private static int imageCount(java.awt.Container root) {
+    int total = 0;
+    for (var child : root.getComponents()) {
+      if (child instanceof JLabel && ((JLabel) child).getIcon() != null) total++;
+      else if (child instanceof java.awt.Container) total += imageCount((java.awt.Container) child);
+    }
+    return total;
+  }
+
+  @Test public void updateAndFirstConsentShareOneWindowAndDetailsFit() throws Exception {
+    SwingUtilities.invokeAndWait(() -> {
+      var first = SharingNotice.Prompt.withHighlights(true);
+      Object[] content = (Object[]) first.pane.getMessage();
+      var news = (ReleaseHighlights) content[0];
+      assertEquals(SharingNotice.content(true, true)[0], content[1]);
+      assertEquals("Accept sharing", first.accept.getText());
+      assertFalse(first.accept.isDefaultCapable());
+      assertNull(first.cancel);
+      var details = (JToggleButton) ((JPanel) content[2]).getComponent(0);
+      var disclosure = (JLabel) content[3];
+      assertTrue(news.isVisible());
+      assertFalse(disclosure.isVisible());
+      details.doClick(0);
+      assertFalse(news.isVisible());
+      assertTrue(disclosure.isVisible());
+      details.doClick(0);
+      assertTrue(news.isVisible());
+      assertFalse(disclosure.isVisible());
+      assertSame(JOptionPane.UNINITIALIZED_VALUE, first.pane.getValue());
+      first.pane.setValue(JOptionPane.CLOSED_OPTION);
+      assertNotEquals(JOptionPane.OK_OPTION, first.pane.getValue());
+    });
+  }
+
   @Test public void settingsLeaveConfirmationToThePlugin() throws Exception {
     for (String method : new String[]{"shareDeathReplays", "viewerOnly"}) {
       ConfigItem item = KillCamConfig.class.getMethod(method).getAnnotation(ConfigItem.class);

@@ -67,7 +67,15 @@ final class SharingNotice {
     final JPanel footer = new JPanel(new GridLayout(1, 0, 8, 0));
 
     Prompt(boolean initial, boolean live) {
-      this(content(initial, live), choices(initial, live), Style.SHARE);
+      this(content(initial, live), choices(initial, live), Style.SHARE, JOptionPane.INFORMATION_MESSAGE);
+    }
+
+    static Prompt withHighlights(boolean askToShare) {
+      ReleaseHighlights news = new ReleaseHighlights();
+      if (!askToShare) return new Prompt(new Object[]{news}, new String[]{"Got it"},
+          Style.SHARE, JOptionPane.PLAIN_MESSAGE);
+      news.setBorder(BorderFactory.createEmptyBorder(0, 0, 12, 0));
+      return new Prompt(content(true, true, news), choices(true, true), Style.SHARE, JOptionPane.PLAIN_MESSAGE);
     }
 
     static Prompt viewerOnly() {
@@ -75,11 +83,11 @@ final class SharingNotice {
           + "<b>Watch replays without automatic uploads.</b><br>"
           + "Your deaths and PKs stay on this device unless you choose Share. "
           + "No HCW announcements are forwarded.<br><br>" + SERVER + END},
-          new String[]{"Viewer only", "Cancel"}, Style.VIEWER);
+          new String[]{"Viewer only", "Cancel"}, Style.VIEWER, JOptionPane.INFORMATION_MESSAGE);
     }
 
-    private Prompt(Object[] message, String[] options, Style style) {
-      pane = new JOptionPane(message, JOptionPane.INFORMATION_MESSAGE,
+    private Prompt(Object[] message, String[] options, Style style, int type) {
+      pane = new JOptionPane(message, type,
           JOptionPane.DEFAULT_OPTION, null, new Object[0], null);
       accept = action(options[0], style, true);
       accept.setDefaultCapable(false);
@@ -109,6 +117,10 @@ final class SharingNotice {
   }
 
   static Object[] content(boolean initial, boolean live) {
+    return content(initial, live, null);
+  }
+
+  private static Object[] content(boolean initial, boolean live, ReleaseHighlights news) {
     String summary = live
         ? "<b>Auto-share ONLY</b> your hardcore deaths and HCW kills.<br>"
             + "Up to 14s of game data, no video. Public up to <b>7 days</b>.<br>"
@@ -145,6 +157,7 @@ final class SharingNotice {
       JToggleButton expand = new JToggleButton("What's shared?");
       expand.addActionListener(event -> {
         boolean open = expand.isSelected();
+        if (news != null) news.setVisible(!open);
         more.setVisible(open);
         expand.setText(open ? "Hide details" : "What's shared?");
         // The option pane caches its message size. Recalculate before packing the dialog.
@@ -162,6 +175,7 @@ final class SharingNotice {
     JButton learn = new JButton("Learn how it works");
     learn.addActionListener(event -> LinkBrowser.browse(GUIDE));
     links.add(learn);
-    return new Object[]{INTRO + summary + END, links, more};
+    String notice = INTRO + summary + END;
+    return news == null ? new Object[]{notice, links, more} : new Object[]{news, notice, links, more};
   }
 }

@@ -1,8 +1,10 @@
-# HCW Kill Cam
+# HC Kill Cam
+
+Formerly **HCW Kill Cam**. Version 1.2 adds optional Hardcore Ironman and Hardcore Group Ironman replays. Your settings and saved replays stay in place.
 
 Replay the last **10 seconds before** a hardcore death and **4 seconds after**. See the fight from the player’s perspective, move the camera and inspect the scene. The plugin records game events and reconstructs the fight in RuneLite using your local game cache. It never records your screen or microphone.
 
-[Install HCW Kill Cam from the RuneLite Plugin Hub](https://runelite.net/plugin-hub/show/hcw-killcam) · [How it works](#how-it-works) · [Sharing and privacy](#sharing-and-privacy)
+[Install HC Kill Cam from the RuneLite Plugin Hub](https://runelite.net/plugin-hub/show/hcw-killcam) · [How it works](#how-it-works) · [Sharing and privacy](#sharing-and-privacy)
 
 ## Try a replay
 
@@ -12,7 +14,7 @@ Open **Death replays → Local Deaths** and press **Play** beside a demo. Or typ
 
 - **Death and PK replays** use the new 10 + 4 second timeline. A PK can show damage on the opponent, including the final hit. Existing recordings keep their original timing.
 - **Recent Deaths** opens first. Browse up to seven days of shared replays. Switch to **Local Deaths** for your recordings, downloads, favorites and demos.
-- **Hardcore Ironman** and **Hardcore Group Ironman** losses are optional on regular worlds. Ordinary deaths are excluded.
+- Enable **Types of deaths → Normal Worlds** to choose **Hardcore Ironman** or **Hardcore Group Ironman**. Turning Normal Worlds off hides both options and remembers your choices. Ordinary deaths are excluded.
 - **New Kill Cam** adds a clickable chat line. Choose a camera icon, automatic playback, sound only or no extra alert.
 - **Replay details** include recorded skill levels, inventory, equipment, ground items, NPCs and players. New recordings can include larger fights and more projectile paths.
 - **Sharing requires your choice.** If you previously enabled automatic uploads, review the new notice before they resume. Open **What's shared?** to see the details without accepting.

@@ -22,7 +22,9 @@ public class ReplayUpgradeTest {
 
   @Before public void prepareOldProfile() throws Exception {
     PluginDescriptor plugin = KillCamPlugin.class.getAnnotation(PluginDescriptor.class);
+    assertEquals("HC Kill Cam", plugin.name());
     assertEquals("hcw-killcam", plugin.internalName());
+    assertEquals("hcwkillcam", KillCamConfig.class.getAnnotation(net.runelite.client.config.ConfigGroup.class).value());
     assertEquals("", plugin.legacyDataDirectory());
     root = Filepath.Unchecked.getRooted(folder.getRoot().toPath()).join("plugin-data", "hcw-killcam");
     saved = root.joinSegment("saved-replays");

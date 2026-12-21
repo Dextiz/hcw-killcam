@@ -331,7 +331,7 @@ final class ReplayEngine implements AutoCloseable {
         prioritize(clip, KillCamRuntime.now() + RecentDeaths.RETENTION_MS);
       } catch (IOException e) {
         LOG.debug("Could not open the saved HCW replay", e);
-        listener.notice("HCW Kill Cam could not open this saved replay.");
+        listener.notice("HC Kill Cam could not open this saved replay.");
       }
     });
   }
@@ -359,7 +359,7 @@ final class ReplayEngine implements AutoCloseable {
         prioritize(ReplayDemo.loadBattle(revision), KillCamRuntime.now() + RecentDeaths.RETENTION_MS);
       } catch (IOException e) {
         LOG.debug("Could not load dev battle", e);
-        listener.notice("HCW Kill Cam could not load the local battle test.");
+        listener.notice("HC Kill Cam could not load the local battle test.");
       }
     });
   }
@@ -371,7 +371,7 @@ final class ReplayEngine implements AutoCloseable {
       return true;
     } catch (IOException e) {
       LOG.debug("Could not read the bundled {} replay", demo, e);
-      listener.notice("HCW Kill Cam could not load the demo.");
+      listener.notice("HC Kill Cam could not load the demo.");
       return false;
     }
   }
@@ -443,8 +443,8 @@ final class ReplayEngine implements AutoCloseable {
       boolean marked = recorder.sample(now, sample);
       if (marked && reportSize && sample.death && sample.ordinaryDev()) localDeathStarted();
       if (sample.test && reportSize) {
-        listener.notice(marked ? "HCW Kill Cam test marked. Keep fighting for 4 seconds."
-            : "HCW Kill Cam test unavailable. Let the current recording finish.");
+        listener.notice(marked ? "HC Kill Cam test marked. Keep fighting for 4 seconds."
+            : "HC Kill Cam test unavailable. Let the current recording finish.");
       }
       finish(now, version);
     }, marker ? TaskKind.DEATH : TaskKind.CAPTURE);
@@ -469,7 +469,7 @@ final class ReplayEngine implements AutoCloseable {
 
   private void localDeathStarted() {
     LOG.info("Local dev death marked");
-    listener.notice("HCW Kill Cam is recording your death locally. Saving in 4 seconds.");
+    listener.notice("HC Kill Cam is recording your death locally. Saving in 4 seconds.");
   }
 
   void localDeath(long now, int world, String name) {
@@ -632,11 +632,11 @@ final class ReplayEngine implements AutoCloseable {
             floor, tornadoes, impacts, objects);
       }
       if (reportSize) listener.notice(String.format(Locale.ROOT,
-          "HCW Kill Cam replay: %,d bytes (%.2f kB).", data.length, data.length / 1000.0));
+          "HC Kill Cam replay: %,d bytes (%.2f kB).", data.length, data.length / 1000.0));
     } catch (IOException e) {
       // Playback still works for a scene that is too large for the compact history.
       LOG.debug("HCW replay could not be cached", e);
-      if (reportSize) listener.notice("HCW Kill Cam could not measure this replay: " + e.getMessage());
+      if (reportSize) listener.notice("HC Kill Cam could not measure this replay: " + e.getMessage());
     }
     if (clip.unconfirmed) {
       if (entry != null) listener.notice("Hardcore loss unconfirmed. Replay kept locally only.");
@@ -648,12 +648,12 @@ final class ReplayEngine implements AutoCloseable {
         listener.ownDeathSaved(store.save(entry));
         if (local) {
           LOG.info("Local dev death saved ({} bytes)", entry.data.length);
-          listener.notice("HCW Kill Cam saved your death in Local Deaths.");
+          listener.notice("HC Kill Cam saved your death in Local Deaths.");
         }
       } catch (IOException | java.io.UncheckedIOException e) {
         LOG.debug("Could not save own HCW replay", e);
-        listener.notice(entry == null ? "HCW Kill Cam could not save this replay."
-            : "HCW Kill Cam could not save this replay permanently. Try the star in Death replays.");
+        listener.notice(entry == null ? "HC Kill Cam could not save this replay."
+            : "HC Kill Cam could not save this replay permanently. Try the star in Death replays.");
       }
     }
     // Local retention is independent of permission to upload and of the relay response.
@@ -711,7 +711,7 @@ final class ReplayEngine implements AutoCloseable {
         if (submit(this::prepare)) return;
         activeShare = null;
       }
-      listener.notice("HCW Kill Cam is busy. Please try Share again.");
+      listener.notice("HC Kill Cam is busy. Please try Share again.");
     }
 
     private void prepare() {
@@ -790,7 +790,7 @@ final class ReplayEngine implements AutoCloseable {
   }
 
   private static final String UPLOAD_FAILED =
-      "HCW Kill Cam upload failed. Your replay is saved locally. Open Death replays and select Try again.";
+      "HC Kill Cam upload failed. Your replay is saved locally. Open Death replays and select Try again.";
 
   private void setDelivery(RecentDeaths.Death entry, RecentDeaths.Delivery state) {
     if (entry.delivery == state) return;
@@ -808,7 +808,7 @@ final class ReplayEngine implements AutoCloseable {
       }
     } catch (IOException | java.io.UncheckedIOException e) {
       LOG.debug("Could not update saved replay status", e);
-      listener.notice("HCW Kill Cam could not update the upload status on this device.");
+      listener.notice("HC Kill Cam could not update the upload status on this device.");
     }
   }
 

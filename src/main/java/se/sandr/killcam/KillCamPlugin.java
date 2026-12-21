@@ -8,11 +8,13 @@ import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
 
 @PluginDescriptor(
-    name = "HCW Kill Cam",
+    name = KillCamPlugin.NAME,
     internalName = "hcw-killcam",
-    description = "Replay your hardcore death or PK, from ten seconds before to four seconds after.",
-    tags = {"hcw", "hardcore", "death", "killcam", "replay"})
+    description = "Replay HCW deaths and PKs, Hardcore Ironman deaths and Hardcore Group Ironman life losses.",
+    tags = {"hcw", "hcim", "hcgim", "hardcore", "death", "killcam", "replay"})
 public final class KillCamPlugin extends Plugin {
+  static final String NAME = "HC Kill Cam";
+
   @Inject private KillCamRuntime replay;
   @Inject private EventBus eventBus;
 

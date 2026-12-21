@@ -122,8 +122,7 @@ final class KillCamRuntime {
 
   public void start(PluginDirectory pluginDirectory) {
     migratePreferences();
-    ironOptions = new IronWorldsPanel(client.getCanvas(),config);
-    SwingUtilities.invokeLater(ironOptions::start);
+    ironOptions = new IronWorldsPanel(config);
     String savedSound = settings.getConfiguration(CONFIG_GROUP, KillCamConfig.REPLAY_SOUND_KEY);
     boolean hasCustomSound = settings.getConfiguration(CONFIG_GROUP, CUSTOM_SOUND_FILE_KEY) != null;
     if ("CHOOSE_FILE".equals(savedSound)
@@ -248,7 +247,7 @@ final class KillCamRuntime {
     createHistory(engine, favorites, new DownloadedReplays(pluginDirectory, System::currentTimeMillis));
     restoreReplayMode(true);
     if (DEVELOPMENT_CAPTURE)
-      org.slf4j.LoggerFactory.getLogger(KillCamRuntime.class).info("HCW Kill Cam development capture ready");
+      org.slf4j.LoggerFactory.getLogger(KillCamRuntime.class).info("HC Kill Cam development capture ready");
   }
 
   private void createHistory(ReplayEngine worker, FavoriteReplays favorites, DownloadedReplays downloads) {
@@ -261,19 +260,28 @@ final class KillCamRuntime {
           demo -> playFromHistory(worker, revision -> worker.playDemo(demo, revision)),
           () -> Boolean.parseBoolean(settings.getConfiguration(CONFIG_GROUP, HIDE_DEMOS_KEY)),
           hidden -> settings.setConfiguration(CONFIG_GROUP, HIDE_DEMOS_KEY, hidden));
-      ironOptions.refresh();
-      if (LIVE_RELAY != null)
+      if (LIVE_RELAY != null) {
         history.offerModes(() -> chooseFromHistory(worker, ReplayMode.SHARE),
             () -> chooseFromHistory(worker, ReplayMode.VIEWER_ONLY));
+        // Existing viewers and sharers should not be interrupted when the game starts.
+        history.onOpen(() -> {
+          if (worker == engine && claimHighlights())
+            SharingNotice.Prompt.withHighlights(false).show(client.getCanvas(), KillCamPlugin.NAME);
+        });
+      }
       if (DEVELOPMENT_CAPTURE)
         history.addUploadPreview(() -> playFromHistory(worker, revision -> worker.playDemo(ReplayDemo.first(), revision)));
       historyButton = NavigationButton.builder()
-          .tooltip("HCW Kill Cam")
+          .tooltip(KillCamPlugin.NAME)
           .icon(ImageUtil.resizeImage(ImageUtil.loadImageResource(KillCamRuntime.class, "history-icon.png"), 24, 24))
           .panel(history)
           .priority(8)
           .build();
       toolbar.addNavigation(historyButton);
+      // ClientToolbar adds the panel on the next Swing event. Scope discovery to its sidebar.
+      SwingUtilities.invokeLater(() -> {
+        if (engine == worker && history != null) ironOptions.start(history.getWrappedPanel().getParent());
+      });
     });
   }
 
@@ -396,9 +404,17 @@ final class KillCamRuntime {
     else SwingUtilities.invokeLater(() -> askModeConsent(viewer, change, choice));
   }
 
+  private boolean claimHighlights() {
+    if (LIVE_RELAY == null || oldFlag(ReleaseHighlights.SEEN_KEY)) return false;
+    settings.setConfiguration(CONFIG_GROUP, ReleaseHighlights.SEEN_KEY, true);
+    return true;
+  }
+
   private void askInitialSharingConsent(ReplayWindow viewer, long change) {
     if (!currentModeChange(viewer, change)) return;
-    boolean accepted = new SharingNotice.Prompt(true, LIVE_RELAY != null).show(client.getCanvas(), SHARING_TITLE);
+    SharingNotice.Prompt prompt = claimHighlights() ? SharingNotice.Prompt.withHighlights(true)
+        : new SharingNotice.Prompt(true, LIVE_RELAY != null);
+    boolean accepted = prompt.show(client.getCanvas(), SHARING_TITLE);
     // Closing the window is not consent. The settings remain available in local mode.
     completeModeChange(viewer, change, accepted ? ReplayMode.SHARE : ReplayMode.LOCAL);
   }
@@ -637,7 +653,7 @@ final class KillCamRuntime {
         } else {
           settings.setConfiguration(CONFIG_GROUP, KillCamConfig.REPLAY_SOUND_KEY, fallback);
           JOptionPane.showMessageDialog(client.getCanvas(), "Choose a readable WAV, AIFF or AU sound file up to 2 MB.",
-              "HCW Kill Cam", JOptionPane.WARNING_MESSAGE);
+              KillCamPlugin.NAME, JOptionPane.WARNING_MESSAGE);
         }
       }));
     });
@@ -664,7 +680,10 @@ final class KillCamRuntime {
     if (key.startsWith("watch") || KillCamConfig.MINIMUM_TOTAL_LEVEL_KEY.equals(key)
         || KillCamConfig.AUDIENCE_KEY.equals(key)) {
       if (engine != null) updateFilters(engine);
-      if ("watchNormal".equals(key)) SwingUtilities.invokeLater(ironOptions::refresh);
+      if ("watchNormal".equals(key)) {
+        if (SwingUtilities.isEventDispatchThread()) ironOptions.refresh();
+        else SwingUtilities.invokeLater(ironOptions::refresh);
+      }
       refreshArchive();
       return;
     }

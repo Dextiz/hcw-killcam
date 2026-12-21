@@ -133,7 +133,7 @@ final class ReplayCamera {
     }
   }
 
-  private static BufferedImage icon() {
+  static BufferedImage icon() {
     String[] pixels = {
       "          #######        ",
       "   #####  #hlmmm#        ",

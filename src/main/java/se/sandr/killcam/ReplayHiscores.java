@@ -59,7 +59,7 @@ final class ReplayHiscores {
         .url(ENDPOINT.newBuilder().addQueryParameter("player", player).build())
         .cacheControl(okhttp3.CacheControl.FORCE_NETWORK)
         .header("Accept", "application/json")
-        .header("User-Agent", "HCW Kill Cam by SANDR (https://hcw.sandr.se/)").build();
+        .header("User-Agent", KillCamPlugin.NAME + " by SANDR (https://hcw.sandr.se/)").build();
     var result = new CompletableFuture<ReplayStats>();
     Call call = http.newCall(request);
     requests.add(call);
