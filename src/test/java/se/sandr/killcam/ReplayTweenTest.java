@@ -94,7 +94,7 @@ public class ReplayTweenTest {
       assertEquals(3224 + (time - 100) / 300f, motion.frames[time / 100][0].x(time), .0003f);
     }
     var shot = new ReplayCrowd.Shot(0, 54, 0, 360, 3220, 3218, 3224, 3218).tracking(4);
-    var flight = new ReplayMotion.Flight(clip, shot, null);
+    var flight = FlightFixture.flight(clip, shot, null);
     assertEquals(motion.frames[3][0].x(360) - clip.origin.x + ReplayGround.RADIUS + .5f,
         flight.at(360)[0], .001f);
     assertEquals(3224, motion.frames[0][0].x(0), 0);

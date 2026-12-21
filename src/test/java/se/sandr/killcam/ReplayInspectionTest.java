@@ -64,7 +64,7 @@ public class ReplayInspectionTest {
     ReplayPlayback playback = new ReplayPlayback(clip,0);
     java.util.Set<String> seen = new java.util.HashSet<>();
     for(int t : new int[]{3000,6100,1000,3000}) {
-      scene.render(r,1,t,playback);
+      scene.renderPixels(r,1,t,playback);
       boolean[] checked = new boolean[24];
       for (int i=0;i<r.targets.pixels.length;i++) {
         int target = r.targets.pixels[i] & 255;

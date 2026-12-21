@@ -104,7 +104,7 @@ public class ReplayCastTest {
     state.shot.delay = 300;
     state.shot.dx = -1;
     state.shot.dy = 3;
-    var recorded = new Flight(clip,clip.frames.get(clip.frameAt(1100)), new ReplayMotion(clip,false),
+    var recorded = FlightFixture.flight(clip,clip.frames.get(clip.frameAt(1100)), new ReplayMotion(clip,false),
         new ReplayMotion(clip,true),null);
     assertEquals(179,recorded.at(0)[2],.001);
     assertTrue(ReplayCasts.recover(clip).isEmpty());
@@ -133,7 +133,7 @@ public class ReplayCastTest {
     var clip = clip();
     for (int[] direction : new int[][] {{1,0},{-1,0},{0,1},{0,-1},{1,-1}}) {
       var shot = new ReplayCrowd.Shot(1000,10,0,500,X,Y,X+6*direction[0],Y+6*direction[1]);
-      var arrow = new Flight(clip,shot,null);
+      var arrow = FlightFixture.flight(clip,shot,null);
       for (int t : new int[]{0,100,380,460}) {
         float[] p = arrow.at(t), q = arrow.at(t+10);
         // The leading end is local -Z. Apply the same yaw and tilt as ReplayRaster.mesh.
@@ -493,8 +493,8 @@ public class ReplayCastTest {
     crowd(clip,1400,member(25,0,false));
     crowd(clip,1900,member(25,50,false));
     var shot = new ReplayCrowd.Shot(1300,TRAVEL,100,500,X,Y,X-1,Y+3);
-    var fixed = new Flight(clip,shot,null);
-    var live = new Flight(clip,shot.tracking(25),null);
+    var fixed = FlightFixture.flight(clip,shot,null);
+    var live = FlightFixture.flight(clip,shot.tracking(25),null);
     assertEquals(X + 80/128f - clip.origin.x + ReplayGround.RADIUS,live.at(0)[0],.001);
     assertEquals(Y + 99/128f - clip.origin.y + ReplayGround.RADIUS,live.at(0)[1],.001);
     assertEquals(X - 1 + 114/128f - clip.origin.x + ReplayGround.RADIUS,live.at(500)[0],.001);
@@ -519,7 +519,7 @@ public class ReplayCastTest {
     var target = member(10,45,false).actor;
     crowd(clip,1500,new Member(10,260,target));
     crowd(clip,1900,new Member(10,260,target));
-    var flight = new Flight(clip,start,new ReplayMotion(clip,false),new ReplayMotion(clip,true),null);
+    var flight = FlightFixture.flight(clip,start,new ReplayMotion(clip,false),new ReplayMotion(clip,true),null);
     assertEquals(X - 1 + 109/128f - clip.origin.x + ReplayGround.RADIUS,flight.at(500)[0],.001);
   }
 }

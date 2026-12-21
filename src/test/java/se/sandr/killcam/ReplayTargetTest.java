@@ -43,15 +43,15 @@ public class ReplayTargetTest {
     assertEquals(ReplayDetails.HCW,ReplayDetails.kind(payload));
     for (var replay : new ReplayClip[]{clip,file,shared}) {
       assertEquals(2,replay.crowd.shots.size());
-      var orb = new ReplayMotion.Flight(replay,replay.crowd.shots.get(0),null);
-      var tile = new ReplayMotion.Flight(replay,replay.crowd.shots.get(1),null);
+      var orb = FlightFixture.flight(replay,replay.crowd.shots.get(0),null);
+      var tile = FlightFixture.flight(replay,replay.crowd.shots.get(1),null);
       assertEquals(7000,orb.start + orb.duration);
       assertEquals(6920,tile.start + tile.duration);
       var pos = new ReplayMotion(replay,false).position(7000,replay.frames.get(replay.frameAt(7000)).state.actor,replay.origin);
       assertEquals(pos[0],orb.at(orb.duration)[0],.001f);
       assertEquals(pos[1],orb.at(orb.duration)[1],.001f);
       assertTrue(orb.at(orb.duration)[0] - tile.at(tile.duration)[0] > 4);
-      assertArrayEquals(orb.at(1050),new ReplayMotion.Flight(replay,replay.crowd.shots.get(0),null).at(1050),.001f);
+      assertArrayEquals(orb.at(1050),FlightFixture.flight(replay,replay.crowd.shots.get(0),null).at(1050),.001f);
     }
     var old = ReplayCodec.decode(ReplayNames.withoutNames(ReplayDetails.inner(payload)));
     assertEquals(ReplayCrowd.Shot.TILE,old.crowd.shots.get(0).target);
@@ -65,14 +65,14 @@ public class ReplayTargetTest {
     clip.crowd.shots.add(two);
     var frame = clip.frames.get(clip.frameAt(7000));
     frame.state.hit = new int[]{0,23};
-    assertEquals(1920,new ReplayMotion.Flight(clip,one,null).duration);
-    assertEquals(1960,new ReplayMotion.Flight(clip,two,null).duration);
+    assertEquals(1920,FlightFixture.flight(clip,one,null).duration);
+    assertEquals(1960,FlightFixture.flight(clip,two,null).duration);
     clip.crowd.shots.remove(two);
     frame.state.hit = new int[]{4,4};
-    assertEquals(1920,new ReplayMotion.Flight(clip,one,null).duration);
+    assertEquals(1920,FlightFixture.flight(clip,one,null).duration);
     frame.state.hit = new int[]{0,21};
     clip.frames.get(clip.frameAt(6900)).state.hit = new int[]{0,6};
-    assertEquals(1920,new ReplayMotion.Flight(clip,one,null).duration);
+    assertEquals(1920,FlightFixture.flight(clip,one,null).duration);
   }
 
   @Test public void sharedPvpOnlyUsesRemappedFighterAndNeverSendsUnrelatedTargets() throws Exception {
@@ -89,7 +89,7 @@ public class ReplayTargetTest {
     var actor = shared.crowd.frames.get(shared.crowd.frameAt(1500));
     var expected = Arrays.stream(actor.members).filter(m -> m.key==0).findFirst().orElseThrow().actor;
     assertEquals(expected.x-shared.origin.x+ReplayGround.RADIUS+.5f,
-        new ReplayMotion.Flight(shared,shared.crowd.shots.get(0),null).at(500)[0],.001f);
+        FlightFixture.flight(shared,shared.crowd.shots.get(0),null).at(500)[0],.001f);
   }
 
   @Test public void directShotsFollowMovementAndDoNotSwitchToSameSpeciesNpc() {
@@ -105,7 +105,7 @@ public class ReplayTargetTest {
     last.state.hit = new int[]{0,18};
     var local = new ReplayMotion(clip,false);
     var npc = new ReplayMotion(clip,true);
-    var flight = new ReplayMotion.Flight(clip,start,local,npc,null);
+    var flight = FlightFixture.flight(clip,start,local,npc,null);
     assertEquals(2000,flight.duration);
     var pos = local.position(7000,last.state.actor,clip.origin);
     assertEquals(pos[0],flight.at(2000)[0],.001f);
@@ -114,9 +114,9 @@ public class ReplayTargetTest {
     last.state.hit = new int[]{1,18};
     start.state.npc.index = 300;
     last.state.npc.index = 301;
-    assertEquals(1930,new ReplayMotion.Flight(clip,start,local,npc,null).duration);
+    assertEquals(1930,FlightFixture.flight(clip,start,local,npc,null).duration);
     last.state.npc.index = 300;
-    assertEquals(2000,new ReplayMotion.Flight(clip,start,local,npc,null).duration);
+    assertEquals(2000,FlightFixture.flight(clip,start,local,npc,null).duration);
   }
 
   @Test public void measuredShotCountsAndPayloadSizes() throws Exception {

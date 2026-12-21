@@ -154,7 +154,7 @@ public class ReplayProjectileTest {
     clip.frames.get(clip.frameAt(2600)).state.shot = tracking;
     var shared = share(clip);
     assertTrue(shared.crowd.shots.isEmpty());
-    var flight = new ReplayMotion.Flight(shared, shared.frames.get(shared.frameAt(2600)),
+    var flight = FlightFixture.flight(shared, shared.frames.get(shared.frameAt(2600)),
         new ReplayMotion(shared, false), new ReplayMotion(shared, true), null);
     assertEquals(2560, flight.start);
     assertEquals(820, flight.duration);

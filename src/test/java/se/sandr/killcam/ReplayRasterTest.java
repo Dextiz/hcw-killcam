@@ -261,7 +261,7 @@ public class ReplayRasterTest {
       scene.meshes.put(asset.mesh, wall(-1, asset.type == 4 ? -40 : -220));
     }
     ReplayRaster raster = new ReplayRaster();
-    scene.render(raster, 0, 0, new ReplayPlayback(clip, 0));
+    scene.renderPixels(raster, 0, 0, new ReplayPlayback(clip, 0));
     return raster.rgb;
   }
 

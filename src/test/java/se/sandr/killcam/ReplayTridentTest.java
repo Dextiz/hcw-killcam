@@ -150,7 +150,7 @@ public class ReplayTridentTest {
     s.shot.dy = -4;
     s.shot.id = ORB;
     s.shot.duration = 880;
-    var flight = new ReplayMotion.Flight(clip,frame,new ReplayMotion(clip,false),new ReplayMotion(clip,true),null);
+    var flight = FlightFixture.flight(clip,frame,new ReplayMotion(clip,false),new ReplayMotion(clip,true),null);
     assertEquals(3900,flight.start);
     assertEquals(880,flight.duration);
     assertEquals(319,flight.at(0)[2],.01);
@@ -177,11 +177,11 @@ public class ReplayTridentTest {
     var shot = new ReplayCrowd.Shot(3900,ORB,0,900,X,Y+4,X-4,Y).tracking(25);
     clip.crowd.shots.add(shot);
     assertTrue(ReplayCasts.recover(clip).isEmpty());
-    var flight = new ReplayMotion.Flight(clip,shot,null);
+    var flight = FlightFixture.flight(clip,shot,null);
     assertEquals(X - 4 + 109/128f - clip.origin.x + ReplayGround.RADIUS,flight.at(900)[0],.01);
     assertEquals(128,flight.at(900)[2],.01);
     var incoming = new ReplayCrowd.Shot(3900,ORB,0,900,X-4,Y,X,Y+4).tracking(ReplayCrowd.Shot.LOCAL);
-    var reverse = new ReplayMotion.Flight(clip,incoming,null);
+    var reverse = FlightFixture.flight(clip,incoming,null);
     assertEquals(280,reverse.at(0)[2],.01);
     assertEquals(236,reverse.at(900)[2],.01);
   }

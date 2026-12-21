@@ -1,5 +1,7 @@
 package se.sandr.killcam;
 
+import se.sandr.killcam.ReplayCrowd.Frame;
+import se.sandr.killcam.ReplayCrowd.Member;
 import static se.sandr.killcam.ReplayMotion.angle;
 import static se.sandr.killcam.ReplayMotion.clamp;
 import static se.sandr.killcam.ReplayMotion.mix;
@@ -7,31 +9,40 @@ import static se.sandr.killcam.ReplayMotion.mix;
 /** Reconstruct tile crossings once, then use the same path for models and homing shots. */
 final class ReplayCrowdMotion {
   final Sample[][] frames;
+  private final byte[][] slots;
 
   ReplayCrowdMotion(ReplayClip clip) {
     frames = new Sample[clip.crowd.frames.size()][];
-    ReplayCrowd.Frame previous = null;
+    slots = new byte[frames.length][];
+    Frame previous = null;
     for (int i = 0; i < frames.length; i++) {
-      ReplayCrowd.Frame frame = clip.crowd.frames.get(i);
+      Frame frame = clip.crowd.frames.get(i);
       if (previous != null && (frame.time <= previous.time || frame.time - previous.time > 600
           || clip.sceneAt(frame.time) != clip.sceneAt(previous.time))) previous = null;
       frames[i] = new Sample[frame.members.length];
+      // Dense replays normally have compact actor keys. Never size this table by an external key.
+      if (frame.members.length > 2 * ReplayCrowd.STANDARD_PER_TYPE) slots[i] = new byte[128];
       for (int j = 0; j < frame.members.length; j++) {
-        ReplayCrowd.Member member = frame.members[j];
-        int prior = previous == null ? -1 : previousIndex(previous, member);
+        Member member = frame.members[j];
+        if (slots[i] != null && member.key >= 0 && member.key < slots[i].length)
+          slots[i][member.key] = (byte) (j + 1);
+        int prior = previous == null ? -1 : memberIndex(i - 1, previous, member.key);
+        if (prior >= 0) {
+          var other = previous.members[prior];
+          if (member.model != other.model || Math.abs(member.actor.x - other.actor.x) > 2
+              || Math.abs(member.actor.y - other.actor.y) > 2) prior = -1;
+        }
         frames[i][j] = new Sample(frame.time, member, prior, prior < 0 ? null : frames[i - 1][prior]);
       }
       previous = frame;
     }
   }
 
-  private static int previousIndex(ReplayCrowd.Frame frame, ReplayCrowd.Member member) {
-    for (int i = 0; i < frame.members.length; i++) {
-      ReplayCrowd.Member other = frame.members[i];
-      if (member.key == other.key && member.model == other.model
-          && Math.abs(member.actor.x - other.actor.x) <= 2 && Math.abs(member.actor.y - other.actor.y) <= 2)
-        return i;
-    }
+  int memberIndex(int index, Frame frame, int key) {
+    byte[] row = slots[index];
+    if (row != null && key >= 0 && key < row.length) return row[key] - 1;
+    for (int i = 0; i < frame.members.length; i++)
+      if (frame.members[i].key == key) return i;
     return -1;
   }
 
@@ -42,7 +53,7 @@ final class ReplayCrowdMotion {
     private final Tile tile;
     private Sample next;
 
-    Sample(int time, ReplayCrowd.Member member, int previousIndex, Sample previous) {
+    Sample(int time, Member member, int previousIndex, Sample previous) {
       this.time = time;
       this.previousIndex = previousIndex;
       yaw = member.actor.yaw;

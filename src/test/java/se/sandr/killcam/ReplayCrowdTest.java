@@ -47,10 +47,28 @@ public class ReplayCrowdTest {
     assertTrue(Arrays.stream(assets.poses).anyMatch(p -> p.look >= 2 && p.seq == 390));
     assertTrue(Arrays.stream(assets.effects).anyMatch(e -> e.spot == 55));
     scene.prepareFlights();
-    byte[] frame = scene.render(new ReplayRaster(), 1, 5400, new ReplayPlayback(clip, 0));
-    assertTrue(frame.length > 12);
+    ReplayRaster raster = new ReplayRaster();
+    scene.renderPixels(raster, 1, 5400, new ReplayPlayback(clip, 0));
+    assertTrue(raster.packedFrame().length > 12);
     System.out.printf("14 seconds (serialized): 1 NPC %d B; 5 NPCs %d B; 10 NPCs + 10 players %d B.%n",
         solo.length, multi.length, full.length);
+  }
+
+  @Test public void denseFramesMatchByKeyAcrossReorderingAndSparseIds() {
+    ReplayClip clip = BattleFixture.record(0);
+    var first = clip.crowd.frames.get(0);
+    var second = clip.crowd.frames.get(1);
+    var sparse = new ReplayCrowd.Member(65535, first.members[0].model, first.members[0].actor);
+    first.members[0] = sparse;
+    second.members[0] = first.members[99];
+    second.members[99] = sparse;
+    second.members[1] = new ReplayCrowd.Member(first.members[1].key, 999, first.members[1].actor);
+    var motion = new ReplayCrowdMotion(clip);
+    assertEquals(99, motion.frames[1][0].previousIndex);
+    assertEquals(0, motion.frames[1][99].previousIndex);
+    assertEquals(-1, motion.frames[1][1].previousIndex);
+    assertEquals(-1, motion.memberIndex(0, first, 127));
+    assertEquals(99, motion.memberIndex(1, second, 65535));
   }
 
   private static ReplayClip fight(int npcs, int players) {

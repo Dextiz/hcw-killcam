@@ -4,6 +4,7 @@ import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Map;
+import se.sandr.killcam.ReplayMesh.Texture;
 import static se.sandr.killcam.ReplayMotion.ANGLE;
 import static se.sandr.killcam.ReplayMotion.mix;
 
@@ -36,13 +37,13 @@ final class ReplayRaster {
   private static final class TranslucentFace {
     final float[] a = new float[3], b = new float[3], c = new float[3];
     final int[] colors = new int[3];
-    ReplayMesh.Texture texture;
+    Texture texture;
     float[][] uv;
     int transparency;
     float scale;
     byte actor;
 
-    void set(float[] a, float[] b, float[] c, int[] colors, ReplayMesh.Texture texture,
+    void set(float[] a, float[] b, float[] c, int[] colors, Texture texture,
         float[][] uv, int transparency) {
       System.arraycopy(a, 0, this.a, 0, 3);
       System.arraycopy(b, 0, this.b, 0, 3);
@@ -138,41 +139,41 @@ final class ReplayRaster {
     out[2] = 1 / z;
   }
 
-  void ground(ReplayGround ground, Map<Integer, ReplayMesh.Texture> textures) {
+  void ground(ReplayGround ground, Map<Integer, Texture> textures) {
     if (translucentPass) return;
     for (ReplayGround.Triangle tile : ground.triangles) {
       float[][] p = tile.points;
       project(p[0][0], p[0][1], p[0][2], a);
       project(p[1][0], p[1][1], p[1][2], b);
       project(p[2][0], p[2][1], p[2][2], c);
-      ReplayMesh.Texture texture = tile.texture < 0 ? null : textures.get(tile.texture);
+      Texture texture = tile.texture < 0 ? null : textures.get(tile.texture);
       face(a, b, c, texture == null ? tile.color : tile.light, texture, tile.uv, 0);
     }
   }
 
-  void mesh(ReplayMesh mesh, ReplayMesh tween, float blend, Map<Integer, ReplayMesh.Texture> textures,
+  void mesh(ReplayMesh mesh, ReplayMesh tween, float blend, Map<Integer, Texture> textures,
       float x, float y, float h, float yaw, float tilt) {
     mesh(mesh, tween, blend, textures, x, y, h, yaw, tilt, null, null, null, false);
   }
 
-  void crowdMesh(ReplayMesh mesh, ReplayMesh tween, float blend, Map<Integer, ReplayMesh.Texture> textures,
+  void crowdMesh(ReplayMesh mesh, ReplayMesh tween, float blend, Map<Integer, Texture> textures,
       float x, float y, float h, float yaw, boolean dense) {
     mesh(mesh, tween, blend, textures, x, y, h, yaw, 0, null, null, null, dense);
   }
 
   /** Returns true when the scenery was hidden because it covers the player. */
-  boolean scenery(ReplayMesh mesh, Map<Integer, ReplayMesh.Texture> textures, float x, float y, float h,
+  boolean scenery(ReplayMesh mesh, Map<Integer, Texture> textures, float x, float y, float h,
       float yaw, float[][] subject) {
     return mesh(mesh, null, 0, textures, x, y, h, yaw, 0, subject, null, null, false);
   }
 
-  boolean scenery(ReplayMesh mesh, Map<Integer, ReplayMesh.Texture> textures, float x, float y,
+  boolean scenery(ReplayMesh mesh, Map<Integer, Texture> textures, float x, float y,
       ReplayGround ground, ReplayLand.TerrainProp prop, float[][] subject) {
     float h = prop.contour < 0 ? ground.height(x, y, prop.below) : ground.contourHeight(x, y, prop.below);
     return mesh(mesh, null, 0, textures, x, y, h, prop.yaw, 0, subject, ground, prop, false);
   }
 
-  private boolean mesh(ReplayMesh mesh, ReplayMesh tween, float blend, Map<Integer, ReplayMesh.Texture> textures,
+  private boolean mesh(ReplayMesh mesh, ReplayMesh tween, float blend, Map<Integer, Texture> textures,
       float x, float y, float h, float yaw, float tilt, float[][] subject,
       ReplayGround ground, ReplayLand.TerrainProp prop, boolean cullBackfaces) {
     project(x * 128, y * 128, h, a);
@@ -213,7 +214,7 @@ final class ReplayRaster {
       if (tween != null && mesh.material(i) == tween.material(i) && alpha != tween.transparency(i))
         alpha = Math.round(mix(alpha, tween.transparency(i), blend));
       if ((translucentPass && alpha == 0) || (overflow && alpha != 0)) continue;
-      ReplayMesh.Texture texture = material < 0 ? null : textures.get(material);
+      Texture texture = material < 0 ? null : textures.get(material);
       // Like the client depth bias, priority breaks near-coplanar ties only.
       // Keep perspective interpolation on the unmodified depth.
       depthScale = 1 + mesh.priority(i) / (128f * NEAR);
@@ -233,7 +234,7 @@ final class ReplayRaster {
     return false;
   }
 
-  private boolean obscuresSubject(ReplayMesh mesh, Map<Integer, ReplayMesh.Texture> textures, float[][] subject) {
+  private boolean obscuresSubject(ReplayMesh mesh, Map<Integer, Texture> textures, float[][] subject) {
     int coverage = 0;
     for (int face = 0; face < mesh.faceCount(); face++) {
       if (mesh.transparency(face) >= 128) continue;
@@ -243,7 +244,7 @@ final class ReplayRaster {
       float det = uX * (a[0] - c[0]) + uY * (a[1] - c[1]);
       if (Math.abs(det) < .01f) continue;
       float near = Math.max(a[2], Math.max(b[2], c[2]));
-      ReplayMesh.Texture texture = null;
+      Texture texture = null;
       boolean checkedTexture = false;
       for (int i = 0; i < subject.length; i++) {
         float[] p = subject[i];
@@ -267,7 +268,7 @@ final class ReplayRaster {
     return false;
   }
 
-  private void face(float[] a, float[] b, float[] c, int[] colors, ReplayMesh.Texture texture,
+  private void face(float[] a, float[] b, float[] c, int[] colors, Texture texture,
       float[][] uv, int transparency) {
     if (a[2] > 0 && b[2] > 0 && c[2] > 0) {
       submit(a, b, c, colors, texture, uv, transparency);
@@ -276,7 +277,7 @@ final class ReplayRaster {
     }
   }
 
-  private void clipFace(float[] a, float[] b, float[] c, int[] colors, ReplayMesh.Texture texture,
+  private void clipFace(float[] a, float[] b, float[] c, int[] colors, Texture texture,
       float[][] uv, int transparency) {
     float[][] vertices = {a, b, c}, clipped = new float[4][];
     int[] shades = new int[4];
@@ -311,7 +312,7 @@ final class ReplayRaster {
     }
   }
 
-  private void submit(float[] a, float[] b, float[] c, int[] colors, ReplayMesh.Texture texture,
+  private void submit(float[] a, float[] b, float[] c, int[] colors, Texture texture,
       float[][] uv, int transparency) {
     if (transparency == 0) {
       triangle(a, b, c, colors, texture, uv, 0);
@@ -371,7 +372,7 @@ final class ReplayRaster {
     return (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1]);
   }
 
-  private void triangle(float[] a, float[] b, float[] c, int[] colors, ReplayMesh.Texture texture,
+  private void triangle(float[] a, float[] b, float[] c, int[] colors, Texture texture,
       float[][] uv, int transparency) {
     // Nothing to cover during terrain and scenery. Avoid writing a second full screen of zeroes.
     byte[] pick = targets.hasActors() ? targets.pixels : null;
@@ -436,7 +437,7 @@ final class ReplayRaster {
         mix(a & 255, b & 255, t));
   }
 
-  private int sample(ReplayMesh.Texture texture, float[][] uv, float a, float b, float c, float depth) {
+  private int sample(Texture texture, float[][] uv, float a, float b, float c, float depth) {
     return texture.sample((a * uv[0][0] + b * uv[1][0] + c * uv[2][0]) / depth,
         (a * uv[0][1] + b * uv[1][1] + c * uv[2][1]) / depth, textureTime);
   }

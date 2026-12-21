@@ -8,20 +8,24 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import net.runelite.api.Perspective;
+import se.sandr.killcam.CacheRequest.Effect;
+import se.sandr.killcam.CacheRequest.Pose;
 import se.sandr.killcam.ReplayArena.Floor;
 import se.sandr.killcam.ReplayArena.Frame;
 import se.sandr.killcam.ReplayArena.Impact;
 import se.sandr.killcam.ReplayArena.Prop;
 import se.sandr.killcam.ReplayArena.PropKey;
 import se.sandr.killcam.ReplayArena.Tornado;
+import se.sandr.killcam.ReplayClip.Location;
+import se.sandr.killcam.ReplayMesh.Texture;
 
 /** Resolves the cached models for the recorded states and draws them at the observed positions. */
 final class ReplayArenaPlayback {
   private final ReplayClip clip;
-  private final Map<Integer, CacheRequest.Effect> crowdEffects = new LinkedHashMap<>();
+  private final Map<Integer, Effect> crowdEffects = new LinkedHashMap<>();
 
   void actorEffects(ReplayPrecision.Spot[] spots, ReplayRaster raster,
-      Map<Integer, ReplayMesh> meshes, Map<Integer, ReplayMesh.Texture> textures, float x, float y, float z, float yaw) {
+      Map<Integer, ReplayMesh> meshes, Map<Integer, Texture> textures, float x, float y, float z, float yaw) {
     if (spots == null) return;
     for (var spot : spots) {
       var effect = crowdEffects.get(spot.id << 16 | spot.frame);
@@ -31,8 +35,8 @@ final class ReplayArenaPlayback {
     }
   }
   private final Map<Integer, CacheRequest.Prop> floorModels = new LinkedHashMap<>();
-  private final Map<List<Integer>, CacheRequest.Pose> tornadoModels = new LinkedHashMap<>();
-  private final Map<Long, CacheRequest.Effect> impactModels = new LinkedHashMap<>();
+  private final Map<List<Integer>, Pose> tornadoModels = new LinkedHashMap<>();
+  private final Map<Long, Effect> impactModels = new LinkedHashMap<>();
   private final Map<List<Integer>, CacheRequest.Prop> objectModels = new LinkedHashMap<>();
   private final Map<Integer, CacheRequest.Prop> firstOlmPose = new LinkedHashMap<>();
   private final Map<List<Floor>, Map<Integer, Floor>> floorByTile = new IdentityHashMap<>();
@@ -47,7 +51,7 @@ final class ReplayArenaPlayback {
             if (crowdEffects.size() >= 256) break;
             int id = spot.id << 16 | spot.frame;
             crowdEffects.computeIfAbsent(id, k -> {
-              CacheRequest.Effect effect = new CacheRequest.Effect();
+              Effect effect = new Effect();
               effect.id = ReplayMeshId.SPOT.key(crowdEffects.size());
               effect.spot = spot.id;
               effect.frame = spot.frame;
@@ -78,7 +82,7 @@ final class ReplayArenaPlayback {
       });
       for (Tornado tornado : frame.snapshot.tornadoes) {
         tornadoModels.computeIfAbsent(tornadoKey(tornado), key -> {
-          CacheRequest.Pose pose = new CacheRequest.Pose();
+          Pose pose = new Pose();
           pose.id = ReplayMeshId.TORNADO.key(tornadoModels.size());
           pose.look = -1;
           pose.npc = tornado.id;
@@ -90,7 +94,7 @@ final class ReplayArenaPlayback {
       }
       for (Impact impact : frame.snapshot.impacts) {
         impactModels.computeIfAbsent(impactKey(impact), key -> {
-          CacheRequest.Effect effect = new CacheRequest.Effect();
+          Effect effect = new Effect();
           effect.id = ReplayMeshId.IMPACT.key(impactModels.size());
           effect.spot = impact.id;
           effect.frame = impact.frame;
@@ -108,13 +112,13 @@ final class ReplayArenaPlayback {
     for (CacheRequest.Prop model : objectModels.values())
       if (firstOlmPose.get(model.object) != model) props.add(model);
     request.props = props.toArray(new CacheRequest.Prop[0]);
-    List<CacheRequest.Pose> poses = new ArrayList<>(List.of(request.poses));
+    List<Pose> poses = new ArrayList<>(List.of(request.poses));
     poses.addAll(tornadoModels.values());
-    request.poses = poses.toArray(new CacheRequest.Pose[0]);
-    List<CacheRequest.Effect> effects = new ArrayList<>(List.of(request.effects));
+    request.poses = poses.toArray(new Pose[0]);
+    List<Effect> effects = new ArrayList<>(List.of(request.effects));
     effects.addAll(impactModels.values());
     effects.addAll(crowdEffects.values());
-    request.effects = effects.toArray(new CacheRequest.Effect[0]);
+    request.effects = effects.toArray(new Effect[0]);
   }
 
   Frame frameAt(int time, int scene) {
@@ -163,8 +167,8 @@ final class ReplayArenaPlayback {
     return floor != null && meshes.containsKey(floorModels.get(floorKey(floor)).mesh);
   }
 
-  void objects(Frame frame, ReplayRaster raster, ReplayClip.Location location, Map<Integer, ReplayMesh> meshes,
-      Map<Integer, ReplayMesh.Texture> textures, float[][] subject, boolean decorations, Set<Integer> occludedTiles) {
+  void objects(Frame frame, ReplayRaster raster, Location location, Map<Integer, ReplayMesh> meshes,
+      Map<Integer, Texture> textures, float[][] subject, boolean decorations, Set<Integer> occludedTiles) {
     if (frame == null) return;
     for (Prop prop : frame.snapshot.props) {
       if (prop.model < 0 || prop.key.wallDecoration() != decorations
@@ -186,8 +190,8 @@ final class ReplayArenaPlayback {
     }
   }
 
-  void floor(Frame frame, ReplayRaster raster, ReplayGround ground, ReplayClip.Location location,
-      Map<Integer, ReplayMesh> meshes, Map<Integer, ReplayMesh.Texture> textures) {
+  void floor(Frame frame, ReplayRaster raster, ReplayGround ground, Location location,
+      Map<Integer, ReplayMesh> meshes, Map<Integer, Texture> textures) {
     if (frame == null || ground == null) return;
     for (Floor floor : frame.snapshot.floor) {
       ReplayMesh mesh = meshes.get(floorModels.get(floorKey(floor)).mesh);
@@ -199,7 +203,7 @@ final class ReplayArenaPlayback {
   }
 
   void actorsAndImpacts(Frame frame, int time, int scene, ReplayRaster raster, ReplayGround ground,
-      ReplayClip.Location location, Map<Integer, ReplayMesh> meshes, Map<Integer, ReplayMesh.Texture> textures,
+      Location location, Map<Integer, ReplayMesh> meshes, Map<Integer, Texture> textures,
       float[] player, float playerYaw) {
     if (frame == null) return;
     int index = clip.arena.frameAt(time) + 1;
@@ -258,11 +262,11 @@ final class ReplayArenaPlayback {
     return List.of(prop.model, prop.key.type, prop.sequence, prop.frame);
   }
 
-  private static float tileX(float local, ReplayClip.Location location) {
+  private static float tileX(float local, Location location) {
     return local / Perspective.LOCAL_TILE_SIZE - location.x + ReplayGround.RADIUS;
   }
 
-  private static float tileY(float local, ReplayClip.Location location) {
+  private static float tileY(float local, Location location) {
     return local / Perspective.LOCAL_TILE_SIZE - location.y + ReplayGround.RADIUS;
   }
 

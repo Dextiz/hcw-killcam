@@ -31,6 +31,7 @@ public class ReplayRenderProbeTest {
         if(i%10==0)crc.update(raster.packedFrame());
       }
     }
+    org.junit.Assert.assertEquals("Baseline RGB and playback header", 682482311L, crc.getValue());
     Arrays.sort(samples);
     g.dispose();
     window.end();

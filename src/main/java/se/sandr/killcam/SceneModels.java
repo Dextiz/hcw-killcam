@@ -2,6 +2,9 @@ package se.sandr.killcam;
 
 import java.util.*;
 import net.runelite.api.*;
+import se.sandr.killcam.CacheRequest.Look;
+import se.sandr.killcam.CacheRequest.Pose;
+import se.sandr.killcam.ReplayEngine.Assets;
 import se.sandr.killcam.cache.definitions.*;
 import se.sandr.killcam.cache.definitions.loaders.*;
 
@@ -10,12 +13,12 @@ final class SceneModels {
   private static final int HUMAN_READY = 808, HUMAN_WALK = 819, HUMAN_RUN = 824;
   private final Set<Integer> sentTextures = new HashSet<>();
 
-  boolean sendMesh(ReplayEngine.Assets assets, int id, Model model) {
+  boolean sendMesh(Assets assets, int id, Model model) {
     if (model == null) return true;
     return sendTextures(assets, model) && assets.model(id, model);
   }
 
-  private boolean sendTextures(ReplayEngine.Assets assets, Model model) {
+  private boolean sendTextures(Assets assets, Model model) {
     short[] faces = model.getFaceTextures();
     if (faces != null) {
       for (short material : faces) {
@@ -25,7 +28,7 @@ final class SceneModels {
     return true;
   }
 
-  boolean sendTexture(ReplayEngine.Assets assets, int texture) {
+  boolean sendTexture(Assets assets, int texture) {
     if (sentTextures.contains(texture) || client.getTextureProvider() == null) return true;
     TextureProvider provider = client.getTextureProvider();
     Texture[] table = provider.getTextures();
@@ -92,8 +95,8 @@ final class SceneModels {
   private final Map<Integer, ItemDefinition> items = new HashMap<>();
   private final Map<Integer, KitDefinition> kits = new HashMap<>();
   private final Map<Integer, ObjectDefinition> objects = new HashMap<>();
-  private final Map<CacheRequest.Look, Model> players = new HashMap<>();
-  private final Map<CacheRequest.Look, Map<Long, CacheRequest.Look>> actionLooks = new IdentityHashMap<>();
+  private final Map<Look, Model> players = new HashMap<>();
+  private final Map<Look, Map<Long, Look>> actionLooks = new IdentityHashMap<>();
   private final Map<Integer, Model> npcs = new HashMap<>();
   final Map<Integer, ReplayMenu.Npc> npcOptions = new HashMap<>();
   private final Map<Long, Model> props = new HashMap<>();
@@ -131,7 +134,7 @@ final class SceneModels {
     return variant;
   }
 
-  ReplayLootView.Item pile(ReplayEngine.Assets assets, ReplayLoot.Drop drop, boolean wait) {
+  ReplayLootView.Item pile(Assets assets, ReplayLoot.Drop drop, boolean wait) {
     if (drop.id >= client.getItemCount()) return new ReplayLootView.Item(drop, null, drop.id);
     ItemComposition composition = client.getItemDefinition(drop.id);
     String name = composition == null ? null : composition.getName();
@@ -179,7 +182,7 @@ final class SceneModels {
     }
   }
 
-  Model player(CacheRequest.Look look) {
+  Model player(Look look) {
     if (look.morph >= 0) return npc(look.morph);
     if (players.containsKey(look)) return players.get(look);
     List<ModelData> worn = new ArrayList<>();
@@ -245,7 +248,7 @@ final class SceneModels {
     return model;
   }
 
-  Model player(CacheRequest.Look look, CacheRequest.Pose pose) {
+  Model player(Look look, Pose pose) {
     // Older secondary actors have only the active sequence. Its hand overrides
     // are still authoritative even when the action flag was not recorded.
     boolean legacy = !pose.observed && pose.id >= ReplayScene.CROWD_MESH_START;
@@ -255,7 +258,7 @@ final class SceneModels {
     int left = action.getLeftHandItem(), right = action.getRightHandItem();
     if (left == -1 && right == -1) return player(look);
     long hands = (long) left << 32 | (right & 0xFFFFFFFFL);
-    CacheRequest.Look animated = actionLooks.computeIfAbsent(look, key -> new HashMap<>())
+    Look animated = actionLooks.computeIfAbsent(look, key -> new HashMap<>())
         .computeIfAbsent(hands, key -> look.withHandItems(left, right));
     return player(animated);
   }
@@ -328,7 +331,7 @@ final class SceneModels {
     return m;
   }
 
-  boolean sendProp(ReplayEngine.Assets assets, CacheRequest.Prop prop, boolean waitForCache) {
+  boolean sendProp(Assets assets, CacheRequest.Prop prop, boolean waitForCache) {
     ObjectDefinition definition = object(prop.object);
     if (definition == null) return !waitForCache;
     if (objectParts(definition, prop.type) == null) return true;
@@ -349,7 +352,7 @@ final class SceneModels {
     return action.animate(base);
   }
 
-  void warmPose(Model base, CacheRequest.Pose pose) {
+  void warmPose(Model base, Pose pose) {
     // Maya tracks load a sequence as a unit. Legacy frames can reside in different
     // archives, so still touch each of those before playback. Never retain a posed model.
     if (pose.observed && maya(pose.seq) && (pose.movement < 0 || maya(pose.movement))) {
@@ -364,7 +367,7 @@ final class SceneModels {
     return animation != null && animation.isMayaAnim() && animation.getNumFrames() > 0;
   }
 
-  Model pose(Model base, CacheRequest.Pose pose) {
+  Model pose(Model base, Pose pose) {
     if (pose.seq >= 0 && (pose.observed || pose.id >= ReplayScene.CROWD_MESH_START)) {
       Animation animation = sequences.computeIfAbsent(pose.seq, client::loadAnimation);
       if (animation != null) {
@@ -410,7 +413,7 @@ final class SceneModels {
     return new AnimationController(client, anim).setFrame(Math.min(frame, anim.getNumFrames() - 1));
   }
 
-  private int walkWhenMoving(CacheRequest.Pose pose) {
+  private int walkWhenMoving(Pose pose) {
     if (pose.gait == 0) return -1;
     if (pose.npc < 0) {
       if (pose.seq >= 0 && pose.seq != HUMAN_READY) return -1;
@@ -423,7 +426,7 @@ final class SceneModels {
         : def.getWalkingAnimation();
   }
 
-  boolean sendEffect(ReplayEngine.Assets assets, CacheRequest.Effect effect, boolean waitForCache) {
+  boolean sendEffect(Assets assets, CacheRequest.Effect effect, boolean waitForCache) {
     int spot = effect.spot;
     SpotAnimDefinition def =
         effectDefinitions.computeIfAbsent(
