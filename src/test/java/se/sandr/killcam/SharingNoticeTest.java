@@ -6,10 +6,47 @@ import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JToggleButton;
 import javax.swing.SwingUtilities;
+import net.runelite.client.config.ConfigItem;
 import org.junit.Test;
+import static se.sandr.killcam.KillCamRuntime.ReplayMode.*;
 import static org.junit.Assert.*;
 
 public class SharingNoticeTest {
+  @Test public void settingsLeaveConfirmationToThePlugin() throws Exception {
+    for (String method : new String[]{"shareDeathReplays", "viewerOnly"}) {
+      ConfigItem item = KillCamConfig.class.getMethod(method).getAnnotation(ConfigItem.class);
+      assertTrue("RuneLite would add a second dialog for " + method, item.warning().isEmpty());
+    }
+    assertTrue(SHARE.needsConfirmationFrom(LOCAL, true));
+    assertTrue(SHARE.needsConfirmationFrom(VIEWER_ONLY, true));
+    assertTrue(VIEWER_ONLY.needsConfirmationFrom(LOCAL, true));
+    assertFalse(VIEWER_ONLY.needsConfirmationFrom(SHARE, true));
+    assertFalse(VIEWER_ONLY.needsConfirmationFrom(LOCAL, false));
+    for (KillCamRuntime.ReplayMode mode : KillCamRuntime.ReplayMode.values()) {
+      assertFalse(LOCAL.needsConfirmationFrom(mode, true));
+      assertFalse(mode.needsConfirmationFrom(mode, true));
+    }
+  }
+
+  @Test public void viewerConfirmationDoesNotOfferSharing() throws Exception {
+    SwingUtilities.invokeAndWait(() -> {
+      var prompt = SharingNotice.Prompt.viewerOnly();
+      String notice = (String) ((Object[]) prompt.pane.getMessage())[0];
+      assertTrue(notice.contains("without automatic uploads"));
+      assertTrue(notice.contains("IP"));
+      assertTrue(notice.contains("RuneLite"));
+      assertEquals("Viewer only", prompt.accept.getText());
+      assertEquals(SharingNotice.Style.VIEWER.background, prompt.accept.getBackground());
+      assertFalse(prompt.accept.isDefaultCapable());
+      assertEquals("Cancel", prompt.cancel.getText());
+      prompt.cancel.doClick(0);
+      assertEquals(JOptionPane.CANCEL_OPTION, prompt.pane.getValue());
+      var confirmed = SharingNotice.Prompt.viewerOnly();
+      confirmed.accept.doClick(0);
+      assertEquals(JOptionPane.OK_OPTION, confirmed.pane.getValue());
+    });
+  }
+
   @Test public void wideButtonNeedsADeliberateClickAndClosingIsNotConsent() throws Exception {
     SwingUtilities.invokeAndWait(() -> {
       SharingNotice.Prompt prompt=new SharingNotice.Prompt(true, true);
@@ -40,6 +77,10 @@ public class SharingNoticeTest {
         prompt.footer.doLayout();
         assertEquals(202, prompt.accept.getWidth());
         assertEquals(prompt.accept.getSize(), prompt.cancel.getSize());
+        assertEquals(16, prompt.accept.getFont().getSize());
+        assertEquals(16, prompt.cancel.getFont().getSize());
+        assertTrue(prompt.accept.getFont().isBold());
+        assertTrue(prompt.cancel.getFont().isBold());
         assertFalse(prompt.accept.isDefaultCapable());
         assertNotEquals(prompt.accept.getBackground(), prompt.cancel.getBackground());
         assertEquals(live ? "Accept sharing" : "Enable local test", prompt.accept.getText());
@@ -53,9 +94,9 @@ public class SharingNoticeTest {
     SwingUtilities.invokeAndWait(() -> {
       Object[] content = SharingNotice.content(true, true);
       String text = (String) content[0];
-      assertTrue(text.replaceAll("<[^>]+>", " ").trim().split("\\s+").length <= 82);
+      assertTrue(text.replaceAll("<[^>]+>", " ").trim().split("\\s+").length <= 76);
       for (String phrase : new String[]{"ONLY","14s","7 days","bank estimate","IP","no video",
-          "Prefer Viewer only?", "Recent Deaths", "Recording &amp; sharing"})
+          "Viewer only?", "Recent Deaths", "never die"})
         assertTrue(phrase, text.contains(phrase));
       assertFalse(text.contains("HCW source"));
       JPanel controls = (JPanel) content[1];
@@ -72,7 +113,7 @@ public class SharingNoticeTest {
       assertTrue(details.isVisible());
       assertTrue(pane.getPreferredSize().height > height);
       for (String phrase : new String[]{"HCGIM","ground items","quantities","until unstarred","rank","session ID",
-          "Viewer only NEVER"})
+          "Viewer only NEVER", "damage", "Recording &amp; sharing"})
         assertTrue(phrase, details.getText().contains(phrase));
       toggle.doClick(0);
       assertFalse(details.isVisible());
@@ -86,10 +127,12 @@ public class SharingNoticeTest {
       assertArrayEquals(new String[]{"Accept sharing", "Cancel"}, SharingNotice.choices(false,true));
       for (boolean first : new boolean[]{true,false}) {
         String text = (String) SharingNotice.content(first,true)[0];
-        assertTrue(text.contains("public death announcements"));
-        assertTrue(text.contains("names, damage and location"));
+        assertTrue(text.contains("public HCW death notices"));
+        assertTrue(text.contains("names and locations"));
         assertTrue(text.contains("No other chat"));
-        assertTrue(text.contains("Viewer only"));
+        assertTrue(text.contains("IP"));
+        assertTrue(text.contains("RuneLite"));
+        if (!first) assertTrue(text.replaceAll("<[^>]+>", " ").trim().split("\\s+").length <= 58);
       }
       Object[] local = SharingNotice.content(true,false);
       assertTrue(local[0].toString().contains("Nothing is uploaded"));

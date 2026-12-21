@@ -24,6 +24,7 @@ final class SharingNotice {
   private static final String GUIDE = "https://github.com/Dextiz/hcw-killcam#how-it-works";
   private static final String INTRO = "<html><body style='width: 280px'>";
   private static final String END = "</body></html>";
+  private static final String SERVER = "Our server sees your <b>IP</b>. RuneLite doesn’t run or verify it.";
 
   private SharingNotice() {}
 
@@ -66,15 +67,26 @@ final class SharingNotice {
     final JPanel footer = new JPanel(new GridLayout(1, 0, 8, 0));
 
     Prompt(boolean initial, boolean live) {
-      pane = new JOptionPane(content(initial, live), JOptionPane.INFORMATION_MESSAGE,
+      this(content(initial, live), choices(initial, live), Style.SHARE);
+    }
+
+    static Prompt viewerOnly() {
+      return new Prompt(new Object[]{INTRO
+          + "<b>Watch replays without automatic uploads.</b><br>"
+          + "Your deaths and PKs stay on this device unless you choose Share. "
+          + "No HCW announcements are forwarded.<br><br>" + SERVER + END},
+          new String[]{"Viewer only", "Cancel"}, Style.VIEWER);
+    }
+
+    private Prompt(Object[] message, String[] options, Style style) {
+      pane = new JOptionPane(message, JOptionPane.INFORMATION_MESSAGE,
           JOptionPane.DEFAULT_OPTION, null, new Object[0], null);
-      String[] options = choices(initial, live);
-      accept = action(options[0], Style.SHARE, initial);
+      accept = action(options[0], style, true);
       accept.setDefaultCapable(false);
       accept.addActionListener(event -> pane.setValue(JOptionPane.OK_OPTION));
       footer.setBorder(BorderFactory.createEmptyBorder(0, 12, 12, 12));
       footer.add(accept);
-      cancel = initial ? null : action(options[1], Style.CANCEL, false);
+      cancel = options.length == 1 ? null : action(options[1], Style.CANCEL, true);
       if (cancel != null) {
         cancel.addActionListener(event -> pane.setValue(JOptionPane.CANCEL_OPTION));
         footer.add(cancel);
@@ -97,16 +109,18 @@ final class SharingNotice {
   }
 
   static Object[] content(boolean initial, boolean live) {
-    String viewer = initial
-        ? "<b>Prefer Viewer only?</b> Choose it in <b>Recent Deaths</b><br>or <b>Settings &gt; Recording &amp; sharing</b>."
-        : "Switch to <b>Viewer only</b> anytime in settings.";
     String summary = live
-        ? "<b>Auto-share replays</b> (up to 14s, no video) <b>ONLY</b> for your hardcore deaths or HCW kills.<br>"
-            + "Public for up to <b>7 days</b>. May show names, stats, gear, inventory, location and bank estimate.<br><br>"
-            + "<b>On HCW</b> we also relay public death announcements with names, damage and location. No other chat.<br><br>"
-            + viewer + "<br>Our server sees your IP."
+        ? "<b>Auto-share ONLY</b> your hardcore deaths and HCW kills.<br>"
+            + "Up to 14s of game data, no video. Public up to <b>7 days</b>.<br>"
+            + "May show stats, gear, inventory and bank estimate.<br><br>"
+            + "We relay <b>public HCW death notices</b>. No other chat.<br>"
+            + "Both may show names and locations.<br>"
+            + SERVER
         : "<b>Local test</b> saves replays on this device. Nothing is uploaded. This does not enable live sharing.";
-    summary += "<br><br><i>But since you never die, this doesn’t matter… Right?</i>";
+    if (initial && live) {
+      summary += "<br><br><b>Viewer only?</b> Close this and open <b>Recent Deaths</b>."
+          + "<br><i>But since you never die, this doesn’t matter… Right?</i>";
+    }
 
     JLabel more = new JLabel(INTRO + "<b>When</b> · Losing HCW or HCIM status, a confirmed HCGIM life loss "
         + "or an announced HCW PK. Up to 10 seconds before and 4 after.<br><br>"
@@ -119,7 +133,8 @@ final class SharingNotice {
         + "<b>Storage</b> · Downloads stay for up to 7 days. Your deaths and favorites stay until unstarred. "
         + "Other viewers can keep copies.<br><br>"
         + "<b>Viewer only NEVER</b> forwards announcements or uploads automatically. It saves your PKs locally too. "
-        + "You can confirm a one-time share without your bank estimate." + END);
+        + "You can confirm a one-time share without your bank estimate. "
+        + "Switch modes in Settings &gt; Recording &amp; sharing." + END);
     more.setBorder(BorderFactory.createEmptyBorder(8, 0, 0, 0));
     more.setVisible(false);
 

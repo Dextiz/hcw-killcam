@@ -74,16 +74,15 @@ public interface KillCamConfig extends Config {
   String SHARING_KEY = "automaticDeathSharingAccepted";
   String VIEWER_ONLY_KEY = "viewerOnly";
   String MINIMUM_TOTAL_LEVEL_KEY = "minimumTotalLevel";
-  String RELAY_WARNING =
-      "This feature submits your IP address to a 3rd-party server not controlled or verified by RuneLite developers";
 
+  // SharingNotice explains the server connection before activation. A ConfigItem warning
+  // would also show a second dialog on activation and ask again when disconnecting.
   @ConfigItem(
       keyName = SHARING_KEY,
       name = "Death Replay Sharing",
       description = "Keep your hardcore deaths locally and share them and your announced PKs automatically. "
           + "Replays can include names, location, skills, inventory, gear and bank estimate. On HCW this can also "
           + "relay the game's public death announcements with names, damage and location. No other chat.",
-      warning = RELAY_WARNING,
       section = SHARING, position = 0)
   default boolean shareDeathReplays() {
     return false;
@@ -94,7 +93,6 @@ public interface KillCamConfig extends Config {
       name = "Viewer only",
       description = "Watch shared replays. Your HCW deaths and announced PKs stay on this device until you remove them. "
           + "No announcements are forwarded. Sharing one replay requires confirmation.",
-      warning = RELAY_WARNING,
       section = SHARING, position = 1)
   default boolean viewerOnly() {
     return false;

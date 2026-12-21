@@ -80,7 +80,14 @@ final class KillCamRuntime {
   private NavigationButton historyButton;
   private ReplayHistoryPanel history;
   private FavoriteReplays favorites;
-  private enum ReplayMode { LOCAL, SHARE, VIEWER_ONLY }
+  enum ReplayMode {
+    LOCAL, SHARE, VIEWER_ONLY;
+
+    boolean needsConfirmationFrom(ReplayMode previous, boolean online) {
+      // Going from sharing to viewing only reduces permissions on the same connection.
+      return this != previous && (this == SHARE || (this == VIEWER_ONLY && previous == LOCAL && online));
+    }
+  }
   private volatile ReplayMode replayMode = ReplayMode.LOCAL;
   private final ReplayChat replayChat = new ReplayChat();
   private boolean writingReplayMode;
@@ -386,7 +393,7 @@ final class KillCamRuntime {
     ReplayWindow viewer = window;
     long change = ++modeChange;
     if (choice == ReplayMode.VIEWER_ONLY) completeModeChange(viewer, change, choice);
-    else SwingUtilities.invokeLater(() -> askSharingConsent(viewer, change));
+    else SwingUtilities.invokeLater(() -> askModeConsent(viewer, change, choice));
   }
 
   private void askInitialSharingConsent(ReplayWindow viewer, long change) {
@@ -396,10 +403,13 @@ final class KillCamRuntime {
     completeModeChange(viewer, change, accepted ? ReplayMode.SHARE : ReplayMode.LOCAL);
   }
 
-  private void askSharingConsent(ReplayWindow viewer, long change) {
+  private void askModeConsent(ReplayWindow viewer, long change, ReplayMode requested) {
     if (!currentModeChange(viewer, change)) return;
-    boolean accepted = new SharingNotice.Prompt(false, LIVE_RELAY != null).show(client.getCanvas(), SHARING_TITLE);
-    if (accepted) completeModeChange(viewer, change, ReplayMode.SHARE);
+    boolean watching = requested == ReplayMode.VIEWER_ONLY;
+    SharingNotice.Prompt prompt = watching ? SharingNotice.Prompt.viewerOnly()
+        : new SharingNotice.Prompt(false, LIVE_RELAY != null);
+    if (prompt.show(client.getCanvas(), watching ? "Viewer only" : SHARING_TITLE))
+      completeModeChange(viewer, change, requested);
   }
 
   private synchronized boolean currentModeChange(ReplayWindow viewer, long change) {
@@ -441,6 +451,12 @@ final class KillCamRuntime {
         }
       });
     }
+    syncModeSettings();
+  }
+
+  private void syncModeSettings() {
+    boolean share = replayMode == ReplayMode.SHARE;
+    boolean watch = replayMode == ReplayMode.VIEWER_ONLY;
     writingReplayMode = true;
     boolean refresh = false;
     try {
@@ -462,19 +478,20 @@ final class KillCamRuntime {
     if (writingReplayMode || engine == null) return;
     ReplayMode changed = KillCamConfig.SHARING_KEY.equals(key) ? ReplayMode.SHARE : ReplayMode.VIEWER_ONLY;
     boolean enabled = Boolean.parseBoolean(value);
-    if (!enabled && changed != replayMode) return;
+    if (enabled == (changed == replayMode)) return;
+    ReplayMode requested = enabled ? changed : ReplayMode.LOCAL;
     long change = ++modeChange;
-    // Saved consent may restore an active profile, never a new switch from off to on.
-    if (enabled && changed == ReplayMode.SHARE && replayMode != ReplayMode.SHARE) {
+    if (requested.needsConfirmationFrom(replayMode, LIVE_RELAY != null)) {
       ReplayWindow viewer = window;
-      applyReplayMode(replayMode);
-      SwingUtilities.invokeLater(() -> askSharingConsent(viewer, change));
+      // Roll back only the switch. Keep recording and the current connection intact until approval.
+      syncModeSettings();
+      SwingUtilities.invokeLater(() -> askModeConsent(viewer, change, requested));
       return;
     }
-    if (replayMode == ReplayMode.SHARE && (!enabled || changed == ReplayMode.VIEWER_ONLY)) {
+    if (replayMode == ReplayMode.SHARE) {
       settings.unsetConfiguration(CONFIG_GROUP, SHARING_ACCEPTED_KEY);
     }
-    applyReplayMode(enabled ? changed : ReplayMode.LOCAL);
+    applyReplayMode(requested);
     settings.setConfiguration(CONFIG_GROUP, MODE_PROMPT_SEEN_KEY, true);
   }
 
