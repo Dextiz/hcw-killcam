@@ -156,6 +156,30 @@ public class FavoriteReplaysTest {
     assertThrows(java.io.IOException.class, () -> store.openForSharing(entry));
   }
 
+  @Test public void playbackAfterTransientLabelLockPreservesPrivateOwnerAndDelivery() throws Exception {
+    org.junit.Assume.assumeTrue(java.io.File.separatorChar == '\\'); // Windows enforces byte-range locks
+    var path = folder.getRoot().toPath();
+    var root = Filepath.Unchecked.getRooted(path);
+    var store = new FavoriteReplays(() -> root);
+    var clip = ReplayFixture.clip(243);
+    clip.localMotion = clip.rich = true;
+    var id = UUID.randomUUID();
+    var saved = store.save(new RecentDeaths.Death(id, clip, ReplayCodec.encode(clip), 100, 0, true, true));
+    assertTrue(saved.shareable());
+    var label = path.resolve("saved-replays").resolve("100_" + id + ".meta");
+    byte[] original = java.nio.file.Files.readAllBytes(label);
+    FavoriteReplays.Entry stale;
+    try (var file = java.nio.channels.FileChannel.open(label, java.nio.file.StandardOpenOption.WRITE);
+         var lock = file.lock()) {
+      stale = store.load().get(0);
+      assertNull(stale.displayName);
+      assertFalse(stale.shareable());
+    }
+    assertEquals(clip.name, store.open(stale).name);
+    assertArrayEquals(original, java.nio.file.Files.readAllBytes(label));
+    assertTrue(store.openForSharing(saved).isOwnDeath());
+  }
+
   @Test public void listingDoesNotDecodeFavoritesAndLegacyFilesGetALabelOnPlay() throws Exception {
     Filepath root = Filepath.Unchecked.getRooted(folder.getRoot().toPath());
     FavoriteReplays favorites = new FavoriteReplays(() -> root);

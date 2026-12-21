@@ -2,6 +2,10 @@ package se.sandr.killcam;
 
 import static org.junit.Assert.*;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -17,6 +21,106 @@ import org.junit.rules.TemporaryFolder;
 
 public class DownloadedReplaysTest {
   @Rule public final TemporaryFolder folder = new TemporaryFolder();
+
+  private RecentDeaths.Death death(long id, long at) throws Exception {
+    byte[] data = ReplayCodec.encodeForRelay(ReplayFixture.clip(243), true);
+    ReplayClip clip = ReplayCodec.decode(data);
+    clip.fromRelay = true;
+    return new RecentDeaths.Death(new UUID(0, id), clip, data, at, 0, true);
+  }
+
+  private Path path(long id) {
+    return folder.getRoot().toPath().resolve("downloaded-replays").resolve(new UUID(0, id) + ".hcc");
+  }
+
+  @Test public void scansReuseOnlyUnchangedHeadersAndRecheckHiddenReplacements() throws Exception {
+    var root = Filepath.Unchecked.getRooted(folder.getRoot().toPath());
+    var now = new AtomicLong(System.currentTimeMillis());
+    var cache = new DownloadedReplays(() -> root, now::get);
+    var other = new DownloadedReplays(() -> root, now::get);
+    other.save(death(1, now.get()));
+    var first = cache.load().get(0);
+    other.save(death(2, now.get()));
+    assertSame(first, cache.load().get(0));
+    Files.delete(path(2));
+    assertEquals(1, cache.load().size());
+
+    var stamp = Files.getLastModifiedTime(path(1));
+    Files.delete(path(1));
+    other.save(death(1, now.get() - 10));
+    Files.setLastModifiedTime(path(1), stamp);
+    assertSame(first, cache.load().get(0));
+    now.addAndGet(TimeUnit.MINUTES.toMillis(30));
+    var replaced = cache.load().get(0);
+    assertEquals(first.receivedAt - 10, replaced.receivedAt);
+    assertNull(cache.open(first));
+    assertNotNull(cache.open(replaced));
+    Files.write(path(1), new byte[]{1, 2});
+    assertTrue(cache.load().isEmpty());
+    assertFalse(Files.exists(path(1)));
+  }
+
+  @Test public void expirationRechecksDiskBeforeRemovingAnIndexedFile() throws Exception {
+    var root = Filepath.Unchecked.getRooted(folder.getRoot().toPath());
+    var now = new AtomicLong(System.currentTimeMillis());
+    var cache = new DownloadedReplays(() -> root, now::get);
+    var other = new DownloadedReplays(() -> root, now::get);
+    cache.save(death(1, now.get() - DownloadedReplays.RETENTION_MS + 10));
+    var old = cache.load().get(0);
+    var stamp = Files.getLastModifiedTime(path(1));
+    Files.delete(path(1));
+    other.save(death(1, now.get()));
+    Files.setLastModifiedTime(path(1), stamp);
+    now.addAndGet(10);
+    assertFalse(old.available(now.get()));
+    var current = cache.load().get(0);
+    assertNotEquals(old, current);
+    assertNotNull(cache.open(current));
+    now.addAndGet(DownloadedReplays.RETENTION_MS - 10);
+    assertTrue(cache.load().isEmpty());
+    assertFalse(Files.exists(path(1)));
+  }
+
+  @Test public void lockedDownloadDoesNotBlockOtherFilesOrPermanentlyDisappear() throws Exception {
+    // Windows enforces mandatory byte-range locks. POSIX advisory locks do not prevent reads.
+    org.junit.Assume.assumeTrue(java.io.File.separatorChar == '\\');
+    var root = Filepath.Unchecked.getRooted(folder.getRoot().toPath());
+    var now = new AtomicLong(System.currentTimeMillis());
+    var cache = new DownloadedReplays(() -> root, now::get);
+    cache.save(death(1, now.get()));
+    cache.save(death(2, now.get()));
+    cache.save(death(3, now.get() - DownloadedReplays.RETENTION_MS + 10));
+    now.addAndGet(10);
+    try (var file = java.nio.channels.FileChannel.open(path(1), StandardOpenOption.WRITE);
+         var lock = file.lock()) {
+      var available = cache.load();
+      assertEquals(1, available.size());
+      assertEquals(new UUID(0, 2), available.get(0).id);
+      assertTrue(Files.exists(path(1)));
+      assertFalse(Files.exists(path(3)));
+    }
+    assertEquals(2, cache.load().size());
+  }
+
+  @Test public void archiveRequestUsesSameReplayLimitsWithoutLiveOrUploadHeaders() {
+    var url = HttpUrl.get("https://relay.example.test/events?history=0");
+    var request = ReplayRelay.request(url, ReplayDetails.HCIM).build();
+    assertEquals(url, request.url());
+    assertEquals("no-store", request.header("Cache-Control"));
+    assertEquals(Integer.toString(ReplayDetails.HCIM), request.header(ReplayDetails.HEADER));
+    assertEquals("1", request.header(ReplayPrecision.HEADER));
+    assertEquals("1", request.header(ReplayRelay.RICH));
+    assertEquals("1", request.header(ReplayRelay.ITEMS));
+    assertEquals(ReplayNames.WEEK, request.header(ReplayNames.HEADER));
+    assertEquals(Integer.toString(ReplayCodec.STANDARD_LIMIT), request.header(ReplayRelay.MAX_PAYLOAD));
+    assertEquals(Integer.toString(ReplayCodec.LIMIT), request.header(ReplayCodec.BATTLE_HEADER));
+    assertNull(request.header("HCW-PvP"));
+    assertNull(request.header("HCW-PK"));
+    assertNull(request.header("HCW-Upload-Id"));
+    assertNull(request.header(ReplayArchiveClient.HEADER));
+    assertNull(request.header("Connection"));
+    assertEquals("close", ReplayRelay.request(HttpUrl.get("http://127.0.0.1/events"), 7).build().header("Connection"));
+  }
 
   @Test public void downloadsOnceAndReplaysAcrossRestartsUntilSevenDaysAfterPublication() throws Exception {
     Filepath root = Filepath.Unchecked.getRooted(folder.getRoot().toPath());

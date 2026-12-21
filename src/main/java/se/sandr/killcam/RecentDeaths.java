@@ -1,11 +1,6 @@
 package se.sandr.killcam;
 
-import java.util.ArrayDeque;
-import java.util.Deque;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Locale;
-import java.util.UUID;
+import java.util.*;
 import java.util.concurrent.TimeUnit;
 
 /** Keeps compact local replays available to the chat menu. */
@@ -72,10 +67,13 @@ final class RecentDeaths {
       this.visible = visible;
     }
 
-    boolean matches(String player, long announcedAt) {
+    boolean matches(String name, long announcedAt) {
+      return matchesKey(playerKey(name), announcedAt);
+    }
+
+    private boolean matchesKey(String key, long announcedAt) {
       long delay = receivedAt - announcedAt;
-      return this.player.equals(playerKey(player))
-          && delay >= -MAX_BROADCAST_DELAY_MS && delay <= MAX_CLIP_DELAY_MS;
+      return player.equals(key) && delay >= -MAX_BROADCAST_DELAY_MS && delay <= MAX_CLIP_DELAY_MS;
     }
   }
 
@@ -112,11 +110,11 @@ final class RecentDeaths {
 
   synchronized Death find(String name, long announcedAt, int revision, long now) {
     expire(now);
-    Death match = null;
-    Death pk = null;
+    String key = playerKey(name);
+    Death match = null, pk = null;
     boolean multiplePk = false;
     for (Death death : deaths) {
-      if (!death.visible || death.revision != revision || !death.matches(name, announcedAt)) continue;
+      if (!death.visible || death.revision != revision || !death.matchesKey(key, announcedAt)) continue;
       if (death.pk) {
         multiplePk |= pk != null;
         pk = death;

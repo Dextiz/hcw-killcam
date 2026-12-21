@@ -7,17 +7,9 @@ import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntConsumer;
+import lombok.RequiredArgsConstructor;
 import net.runelite.api.events.ChatMessage;
-import okhttp3.Call;
-import okhttp3.Callback;
-import okhttp3.CookieJar;
-import okhttp3.HttpUrl;
-import okhttp3.MediaType;
-import okhttp3.OkHttpClient;
-import okhttp3.Request;
-import okhttp3.RequestBody;
-import okhttp3.Response;
-import okhttp3.ResponseBody;
+import okhttp3.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -91,13 +83,17 @@ final class ReplayRelay implements AutoCloseable {
     return event;
   }
 
-  synchronized void resetSubscription() {
-    if (publisher != null) publisher.clear();
+  private void cancelPoll() {
     if (listening != null) listening.cancel();
     listening = null;
+    retryAt = 0;
+  }
+
+  synchronized void resetSubscription() {
+    if (publisher != null) publisher.clear();
+    cancelPoll();
     capabilities = null;
     cursor = -1;
-    retryAt = 0;
     events.clear();
     packets = 0;
   }
@@ -110,9 +106,7 @@ final class ReplayRelay implements AutoCloseable {
     if (publisher != null) publisher.clear();
     publisher = eligible ? new HcwNoticePublisher(http, endpoint) : null;
     // Keep the replay cursor, but invalidate any late response for the old world or mode.
-    if (listening != null) listening.cancel();
-    listening = null;
-    retryAt = 0;
+    cancelPoll();
   }
 
   synchronized void forwardAnnouncement(ChatMessage event) {
@@ -124,9 +118,7 @@ final class ReplayRelay implements AutoCloseable {
     notices = enabled;
     if (!enabled) events.removeIf(event -> event.notice != null);
     // Keep the replay cursor and queued packets while renegotiating this one header.
-    if (listening != null) listening.cancel();
-    listening = null;
-    retryAt = 0;
+    cancelPoll();
   }
 
   synchronized void sources(int mask) {
@@ -165,18 +157,12 @@ final class ReplayRelay implements AutoCloseable {
     }
   }
 
+  @RequiredArgsConstructor
   private static final class Upload {
     final byte[] bytes;
     final int totalLevel;
-    final IntConsumer result;
     final UUID id;
-
-    Upload(byte[] bytes, int totalLevel, UUID id, IntConsumer result) {
-      this.id = id;
-      this.bytes = bytes;
-      this.totalLevel = totalLevel;
-      this.result = result;
-    }
+    final IntConsumer result;
   }
 
   ReplayRelay(OkHttpClient http, HttpUrl endpoint) {
@@ -187,10 +173,14 @@ final class ReplayRelay implements AutoCloseable {
     loopback = "127.0.0.1".equals(endpoint.host());
   }
 
-  private Request.Builder request(HttpUrl url) {
-    Request.Builder request = new Request.Builder().url(url).header("Cache-Control", "no-store");
+  static Request.Builder request(HttpUrl url, int mask) {
+    Request.Builder request = new Request.Builder().url(url).header("Cache-Control", "no-store")
+        .header(ReplayPrecision.HEADER, "1").header(ReplayDetails.HEADER, Integer.toString(mask))
+        .header(RICH, "1").header(ITEMS, "1").header(ReplayNames.HEADER, ReplayNames.WEEK)
+        .header(MAX_PAYLOAD, Integer.toString(ReplayCodec.STANDARD_LIMIT))
+        .header(ReplayCodec.BATTLE_HEADER, Integer.toString(ReplayCodec.LIMIT));
     // The local JDK relay can close a socket after replying, before OkHttp detects it in its pool.
-    if (loopback) request.header("Connection", "close");
+    if ("127.0.0.1".equals(url.host())) request.header("Connection", "close");
     return request;
   }
 
@@ -207,13 +197,10 @@ final class ReplayRelay implements AutoCloseable {
         || sources == 0 && !notices && publisher == null && capabilities != null) return;
     HttpUrl url = endpoint.newBuilder().addQueryParameter("session", session)
         .addQueryParameter("after", Long.toString(cursor)).build();
-    Request.Builder reader = request(url);
+    Request.Builder reader = request(url, sources).header(PVP, "1").header(PK, "1");
     if (notices) reader.header(HcwNotice.HEADER, "1");
     else if (publisher != null) reader.header(HcwNotice.HEADER, HcwNotice.OFFER);
-    listening = http.newCall(reader.header(ReplayPrecision.HEADER, "1").header(ReplayDetails.HEADER, Integer.toString(sources)).header(PVP, "1").header(PK, "1").header(RICH, "1").header(ITEMS, "1")
-        .header(ReplayNames.HEADER, ReplayNames.WEEK)
-        .header(MAX_PAYLOAD, Integer.toString(ReplayCodec.STANDARD_LIMIT))
-        .header(ReplayCodec.BATTLE_HEADER, Integer.toString(ReplayCodec.LIMIT)).build());
+    listening = http.newCall(reader.build());
     listening.enqueue(new Callback() {
       @Override public void onFailure(Call call, IOException e) {
         reportFailure(call, e.getClass().getSimpleName() + ": " + e.getMessage());
@@ -324,11 +311,8 @@ final class ReplayRelay implements AutoCloseable {
     if (sending != null || uploads.isEmpty()) return;
     Upload upload = uploads.removeFirst();
     HttpUrl url = endpoint.newBuilder().addQueryParameter("session", session).build();
-    Request.Builder request = request(url).header(ReplayPrecision.HEADER, "1").header(ReplayDetails.HEADER, "7").header(ReplayArchiveClient.HEADER, "1")
-        .header(MAX_PAYLOAD, Integer.toString(ReplayCodec.STANDARD_LIMIT))
-        .header(ReplayCodec.BATTLE_HEADER, Integer.toString(ReplayCodec.LIMIT))
-        .header(ReplayNames.HEADER, ReplayNames.WEEK)
-        .header("HCW-Upload-Id", upload.id.toString()).header(RICH, "1").header(ITEMS, "1");
+    Request.Builder request = request(url, 7).header(ReplayArchiveClient.HEADER, "1")
+        .header("HCW-Upload-Id", upload.id.toString());
     if (upload.totalLevel > 0) request.header("HCW-Total-Level", Integer.toString(upload.totalLevel));
     sending = http.newCall(request.post(RequestBody.create(EVENTS, upload.bytes)).build());
     sending.enqueue(new Callback() {
@@ -355,9 +339,8 @@ final class ReplayRelay implements AutoCloseable {
   @Override public synchronized void close() {
     closed = true;
     connected = false;
-    uploads.clear();
+    cancelUploads();
     archive.close();
     resetSubscription();
-    if (sending != null) sending.cancel();
   }
 }
