@@ -7,6 +7,7 @@ import java.awt.Dimension;
 import java.awt.Point;
 import java.awt.Rectangle;
 import java.awt.event.InputEvent;
+import java.awt.event.KeyEvent;
 import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
 import java.nio.ByteBuffer;
@@ -171,6 +172,355 @@ public class ReplayOverlayTest {
 
   private void open() {
     replay.open(1, ReplayFixture.clip(243));
+  }
+
+  @Test public void directAndPackedFramesHaveSameColoursAfterResize() {
+    open();
+    ReplayRaster raster = new ReplayRaster();
+    raster.header.put(frame(),0,12);
+    for(int i=0;i<raster.rgb.length;i++)raster.rgb[i]=(i*91883)&0xffffff;
+    render();
+    for(int width:new int[]{765,1180}) {
+      size.setSize(width,600);
+      render();
+      replay.frame(raster.packedFrame());
+      BufferedImage expected=render();
+      replay.frame(raster.header.array(),raster);
+      BufferedImage actual=render();
+      assertArrayEquals(expected.getRGB(0,0,width,600,null,0,width),actual.getRGB(0,0,width,600,null,0,width));
+    }
+  }
+
+  @Test public void inspectUsesDisplayedFrameWithoutStoppingSeekingOrLeakingClicks() {
+    open();
+    ReplayRaster raster = new ReplayRaster();
+    raster.targets.actor(-1, "Pilot", 10, 10);
+    raster.header.put(frame(),0,12);
+    raster.dot(new float[]{354,204,1},8,0xff00);
+    replay.frame(raster.header.array(),raster);
+    raster.reset(0,0,0,0,0,1000);
+    render();
+    Rectangle r = replay.getBounds();
+    Point center = new Point(r.x + r.width / 2,r.y + r.height / 2);
+    // The next two frames are empty but neither has been painted.
+    replay.frame(raster.header.array(),raster);
+    replay.frame(raster.header.array(),raster);
+    click(center,3,0);
+    assertTrue(commands.isEmpty());
+    BufferedImage withMenu = render();
+    // The game menu is centred at the cursor with its top border at the click.
+    int menuX = center.x, menuY = center.y;
+    int background = withMenu.getRGB(menuX,menuY);
+    assertEquals(0xff5d5447, background);
+    assertEquals(Color.BLACK.getRGB(), withMenu.getRGB(menuX,menuY + 1));
+    assertEquals(0xff5d5447, withMenu.getRGB(menuX,menuY + 36));
+    raster.header.putShort(6,(short) 1900);
+    java.util.Arrays.fill(raster.rgb,0x446688);
+    replay.frame(raster.header.array(),raster);
+    BufferedImage later = render();
+    assertEquals(background,later.getRGB(menuX,menuY));
+    assertEquals(0xff446688,later.getRGB(center.x,center.y - 1));
+    replay.mouseMoved(event(MouseEvent.MOUSE_MOVED,new Point(center.x,center.y - 20),0,0));
+    assertEquals(0xff446688,render().getRGB(menuX,menuY));
+    click(center,3,0);
+    assertTrue(commands.isEmpty());
+    assertEquals(0xff446688,render().getRGB(menuX,menuY));
+  }
+
+  @Test public void examineOnlyConsumesTheMenuClickAndDoesNotControlReplayOrGame() {
+    open();
+    ReplayRaster raster = new ReplayRaster();
+    raster.header.put(frame(), 0, 12);
+    raster.targets.npcs = java.util.Map.of(14707, new ReplayMenu.Npc("Doom of Mokhaiotl", 558));
+    raster.targets.actor(14707, null, 10, 10);
+    raster.dot(new float[] {354, 204, 1}, 8, 0xff00);
+    replay.frame(raster.header.array(), raster);
+    render();
+    Rectangle r = replay.getBounds();
+    Point center = new Point(r.x + r.width / 2, r.y + r.height / 2);
+    click(center,3,0);
+    BufferedImage game = render();
+    assertEquals(0xff5d5447,game.getRGB(center.x,center.y));
+    assertEquals(0xff5d5447,game.getRGB(center.x,center.y+36));
+    assertNotEquals(0xff5d5447,game.getRGB(center.x,center.y+37));
+    Point examine = new Point(center.x, center.y+25);
+    replay.mouseMoved(event(MouseEvent.MOUSE_MOVED,examine,0,0));
+    render();
+    click(examine,1,0);
+    assertTrue(commands.isEmpty());
+    assertNotEquals(0xff5d5447,render().getRGB(center.x,center.y));
+  }
+
+  @Test public void rightClickWhilePausedNeverResumes() {
+    open();
+    ReplayRaster raster=new ReplayRaster();
+    raster.header.put(frame(),0,12).put(4,(byte)0);
+    raster.targets.actor(2042,"Zulrah",10,10);
+    raster.dot(new float[]{354,204,1},8,0xff00);
+    replay.frame(raster.header.array(),raster);
+    render();
+    Rectangle r=replay.getBounds();
+    click(new Point(r.x+r.width/2,r.y+r.height/2),3,0);
+    render();
+    assertTrue(commands.isEmpty());
+  }
+
+  @Test public void cameraWorksWhileReplayClosedAndStopsInterceptingAfterDismissal() {
+    var inbox = new ReplayInbox();
+    var played = new java.util.ArrayList<java.util.UUID>();
+    var camera = new ReplayCamera(inbox,played::add,null,p -> {});
+    replay.camera(camera,true);
+    Point icon = new Point(size.width-260,28);
+    render();
+    assertFalse(replay.mousePressed(event(MouseEvent.MOUSE_PRESSED,icon,1,0)).isConsumed());
+    var first = Replay12Test.entry(1,1);
+    inbox.offer(first);
+    inbox.offer(Replay12Test.entry(1,2));
+    assertNotEquals(Color.BLACK.getRGB(),render().getRGB(icon.x,icon.y));
+    click(icon,1,0);
+    assertEquals(List.of(first.id),played);
+    assertEquals(2,inbox.count());
+    inbox.played(first.id,new ReplayClip());
+    click(icon,3,0);
+    assertEquals(0,inbox.count());
+    assertFalse(replay.mousePressed(event(MouseEvent.MOUSE_PRESSED,icon,3,0)).isConsumed());
+    assertTrue(commands.isEmpty());
+  }
+
+  private void alt(boolean down) {
+    var event = new KeyEvent(canvas,down ? KeyEvent.KEY_PRESSED : KeyEvent.KEY_RELEASED,0,
+        down ? InputEvent.ALT_DOWN_MASK : 0, KeyEvent.VK_ALT, KeyEvent.CHAR_UNDEFINED);
+    if (down) replay.keyPressed(event);
+    else replay.keyReleased(event);
+    assertFalse("RuneLite still needs Alt",event.isConsumed());
+  }
+
+  @Test public void altAloneShowsEmptyCameraAndReleasingItRemovesTheHitbox() {
+    var inbox = new ReplayInbox();
+    var camera = new ReplayCamera(inbox,id -> fail("No replay"),new Point(30,60),p -> fail("No move"));
+    replay.camera(camera,true);
+    Point icon = new Point(46,76);
+    assertEquals(Color.BLACK.getRGB(),render().getRGB(icon.x,icon.y));
+    alt(true);
+    var preview = render();
+    assertNotEquals(Color.BLACK.getRGB(),preview.getRGB(icon.x,icon.y));
+    assertTrue(camera.contains(icon));
+    assertEquals(0,inbox.count());
+    assertNull(inbox.first());
+    assertEquals(new Color(0x563325).getRGB(),preview.getRGB(39,75));
+    alt(false);
+    assertFalse(camera.contains(icon));
+    assertEquals(Color.BLACK.getRGB(),render().getRGB(icon.x,icon.y));
+    assertFalse(replay.mousePressed(event(MouseEvent.MOUSE_PRESSED,icon,1,0)).isConsumed());
+    replay.camera(camera,false);
+    alt(true);
+    render();
+    assertFalse(camera.visible());
+    alt(false);
+  }
+
+  @Test public void emptyCameraCanMoveAndResetWithoutAnOpenReplay() {
+    var inbox = new ReplayInbox();
+    var saved = new ArrayList<Point>();
+    var camera = new ReplayCamera(inbox,id -> fail("Unexpected playback"),null,saved::add);
+    replay.camera(camera,true);
+    Point from = new Point(size.width-276+7,12+19), to = new Point(87,219);
+    alt(true);
+    render();
+    assertTrue(replay.mousePressed(event(MouseEvent.MOUSE_PRESSED,from,1,InputEvent.ALT_DOWN_MASK)).isConsumed());
+    alt(false);
+    assertTrue(replay.mouseDragged(event(MouseEvent.MOUSE_DRAGGED,to,0,0)).isConsumed());
+    render();
+    assertTrue(camera.contains(to));
+    assertTrue(replay.mouseReleased(event(MouseEvent.MOUSE_RELEASED,to,1,0)).isConsumed());
+    assertFalse(camera.visible());
+    assertEquals(List.of(new Point(80,200)),saved);
+    alt(true);
+    render();
+    assertTrue(camera.contains(to));
+    click(to,3,InputEvent.ALT_DOWN_MASK);
+    assertEquals(2,saved.size());
+    assertNull(saved.get(1));
+    render();
+    assertTrue(camera.contains(from));
+    alt(false);
+    assertFalse(camera.visible());
+    assertTrue(locations.isEmpty());
+    assertTrue(commands.isEmpty());
+    assertEquals(0,inbox.count());
+  }
+
+  @Test public void emptyCameraCancelsOnFocusLossAndPreservesArrivalsDuringPlacement() {
+    var inbox = new ReplayInbox();
+    var saved = new ArrayList<Point>();
+    var camera = new ReplayCamera(inbox,id -> fail("Unexpected playback"),new Point(45,50),saved::add);
+    replay.camera(camera,true);
+    open();
+    Point from = new Point(55,60), to = new Point(90,110);
+    alt(true);
+    render();
+    assertTrue(replay.mousePressed(event(MouseEvent.MOUSE_PRESSED,from,1,InputEvent.ALT_DOWN_MASK)).isConsumed());
+    replay.mouseDragged(event(MouseEvent.MOUSE_DRAGGED,to,0,InputEvent.ALT_DOWN_MASK));
+    replay.focusLost();
+    assertFalse(camera.visible());
+    replay.mouseReleased(event(MouseEvent.MOUSE_RELEASED,to,1,0));
+    assertTrue(saved.isEmpty());
+    alt(true);
+    render();
+    assertTrue(camera.contains(from));
+    assertTrue(replay.mousePressed(event(MouseEvent.MOUSE_PRESSED,from,1,InputEvent.ALT_DOWN_MASK)).isConsumed());
+    var first = Replay12Test.entry(1,1);
+    inbox.offer(first);
+    replay.mouseDragged(event(MouseEvent.MOUSE_DRAGGED,to,0,InputEvent.ALT_DOWN_MASK));
+    replay.mouseReleased(event(MouseEvent.MOUSE_RELEASED,to,1,InputEvent.ALT_DOWN_MASK));
+    alt(false);
+    render();
+    assertTrue(camera.contains(to));
+    assertEquals(List.of(new Point(80,100)),saved);
+    assertEquals(first.id,inbox.first());
+    assertEquals(1,inbox.count());
+    assertTrue(commands.isEmpty());
+  }
+
+  @Test public void altDragCameraWhenClosedSavesOnlyOnReleaseAndResetKeepsQueue() {
+    var inbox = new ReplayInbox();
+    var saved = new ArrayList<Point>();
+    var played = new ArrayList<java.util.UUID>();
+    var camera = new ReplayCamera(inbox,played::add,null,saved::add);
+    replay.camera(camera,true);
+    var first = Replay12Test.entry(1,1);
+    inbox.offer(first);
+    inbox.offer(Replay12Test.entry(1,2));
+    render();
+    int alt = InputEvent.ALT_DOWN_MASK;
+    Point from = new Point(size.width-276+7,12+19), to = new Point(87,219);
+    click(from,1,alt);
+    assertTrue(saved.isEmpty());
+    assertTrue(replay.mousePressed(event(MouseEvent.MOUSE_PRESSED,from,1,alt)).isConsumed());
+    assertTrue(replay.mouseDragged(event(MouseEvent.MOUSE_DRAGGED,to,0,alt)).isConsumed());
+    render();
+    assertTrue(saved.isEmpty());
+    assertTrue(camera.contains(new Point(80,200)));
+    assertFalse(camera.contains(new Point(79,200)));
+    assertFalse(camera.contains(from));
+    assertTrue(replay.mouseReleased(event(MouseEvent.MOUSE_RELEASED,to,1,0)).isConsumed());
+    assertTrue(replay.mouseClicked(event(MouseEvent.MOUSE_CLICKED,to,1,0)).isConsumed());
+    assertEquals(List.of(new Point(80,200)),saved);
+    // Reconstruct from the stored profile value, as on plugin restart.
+    var restored = new ReplayCamera(inbox,played::add,saved.get(0),saved::add);
+    replay.camera(restored,true);
+    render();
+    assertTrue(restored.contains(to));
+    assertFalse(restored.contains(from));
+    click(to,3,alt);
+    assertEquals(2,saved.size());
+    assertNull(saved.get(1));
+    render();
+    assertTrue(restored.contains(from));
+    assertFalse(restored.contains(to));
+    assertEquals(2,inbox.count());
+    assertTrue(played.isEmpty());
+    assertTrue(locations.isEmpty());
+    assertTrue(commands.isEmpty());
+    click(from,1,0);
+    assertEquals(List.of(first.id),played);
+  }
+
+  @Test public void iconAndWindowMoveIndependentlyAndIconFollowsCanvasLimits() {
+    var inbox = new ReplayInbox();
+    var saved = new ArrayList<Point>();
+    var camera = new ReplayCamera(inbox,id -> fail("Unexpected playback"),new Point(500,100),saved::add);
+    replay.camera(camera,true);
+    inbox.offer(Replay12Test.entry(1,1));
+    open();
+    render();
+    var window = new Rectangle(replay.getBounds());
+    Point inside = new Point(508,112);
+    assertTrue(window.contains(inside));
+    assertTrue(camera.contains(inside));
+    drag(inside,new Point(999,999),InputEvent.ALT_DOWN_MASK);
+    int side = ReplayItemPanel.TAB_SIZE;
+    assertEquals(List.of(new Point(size.width-side,size.height-side)),saved);
+    render();
+    assertEquals(window,replay.getBounds());
+    assertTrue(locations.isEmpty());
+    assertTrue(camera.contains(new Point(764,502)));
+    size.setSize(400,300);
+    render();
+    assertTrue(camera.contains(new Point(399,299)));
+    size.setSize(765,503);
+    render();
+    assertTrue(camera.contains(new Point(764,502)));
+    assertEquals(1,saved.size());
+    drag(new Point(window.x+50,window.y+90),new Point(140,180),InputEvent.ALT_DOWN_MASK);
+    render();
+    assertEquals(1,locations.size());
+    assertTrue(camera.contains(new Point(764,502)));
+    assertTrue(replay.mousePressed(event(MouseEvent.MOUSE_PRESSED,new Point(760,500),1,InputEvent.ALT_DOWN_MASK)).isConsumed());
+    replay.end();
+    assertTrue(replay.mouseDragged(event(MouseEvent.MOUSE_DRAGGED,new Point(-2,-3),0,0)).isConsumed());
+    assertTrue(replay.mouseReleased(event(MouseEvent.MOUSE_RELEASED,new Point(-2,-3),1,0)).isConsumed());
+    assertEquals(new Point(0,0),saved.get(1));
+    render();
+    assertTrue(camera.contains(new Point(0,0)));
+    assertTrue(commands.isEmpty());
+    assertEquals(1,inbox.count());
+  }
+
+  @Test public void cameraDragDoesNotCarryOverToAnotherProfileOrHiddenIcon() {
+    var inbox = new ReplayInbox();
+    var saved = new ArrayList<Point>();
+    var camera = new ReplayCamera(inbox,id -> fail("Unexpected playback"),new Point(50,50),saved::add);
+    inbox.offer(Replay12Test.entry(1,1));
+    replay.camera(camera,true);
+    render();
+    Point from = new Point(60,60), to = new Point(200,190);
+    replay.mousePressed(event(MouseEvent.MOUSE_PRESSED,from,1,InputEvent.ALT_DOWN_MASK));
+    replay.mouseDragged(event(MouseEvent.MOUSE_DRAGGED,to,0,0));
+    replay.restoreCameraLocation(new Point(190,180));
+    render();
+    replay.mouseReleased(event(MouseEvent.MOUSE_RELEASED,to,1,0));
+    assertTrue(camera.contains(to));
+    replay.mousePressed(event(MouseEvent.MOUSE_PRESSED,to,1,InputEvent.ALT_DOWN_MASK));
+    replay.mouseDragged(event(MouseEvent.MOUSE_DRAGGED,from,0,0));
+    replay.camera(camera,false);
+    replay.mouseReleased(event(MouseEvent.MOUSE_RELEASED,from,1,0));
+    assertFalse(camera.contains(from));
+    assertTrue(saved.isEmpty());
+    replay.camera(camera,true);
+    render();
+    assertTrue(camera.contains(to));
+    inbox.clear();
+    render();
+    assertFalse(replay.mousePressed(event(MouseEvent.MOUSE_PRESSED,to,1,InputEvent.ALT_DOWN_MASK)).isConsumed());
+  }
+
+  @Test public void skillsAndInventoryAreExclusiveEvenOnFixedCanvas() {
+    var clip=ReplayFixture.clip(243);
+    clip.levels.observe(0,Replay12Test.stats(0,115,1920));
+    var panel=new ReplayItemPanel(clip);
+    var screen=new BufferedImage(708,408,BufferedImage.TYPE_INT_RGB);
+    var g=screen.createGraphics();
+    panel.select(3);
+    panel.paint(g,148,34,708,359,639,0,0);
+    assertEquals(266,panel.panel.height);
+    assertFalse(panel.stats.intersects(panel.panel));
+    panel.select(3);
+    assertTrue(panel.panel.isEmpty());
+    panel.toggle(false);
+    panel.paint(g,148,34,708,359,639,0,0);
+    assertEquals(44,panel.panel.height);
+    panel.select(3);
+    assertTrue(panel.showInsteadOfCard(354));
+    panel.paint(g,6,36,354,160,287,0,0);
+    assertFalse(panel.panel.isEmpty());
+    assertFalse(panel.stats.intersects(panel.panel));
+    assertTrue(new Rectangle(354,160).contains(panel.panel));
+    var old = new ReplayItemPanel(ReplayFixture.clip(243));
+    old.select(3);
+    old.paint(g,148,34,708,359,639,0,0);
+    assertTrue(old.panel.isEmpty());
+    g.dispose();
   }
 
   private byte[] frame() {

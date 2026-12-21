@@ -19,7 +19,7 @@ public class ReplayCrowdTest {
     ReplayClip clip = ReplayCodec.decode(full);
     assertArrayEquals(full, ReplayCodec.encode(clip));
     assertEquals(14_000, clip.duration);
-    assertEquals(0, clip.frames.get(clip.frameAt(7000)).state.hp);
+    assertEquals(0, clip.frames.get(clip.frameAt(10_000)).state.hp);
     assertEquals(141, clip.crowd.frames.size());
     assertEquals(10, Arrays.stream(clip.crowd.frames.get(0).members).filter(m -> m.model >= 0).count());
     assertEquals(10, Arrays.stream(clip.crowd.frames.get(0).members).filter(m -> m.model < 0).count());

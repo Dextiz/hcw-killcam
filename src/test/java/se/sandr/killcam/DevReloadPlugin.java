@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.util.List;
 import javax.inject.Inject;
 import javax.swing.Timer;
+import net.runelite.api.Client;
 import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.events.ExternalPluginsChanged;
 import net.runelite.client.plugins.Plugin;
@@ -26,6 +27,8 @@ public final class DevReloadPlugin extends Plugin {
 
   @Inject private PluginManager plugins;
   @Inject private EventBus events;
+  @Inject private Client client;
+  private GroupLifeProbe lifeProbe;
   private Path pointer;
   private Timer timer;
   private String attempted;
@@ -35,6 +38,8 @@ public final class DevReloadPlugin extends Plugin {
   @Override
   protected void startUp() {
     pointer = Path.of(System.getProperty("hcw.devBundleFile"));
+    lifeProbe = new GroupLifeProbe(client, LOG::info);
+    events.register(lifeProbe);
     timer = new Timer(1000, e -> checkBuild());
     timer.setInitialDelay(0);
     timer.start();
@@ -43,6 +48,8 @@ public final class DevReloadPlugin extends Plugin {
   @Override
   protected void shutDown() throws Exception {
     timer.stop();
+    events.unregister(lifeProbe);
+    lifeProbe = null;
     attempted = null;
     if (active == null) return;
     try {

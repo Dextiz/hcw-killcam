@@ -189,21 +189,27 @@ final class ReplayMotion {
 
   static final class Flight {
     final int scene, spot, start, duration;
-    final float[][] samples;
+    private static final int WIDTH = 5;
+    private final float[] samples;
 
     Flight(ReplayClip clip, ReplayClip.Frame frame, ReplayMotion player, ReplayMotion opponent,
         ReplayGround ground) {
+      this(clip,frame,player,opponent,ground,new ReplayImpacts(clip));
+    }
+
+    Flight(ReplayClip clip, ReplayClip.Frame frame, ReplayMotion player, ReplayMotion opponent,
+        ReplayGround ground, ReplayImpacts impacts) {
       ShotData shot = frame.state.shot;
       scene = clip.sceneAt(frame.time);
       spot = shot.id;
       start = frame.time + shot.delay;
-      duration = shot.duration;
+      duration = impacts.duration(frame,start,shot.duration);
       ReplayClip.Location location = clip.location(scene);
       float[] local = player.position(frame.time, frame.state.actor, location);
       float[] other = {local[0] + shot.dx, local[1] + shot.dy};
       NpcData npc = frame.state.npc;
       int targetNpc = npc != null && Math.abs(npc.actor.x - frame.state.actor.x - shot.dx) <= 1
-          && Math.abs(npc.actor.y - frame.state.actor.y - shot.dy) <= 1 ? npc.id : -2;
+          && Math.abs(npc.actor.y - frame.state.actor.y - shot.dy) <= 1 ? ReplayImpacts.identity(npc) : -2;
       float[] source = actorAt(clip, shot.outgoing ? player : opponent, location, start, scene,
           shot.outgoing ? -1 : targetNpc);
       if (source == null) source = shot.outgoing ? local : other;
@@ -215,27 +221,57 @@ final class ReplayMotion {
     }
 
     Flight(ReplayClip clip, ReplayCrowd.Shot shot, ReplayGround ground) {
+      this(clip, shot, ground, new ReplayMotion(clip, false), new ReplayMotion(clip, true),
+          new ReplayImpacts(clip), new ReplayCrowdMotion(clip));
+    }
+
+    Flight(ReplayClip clip, ReplayCrowd.Shot shot, ReplayGround ground, ReplayMotion player,
+        ReplayMotion opponent, ReplayImpacts impacts, ReplayCrowdMotion crowd) {
       scene = clip.sceneAt(shot.time);
       spot = shot.effect;
       start = shot.time + shot.delay;
-      duration = shot.duration;
+      duration = impacts.duration(shot,start,shot.duration);
       ReplayClip.Location location = clip.location(scene);
       float[] source = {shot.fromX - location.x + ReplayGround.RADIUS + .5f,
           shot.fromY - location.y + ReplayGround.RADIUS + .5f};
       float[] target = {shot.toX - location.x + ReplayGround.RADIUS + .5f,
           shot.toY - location.y + ReplayGround.RADIUS + .5f};
-      samples = trajectory(source, target, null, ground, duration);
+      IntFunction<float[]> follow = null;
+      if (shot.target == ReplayCrowd.Shot.LOCAL)
+        follow = age -> actorAt(clip, player, location, start+age, scene, -1);
+      else if (shot.target >= 0)
+        follow = age -> memberAt(clip, opponent, crowd, location, start+age, scene, shot.target);
+      samples = trajectory(source, target, follow, ground, duration);
     }
 
-    private static float[][] trajectory(float[] source, float[] target, IntFunction<float[]> targetAt,
+    private static float[] memberAt(ReplayClip clip, ReplayMotion opponent, ReplayCrowdMotion crowd, ReplayClip.Location loc,
+        int time, int scene, int key) {
+      if (time < 0 || time > clip.duration || clip.sceneAt(time) != scene) return null;
+      var primary = clip.frames.get(clip.frameAt(time)).state.npc;
+      if (primary != null && primary.crowdKey == key)
+        return opponent.position(time,primary.actor,loc);
+      int index = clip.crowd.frameAt(time);
+      if (index < 0) return null;
+      var frame = clip.crowd.frames.get(index);
+      if (clip.sceneAt(frame.time) != scene) return null;
+      for (int i = 0; i < frame.members.length; i++) {
+        if (frame.members[i].key != key) continue;
+        var motion = crowd.frames[index][i];
+        return new float[]{motion.x(time) - loc.x + ReplayGround.RADIUS + .5f,
+            motion.y(time) - loc.y + ReplayGround.RADIUS + .5f};
+      }
+      return null;
+    }
+
+    private static float[] trajectory(float[] source, float[] target, IntFunction<float[]> targetAt,
         ReplayGround ground, int duration) {
       float x = source[0], y = source[1], z = height(ground, source);
       float lift = clamp(10.88f * (float) Math.hypot(target[0] - x, target[1] - y), 12, 75);
       float vz = (height(ground, target) - z + 4 * lift) / duration;
-      float[][] samples = new float[(duration + EFFECT_STEP - 1) / EFFECT_STEP + 1][];
+      float[] samples = new float[WIDTH * ((duration + EFFECT_STEP - 1) / EFFECT_STEP + 1)];
       float yaw = 0, pitch = 0;
       for (int i = 0, age = 0; age < duration; i++, age += EFFECT_STEP) {
-        float[] moving = targetAt == null ? null : targetAt.apply(age);
+        float[] moving = targetAt == null ? null : targetAt.apply(Math.min(age + EFFECT_STEP, duration));
         if (moving != null) target = moving;
         float remaining = duration - age;
         float dt = Math.min(EFFECT_STEP, remaining);
@@ -243,13 +279,13 @@ final class ReplayMotion {
         float acceleration = 2 * (height(ground, target) - z - vz * remaining) / (remaining * remaining);
         yaw = (float) Math.atan2(vx, vy) / ANGLE;
         pitch = (float) Math.atan2(vz, 128 * Math.hypot(vx, vy));
-        samples[i] = new float[] {x, y, z, yaw, pitch};
+        write(samples, i * WIDTH, x, y, z, yaw, pitch);
         x += vx * dt;
         y += vy * dt;
         z += vz * dt + .5f * acceleration * dt * dt;
         vz += acceleration * dt;
       }
-      samples[samples.length - 1] = new float[] {x, y, z, yaw, pitch};
+      write(samples, samples.length - WIDTH, x, y, z, yaw, pitch);
       return samples;
     }
 
@@ -264,15 +300,24 @@ final class ReplayMotion {
       KillCamRuntime.State state = clip.frames.get(clip.frameAt(at)).state;
       if (!state.visible) return null;
       if (npc == -1) return path.position(at, state.actor, loc);
-      return state.npc != null && state.npc.id == npc ? path.position(at, state.npc.actor, loc) : null;
+      return state.npc != null && ReplayImpacts.identity(state.npc) == npc ? path.position(at, state.npc.actor, loc) : null;
+    }
+
+    private static void write(float[] data, int i, float x, float y, float z, float yaw, float pitch) {
+      data[i] = x;
+      data[i+1] = y;
+      data[i+2] = z;
+      data[i+3] = yaw;
+      data[i+4] = pitch;
     }
 
     float[] at(int age) {
-      int index = age / EFFECT_STEP;
-      float[] a = samples[index], b = samples[index + 1];
-      float t = (float) (age % EFFECT_STEP) / Math.min(EFFECT_STEP, duration - index * EFFECT_STEP);
-      return new float[] {mix(a[0], b[0], t), mix(a[1], b[1], t), mix(a[2], b[2], t),
-          angle(a[3], b[3], t), mix(a[4], b[4], t)};
+      age = Math.max(0, Math.min(age, duration));
+      int index = Math.min(age / EFFECT_STEP, samples.length / WIDTH - 2);
+      int a = index * WIDTH, b = a + WIDTH;
+      float t = (float) (age - index * EFFECT_STEP) / Math.min(EFFECT_STEP, duration - index * EFFECT_STEP);
+      return new float[] {mix(samples[a],samples[b],t), mix(samples[a+1],samples[b+1],t),
+          mix(samples[a+2],samples[b+2],t), angle(samples[a+3],samples[b+3],t), mix(samples[a+4],samples[b+4],t)};
     }
   }
 }

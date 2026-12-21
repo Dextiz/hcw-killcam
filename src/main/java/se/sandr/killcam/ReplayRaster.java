@@ -16,6 +16,7 @@ final class ReplayRaster {
   private static final int MAX_TRANSLUCENT_FACES = 16_384;
   private static final float[][] NO_PROJECTED_VERTICES = new float[0][];
   final int[] rgb = new int[WIDTH * HEIGHT];
+  ReplayTargets targets = new ReplayTargets();
   private final float[] depth = new float[rgb.length];
   private final int[] palette = new int[256];
   private final int[] faceColors = new int[3];
@@ -25,8 +26,12 @@ final class ReplayRaster {
   private boolean overflow, translucentPass;
   private float[][] projected = NO_PROJECTED_VERTICES;
   private ByteBuffer frame;
+  final ByteBuffer header = ByteBuffer.allocate(12);
   private double brightness = Double.NaN;
+  int textureTime;
+  private final float[][] blendedUv = new float[3][2];
   private float focusX, focusY, height, sy, cy, sp, cp, distance;
+  private float depthScale = 1;
 
   private static final class TranslucentFace {
     final float[] a = new float[3], b = new float[3], c = new float[3];
@@ -34,6 +39,8 @@ final class ReplayRaster {
     ReplayMesh.Texture texture;
     float[][] uv;
     int transparency;
+    float scale;
+    byte actor;
 
     void set(float[] a, float[] b, float[] c, int[] colors, ReplayMesh.Texture texture,
         float[][] uv, int transparency) {
@@ -46,7 +53,7 @@ final class ReplayRaster {
       this.transparency = transparency;
     }
 
-    double reciprocalDepth() { return a[2] + b[2] + c[2]; }
+    double reciprocalDepth() { return (a[2] + b[2] + c[2]) * scale; }
   }
 
   ReplayRaster() { setBrightness(DEFAULT_BRIGHTNESS); }
@@ -54,6 +61,20 @@ final class ReplayRaster {
   ByteBuffer frame() {
     if (frame == null) frame = ByteBuffer.allocate(12 + rgb.length * 3);
     return frame.clear();
+  }
+
+  // Compatibility for byte consumers. The in-client overlay takes the RGB integers directly.
+  byte[] packedFrame() {
+    ByteBuffer out = frame();
+    out.put(header.array());
+    int offset = out.position();
+    byte[] bytes = out.array();
+    for (int pixel : rgb) {
+      bytes[offset++] = (byte) pixel;
+      bytes[offset++] = (byte) (pixel >> 8);
+      bytes[offset++] = (byte) (pixel >> 16);
+    }
+    return bytes;
   }
 
   void release() {
@@ -65,6 +86,8 @@ final class ReplayRaster {
 
   void reset(float x, float y, float height, float yaw, float pitch, float distance) {
     overflow = translucentPass = false;
+    depthScale = 1;
+    targets.clear();
     Arrays.fill(rgb, 0x242b2a);
     Arrays.fill(depth, 0);
     clearFaces();
@@ -129,24 +152,29 @@ final class ReplayRaster {
 
   void mesh(ReplayMesh mesh, ReplayMesh tween, float blend, Map<Integer, ReplayMesh.Texture> textures,
       float x, float y, float h, float yaw, float tilt) {
-    mesh(mesh, tween, blend, textures, x, y, h, yaw, tilt, null, null, null);
+    mesh(mesh, tween, blend, textures, x, y, h, yaw, tilt, null, null, null, false);
+  }
+
+  void crowdMesh(ReplayMesh mesh, ReplayMesh tween, float blend, Map<Integer, ReplayMesh.Texture> textures,
+      float x, float y, float h, float yaw, boolean dense) {
+    mesh(mesh, tween, blend, textures, x, y, h, yaw, 0, null, null, null, dense);
   }
 
   /** Returns true when the scenery was hidden because it covers the player. */
   boolean scenery(ReplayMesh mesh, Map<Integer, ReplayMesh.Texture> textures, float x, float y, float h,
       float yaw, float[][] subject) {
-    return mesh(mesh, null, 0, textures, x, y, h, yaw, 0, subject, null, null);
+    return mesh(mesh, null, 0, textures, x, y, h, yaw, 0, subject, null, null, false);
   }
 
   boolean scenery(ReplayMesh mesh, Map<Integer, ReplayMesh.Texture> textures, float x, float y,
       ReplayGround ground, ReplayLand.TerrainProp prop, float[][] subject) {
     float h = prop.contour < 0 ? ground.height(x, y, prop.below) : ground.contourHeight(x, y, prop.below);
-    return mesh(mesh, null, 0, textures, x, y, h, prop.yaw, 0, subject, ground, prop);
+    return mesh(mesh, null, 0, textures, x, y, h, prop.yaw, 0, subject, ground, prop, false);
   }
 
   private boolean mesh(ReplayMesh mesh, ReplayMesh tween, float blend, Map<Integer, ReplayMesh.Texture> textures,
       float x, float y, float h, float yaw, float tilt, float[][] subject,
-      ReplayGround ground, ReplayLand.TerrainProp prop) {
+      ReplayGround ground, ReplayLand.TerrainProp prop, boolean cullBackfaces) {
     project(x * 128, y * 128, h, a);
     float radius = tween == null ? mesh.radius : Math.max(mesh.radius, tween.radius);
     float margin = 2 * radius * FOCAL * a[2];
@@ -177,12 +205,31 @@ final class ReplayRaster {
     }
     if (subject != null && obscuresSubject(mesh, textures, subject)) return true;
     for (int i = 0; i < mesh.faceCount(); i++) {
+      float[] p = projected[mesh.a(i)], q = projected[mesh.b(i)], r = projected[mesh.c(i)];
+      // Cache actor faces are wound towards the camera when the screen determinant is negative.
+      // Never use stale screen coordinates for a vertex behind the near plane.
+      if (cullBackfaces && p[2] > 0 && q[2] > 0 && r[2] > 0 && determinant(p,q,r) >= 0) continue;
       int alpha = mesh.transparency(i), material = mesh.material(i);
+      if (tween != null && mesh.material(i) == tween.material(i) && alpha != tween.transparency(i))
+        alpha = Math.round(mix(alpha, tween.transparency(i), blend));
       if ((translucentPass && alpha == 0) || (overflow && alpha != 0)) continue;
       ReplayMesh.Texture texture = material < 0 ? null : textures.get(material);
-      mesh.colors(i, faceColors);
-      face(projected[mesh.a(i)], projected[mesh.b(i)], projected[mesh.c(i)], faceColors, texture, mesh.uv(i), alpha);
+      // Like the client depth bias, priority breaks near-coplanar ties only.
+      // Keep perspective interpolation on the unmodified depth.
+      depthScale = 1 + mesh.priority(i) / (128f * NEAR);
+      mesh.colors(i, faceColors, tween, blend);
+      float[][] uv = mesh.uv(i);
+      if (alpha == 0 && texture != null && texture.animated && tween != null && tween.material(i) == material) {
+        float[][] next = tween.uv(i);
+        for (int j = 0; j < 3; j++) {
+          blendedUv[j][0] = mix(uv[j][0], next[j][0], blend);
+          blendedUv[j][1] = mix(uv[j][1], next[j][1], blend);
+        }
+        uv = blendedUv;
+      }
+      face(p, q, r, faceColors, texture, uv, alpha);
     }
+    depthScale = 1;
     return false;
   }
 
@@ -281,6 +328,8 @@ final class ReplayRaster {
       drawTranslucentFaces();
     }
     if (translucent[faceCount] == null) translucent[faceCount] = new TranslucentFace();
+    translucent[faceCount].actor = targets.current;
+    translucent[faceCount].scale = depthScale;
     translucent[faceCount++].set(a, b, c, colors, texture, uv, transparency);
   }
 
@@ -299,15 +348,22 @@ final class ReplayRaster {
     clearFaces();
     overflow = false;
     translucentPass = true;
+    targets.repeat();
     return true;
   }
 
   void drawTranslucentFaces() {
+    byte previous = targets.current;
+    float savedScale = depthScale;
     Arrays.sort(translucent, 0, faceCount, Comparator.comparingDouble(TranslucentFace::reciprocalDepth));
     for (int i = 0; i < faceCount; i++) {
       TranslucentFace face = translucent[i];
+      targets.current = face.actor;
+      depthScale = face.scale;
       triangle(face.a, face.b, face.c, face.colors, face.texture, face.uv, face.transparency);
     }
+    targets.current = previous;
+    depthScale = savedScale;
     clearFaces();
   }
 
@@ -317,6 +373,9 @@ final class ReplayRaster {
 
   private void triangle(float[] a, float[] b, float[] c, int[] colors, ReplayMesh.Texture texture,
       float[][] uv, int transparency) {
+    // Nothing to cover during terrain and scenery. Avoid writing a second full screen of zeroes.
+    byte[] pick = targets.hasActors() ? targets.pixels : null;
+    byte tag = targets.current;
     float det = determinant(a, b, c);
     if (Math.abs(det) < .01f) return;
     int minX = Math.max(0, (int) Math.floor(Math.min(a[0], Math.min(b[0], c[0]))));
@@ -341,7 +400,8 @@ final class ReplayRaster {
         if (u < -.0001f || v < -.0001f || w < -.0001f) continue;
         if ((!ownsU && u <= .0001f) || (!ownsV && v <= .0001f) || (!ownsW && w <= .0001f)) continue;
         float ua = a[2] * u, vb = b[2] * v, wc = c[2] * w, z = ua + vb + wc;
-        if (z <= depth[i]) continue;
+        float depthWithPriority = z * depthScale;
+        if (depthWithPriority <= depth[i]) continue;
         int color;
         if (texture != null) {
           int pixel = sample(texture, uv, ua, vb, wc, z);
@@ -355,9 +415,11 @@ final class ReplayRaster {
         }
         int lit = texture == null ? shade(color) : color;
         if (transparency == 0) {
-          depth[i] = z;
+          depth[i] = depthWithPriority;
           rgb[i] = lit;
+          if (pick != null) pick[i] = tag;
         } else {
+          if (tag != 0 && transparency < 224) pick[i] = tag;
           rgb[i] = mixColor(lit, rgb[i], transparency / 256f);
         }
       }
@@ -374,9 +436,9 @@ final class ReplayRaster {
         mix(a & 255, b & 255, t));
   }
 
-  private static int sample(ReplayMesh.Texture texture, float[][] uv, float a, float b, float c, float depth) {
+  private int sample(ReplayMesh.Texture texture, float[][] uv, float a, float b, float c, float depth) {
     return texture.sample((a * uv[0][0] + b * uv[1][0] + c * uv[2][0]) / depth,
-        (a * uv[0][1] + b * uv[1][1] + c * uv[2][1]) / depth);
+        (a * uv[0][1] + b * uv[1][1] + c * uv[2][1]) / depth, textureTime);
   }
 
   private int shade(int rgb) {
@@ -422,7 +484,11 @@ final class ReplayRaster {
     if (point[2] <= 0) return;
     for (int y = -radius; y <= radius; y++) {
       for (int x = -radius; x <= radius; x++) {
-        if (x * x + y * y <= radius * radius) put((int) point[0] + x, (int) point[1] + y, color, 255);
+        if (x * x + y * y > radius * radius) continue;
+        int px = (int) point[0] + x, py = (int) point[1] + y;
+        if (px < 0 || py < 0 || px >= WIDTH || py >= HEIGHT) continue;
+        put(px, py, color, 255);
+        if (targets.current != 0) targets.pixels[py * WIDTH + px] = targets.current;
       }
     }
   }

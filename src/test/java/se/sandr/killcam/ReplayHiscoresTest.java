@@ -17,7 +17,7 @@ import okhttp3.ResponseBody;
 import org.junit.Test;
 
 public class ReplayHiscoresTest {
-  @Test public void looksUpOnlyTheSharedHcwReplaySubjectAndKeepsTestsOffline() throws Exception {
+  @Test public void onlyPermittedEventsRequestRankingAndTwoLivesNeverReuseProfile() throws Exception {
     var calls = new AtomicInteger();
     var requested = new AtomicReference<HttpUrl>();
     var http = new OkHttpClient.Builder().addInterceptor(chain -> {
@@ -33,20 +33,10 @@ public class ReplayHiscoresTest {
     }).build();
     var hiscores = new ReplayHiscores(http, new Gson());
     ReplayClip clip = ReplayFixture.clip(243);
-    assertNull(hiscores.lookup(clip, false, "Viewer").get(5, TimeUnit.SECONDS));
-    assertNull(hiscores.lookup(clip, true, "hcw_demo").get(5, TimeUnit.SECONDS));
-    clip.test = true;
-    assertNull(hiscores.lookup(clip, true, "Viewer").get(5, TimeUnit.SECONDS));
-    clip.test = false;
-    clip.normalWorld = true;
-    assertNull(hiscores.lookup(clip, true, "Viewer").get(5, TimeUnit.SECONDS));
+    assertNull(hiscores.atDeath(clip.name, false).get(5, TimeUnit.SECONDS));
+    assertNull(hiscores.atDeath("<invalid>", true).get(5, TimeUnit.SECONDS));
     assertEquals(0, calls.get());
-
-    clip.normalWorld = false;
-    assertNull(hiscores.lookup(clip, true, "Viewer").get(5, TimeUnit.SECONDS));
-    assertEquals(0, calls.get());
-    clip.fromRelay = true;
-    ReplayStats stats = hiscores.lookup(clip, true, "Viewer").get(5, TimeUnit.SECONDS);
+    ReplayStats stats = hiscores.atDeath(clip.name, true).get(5, TimeUnit.SECONDS);
     assertNotNull(stats);
     assertEquals(2200, stats.total);
     assertEquals(HiscoreSkill.HITPOINTS, stats.skill);
@@ -58,7 +48,8 @@ public class ReplayHiscoresTest {
     assertEquals("/api/killcam/hiscores", requested.get().encodedPath());
     assertEquals(Set.of("player"), requested.get().queryParameterNames());
     assertEquals(clip.name, requested.get().queryParameter("player"));
-    assertSame(stats, hiscores.lookup(clip, true, "Viewer").get(5, TimeUnit.SECONDS));
     assertEquals(1, calls.get());
+    assertNotSame(stats, hiscores.atDeath(clip.name, true).get(5, TimeUnit.SECONDS));
+    assertEquals(2, calls.get());
   }
 }

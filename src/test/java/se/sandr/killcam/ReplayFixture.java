@@ -2,7 +2,7 @@ package se.sandr.killcam;
 
 /** An isolated synthetic death with gear, projectiles and camera movement. */
 final class ReplayFixture {
-  static final int DEATH = 7600;
+  static final int DEATH = ReplayClip.BEFORE + 600;
 
   // One renderable face stands in for the client cache in playback tests.
   static void loadPlayer(ReplayEngine.Assets assets) {

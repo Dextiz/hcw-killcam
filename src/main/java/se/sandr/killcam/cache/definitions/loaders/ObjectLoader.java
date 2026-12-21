@@ -272,15 +272,16 @@ public class ObjectLoader
 		}
 		else if (opcode == 70)
 		{
-			def.setOffsetX(is.readUnsignedShort());
+			// Opcodes 70–72 are signed model translations on all three axes.
+			def.setOffsetX(is.readShort());
 		}
 		else if (opcode == 71)
 		{
-			def.setOffsetHeight(is.readUnsignedShort());
+			def.setOffsetHeight(is.readShort());
 		}
 		else if (opcode == 72)
 		{
-			def.setOffsetY(is.readUnsignedShort());
+			def.setOffsetY(is.readShort());
 		}
 		else if (opcode == 73)
 		{

@@ -9,6 +9,7 @@ import static org.junit.Assert.assertTrue;
 
 import java.io.IOException;
 import java.lang.reflect.Proxy;
+import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -30,13 +31,39 @@ import net.runelite.api.WallObject;
 import net.runelite.api.WorldView;
 import net.runelite.api.coords.LocalPoint;
 import net.runelite.api.coords.WorldPoint;
+import net.runelite.api.gameval.ObjectID;
 import net.runelite.api.kit.KitType;
 import org.junit.Test;
 import se.sandr.killcam.ReplayArena.Prop;
 import se.sandr.killcam.ReplayArena.PropKey;
 import se.sandr.killcam.ReplayArena.Snapshot;
+import se.sandr.killcam.cache.definitions.loaders.ObjectLoader;
 
 public class ReplayObjectsTest {
+  @Test public void decodesOlmHeadAtItsSignedHeightWithAllModelParts() {
+    byte[] data = ByteBuffer.allocate(18)
+        .put((byte) 7).put((byte) 3).putInt(32523).putInt(32522).putInt(41459)
+        .put((byte) 71).putShort((short) -1).put((byte) 0).array();
+    var def = new ObjectLoader().load(ObjectID.OLM_HEAD, data);
+    assertArrayEquals(new int[] {32523, 32522, 41459}, new SceneModels(null).objectParts(def, 10));
+    assertEquals(-1, def.getOffsetHeight());
+    assertEquals(0, def.getOffsetX());
+    assertEquals(0, def.getOffsetY());
+  }
+
+  @Test public void decodesSignedObjectOffsetsWithoutChangingUnsignedModelIds() {
+    byte[] data = ByteBuffer.allocate(14)
+        .put((byte) 5).put((byte) 1).putShort((short) 41459)
+        .put((byte) 70).putShort(Short.MIN_VALUE)
+        .put((byte) 71).putShort(Short.MAX_VALUE)
+        .put((byte) 72).putShort((short) -16).put((byte) 0).array();
+    var def = new ObjectLoader().load(1, data);
+    assertArrayEquals(new int[] {41459}, def.getObjectModels());
+    assertEquals(Short.MIN_VALUE, def.getOffsetX());
+    assertEquals(Short.MAX_VALUE, def.getOffsetHeight());
+    assertEquals(-16, def.getOffsetY());
+  }
+
   @Test public void capturesAnAnimatedDoorThenRemovesItsOldModel() {
     int sx = 20, sy = 21, wx = 3220, wy = 3221;
     LocalPoint point = new LocalPoint(sx * 128 + 64, sy * 128 + 64, 0);

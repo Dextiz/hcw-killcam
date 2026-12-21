@@ -68,11 +68,15 @@ final class DeathBroadcast {
   static String announcement(ChatMessage event) {
     if (event.getTimestamp() <= 0) return null;
     ChatMessageType type = event.getType();
-    if (type == ChatMessageType.BROADCAST) return plain(event.getMessage());
+    if (type != ChatMessageType.BROADCAST && type != ChatMessageType.GAMEMESSAGE) return null;
+    String line = plain(event.getMessage());
+    // A mirrored notification is display-only, including after chat history is restored.
+    if (line.startsWith("[HCW] ") || line.startsWith("New Kill Cam for ")) return null;
+    if (type == ChatMessageType.BROADCAST) return line;
     if (type != ChatMessageType.GAMEMESSAGE
         || (event.getName() != null && !event.getName().isBlank())
         || (event.getSender() != null && !event.getSender().isBlank())) return null;
-    return plain(event.getMessage());
+    return line;
   }
 
   // Replayed chat history must not confirm or display a new loss.

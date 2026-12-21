@@ -85,6 +85,14 @@ final class ReplayLand {
     return plane << 28 | x << 14 | y;
   }
 
+  private boolean matches(ReplayArena.PropKey landmark, int x, int y, int plane) {
+    List<Location> list = locations.get(key(x, y, plane));
+    if (list == null) return false;
+    for (Location object : list)
+      if (object.getId() == landmark.id && object.getType() == landmark.type) return true;
+    return false;
+  }
+
   enum Progress { YIELD, WAIT, READY }
 
   // Keep the cursor between client ticks. Only a genuine cache miss needs a delayed retry.
@@ -99,6 +107,8 @@ final class ReplayLand {
       int id = regionIds[nextRegion++];
       region((id >> 8) << 6, (id & 255) << 6);
       if (!regions.containsKey(id)) missing = true;
+      else if (regionIds.length == 1 && !request.landmarks.isEmpty())
+        ReplayInstanceAlignment.align(request, this::matches);
       if (System.nanoTime() >= deadline) return Progress.YIELD;
     }
     if (missing && nextRow == 0 && nextObject == 0) {

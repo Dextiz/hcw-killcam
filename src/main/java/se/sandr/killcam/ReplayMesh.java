@@ -60,16 +60,27 @@ final class ReplayMesh {
 
     private final Texture smaller;
     private final boolean filtered;
+    private static final int CYCLE = 128 * 20;
+    private final int scrollU, scrollV;
+    final boolean animated;
 
     Texture(int side, int[] pixels) {
-      this(side, pixels, false);
+      this(side, pixels, 0, 0);
     }
 
-    private Texture(int side, int[] pixels, boolean filtered) {
+    Texture(int side, int[] pixels, int direction, int speed) {
+      this(side, pixels, false, direction, speed);
+    }
+
+    private Texture(int side, int[] pixels, boolean filtered, int direction, int speed) {
+      // The client expresses speed in 1/128th of a tile per 20 ms game cycle.
+      scrollU = direction == 2 ? -speed : direction == 4 ? speed : 0;
+      scrollV = direction == 1 ? -speed : direction == 3 ? speed : 0;
+      animated = scrollU != 0 || scrollV != 0;
       this.side = side;
       this.pixels = pixels;
       this.filtered = filtered;
-      smaller = side >= 16 && side % 2 == 0 ? new Texture(side / 2, downsample(), true) : null;
+      smaller = side >= 16 && side % 2 == 0 ? new Texture(side / 2, downsample(), true, direction, speed) : null;
     }
 
     static long estimatedBytes(int side) {
@@ -117,6 +128,35 @@ final class ReplayMesh {
       return level;
     }
 
+    int sample(float u, float v, int time) {
+      if (!animated) return sample(u, v);
+      // Wrap before converting to float so every loop has exactly the same sampling positions.
+      u += (scrollU * time % CYCLE) / (float) CYCLE;
+      v += (scrollV * time % CYCLE) / (float) CYCLE;
+      float x = u * side - .5f, y = v * side - .5f;
+      int ix = (int)Math.floor(x), iy = (int)Math.floor(y);
+      int mask = side - 1;
+      int x0 = (side & mask) == 0 ? ix & mask : Math.floorMod(ix, side);
+      int y0 = (side & mask) == 0 ? iy & mask : Math.floorMod(iy, side);
+      int x1 = x0 + 1 == side ? 0 : x0 + 1, y1 = y0 + 1 == side ? 0 : y0 + 1;
+      int a = pixels[y0 * side + x0], b = pixels[y0 * side + x1];
+      int c = pixels[y1 * side + x0], d = pixels[y1 * side + x1];
+      if (transparent(a) || transparent(b) || transparent(c) || transparent(d))
+        return sample(u, v);
+      int dx = (int)((x - ix) * 256), dy = (int)((y - iy) * 256);
+      return lerp(lerp(a, b, dx), lerp(c, d, dx), dy);
+    }
+
+    private boolean transparent(int pixel) {
+      return filtered ? (pixel >>> 24) < 128 : (pixel & 0xffffff) == 0;
+    }
+
+    private static int lerp(int a, int b, int t) {
+      int rb = (a & 0xff00ff) * (256 - t) + (b & 0xff00ff) * t;
+      int g = (a & 0xff00) * (256 - t) + (b & 0xff00) * t;
+      return (rb >>> 8 & 0xff00ff) | (g >>> 8 & 0xff00);
+    }
+
     int sample(float u, float v) {
       int x = Math.min(side - 1, (int) ((u - Math.floor(u)) * side));
       int y = Math.min(side - 1, (int) ((v - Math.floor(v)) * side));
@@ -151,7 +191,7 @@ final class ReplayMesh {
     for (int i = 0; i < count; i++) {
       int a = buffer.getInt(), b = buffer.getInt(), c = buffer.getInt();
       int red = buffer.getInt(), green = buffer.getInt(), blue = buffer.getInt();
-      int flags = buffer.getInt(), material = (flags >>> 8) - 1;
+      int flags = buffer.getInt(), material = ((flags >>> 8) & 0x1ffff) - 1;
       int transparency = flags & 255;
       boolean hidden = blue == -2 || transparency == 255;
       if (material >= 0) {
@@ -169,7 +209,7 @@ final class ReplayMesh {
       visible[length++] = b;
       visible[length++] = c;
       visible[length++] = material;
-      visible[length++] = transparency;
+      visible[length++] = transparency | (flags >>> 25) << 8;
       visible[length++] = first;
       visible[length++] = second;
       visible[length++] = third;
@@ -187,6 +227,7 @@ final class ReplayMesh {
   boolean compatible(ReplayMesh next) {
     if (next == null || vertices.length != next.vertices.length || faces.length != next.faces.length
         || topology != next.topology) return false;
+    if (faces == next.faces) return true;
     for (int i = 0; i < faces.length; i += FACE_FIELDS) {
       if (faces[i] != next.faces[i] || faces[i + 1] != next.faces[i + 1]
           || faces[i + 2] != next.faces[i + 2]) return false;
@@ -200,7 +241,16 @@ final class ReplayMesh {
   int b(int face) { return faces[face * FACE_FIELDS + 1]; }
   int c(int face) { return faces[face * FACE_FIELDS + 2]; }
   int material(int face) { return faces[face * FACE_FIELDS + 3]; }
-  int transparency(int face) { return faces[face * FACE_FIELDS + 4]; }
+  int transparency(int face) { return faces[face * FACE_FIELDS + 4] & 255; }
+  int priority(int face) { return faces[face * FACE_FIELDS + 4] >>> 8; }
+
+  void colors(int face, int[] out, ReplayMesh other, float fraction) {
+    colors(face, out);
+    if (other == null || other.faces == faces || other.material(face) != material(face)) return;
+    int t = Math.round(fraction * 256), index = face * FACE_FIELDS + 5;
+    for (int i = 0; i < 3; i++)
+      if (out[i] != other.faces[index + i]) out[i] = Texture.lerp(out[i], other.faces[index + i], t);
+  }
   void colors(int face, int[] out) { System.arraycopy(faces, face * FACE_FIELDS + 5, out, 0, 3); }
   float[][] uv(int face) { return textureCoordinates == null ? null : textureCoordinates[face]; }
 

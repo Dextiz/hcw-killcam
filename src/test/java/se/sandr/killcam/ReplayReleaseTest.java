@@ -38,17 +38,17 @@ public class ReplayReleaseTest {
     int death = ReplayFixture.DEATH;
     recorder.sample(death - 1300, ReplayFixture.sample(death - 1300, 243));
     assertTrue(recorder.sample(death, ReplayFixture.sample(death, 243)));
-    assertNull(recorder.finish(death + 7000));
-    recorder.confirm(death + 7000, death);
-    ReplayClip clip = recorder.finish(death + 7000);
+    assertNull(recorder.finish(death + ReplayClip.AFTER));
+    recorder.confirm(death + ReplayClip.AFTER, death);
+    ReplayClip clip = recorder.finish(death + ReplayClip.AFTER);
     byte[] data = ReplayCodec.encodeForRelay(clip, true, 20480, true);
     ReplayClip copy = ReplayCodec.decode(data);
-    assertEquals(5700, copy.availableFrom);
-    assertEquals(5700, copy.frames.get(0).time);
-    assertEquals(7000, copy.frames.get(1).time);
+    assertEquals(8700, copy.availableFrom);
+    assertEquals(8700, copy.frames.get(0).time);
+    assertEquals(10_000, copy.frames.get(1).time);
     ReplayPlayback playback = new ReplayPlayback(copy, 0);
     playback.control('t', 0, 0, null, 90);
-    assertEquals(5700, playback.time(90));
+    assertEquals(8700, playback.time(90));
     assertNull(ReplayCodec.legacyCopy(copy, 20480));
     assertThrows(IOException.class, () -> ReplayCodec.encodeForRelay(clip, true));
     System.out.println("Partial pre-roll 1300 ms: " + data.length + " bytes");
@@ -61,11 +61,11 @@ public class ReplayReleaseTest {
       sample.rich = true;
       recorder.sample(i, sample);
     }
-    recorder.confirm(14600, 7600);
+    recorder.confirm(14600, ReplayFixture.DEATH);
     ReplayClip clip = recorder.finish(14600);
     assertNotNull(clip);
     assertTrue(clip.frames.size() <= ReplayClip.MAX_FRAMES);
-    assertTrue(clip.frames.stream().anyMatch(f -> f.time == 7000 && f.state.hp == 0));
+    assertTrue(clip.frames.stream().anyMatch(f -> f.time == 10_000 && f.state.hp == 0));
     assertTrue(clip.frames.stream().anyMatch(f -> f.state.shot != null));
     assertTrue(ReplayCodec.encodeForRelay(clip, true, 20480, true).length <= 20480);
   }
@@ -129,7 +129,7 @@ public class ReplayReleaseTest {
     ReplayClip dense = detailed(ReplayFixture.densePvpClip(243));
     byte[] reduced = ReplayCodec.encodeForRelay(dense, true, 20480, true);
     assertTrue(reduced.length <= 20480);
-    assertTrue(ReplayCodec.decode(reduced).frames.stream().anyMatch(f -> f.time == 7000 && f.state.hp == 0));
+    assertTrue(ReplayCodec.decode(reduced).frames.stream().anyMatch(f -> f.time == 10_000 && f.state.hp == 0));
     System.out.println("Random high entropy: " + reduced.length + " bytes");
   }
 
@@ -139,11 +139,11 @@ public class ReplayReleaseTest {
       KillCamRuntime.Sample sample = ReplayFixture.sample(i, 243);
       sample.rich = true;
       sample.crowd = new ReplayCrowd.Observation[] {
-        new ReplayCrowd.Observation(17, -1, sample.look, sample.state.actor, i > 7600 ? "Someone" : null, i)
+        new ReplayCrowd.Observation(17, -1, sample.look, sample.state.actor, i > ReplayFixture.DEATH ? "Someone" : null, i)
       };
       recorder.sample(i, sample);
     }
-    recorder.confirm(14600, 7600);
+    recorder.confirm(14600, ReplayFixture.DEATH);
     ReplayClip clip = recorder.finish(14600);
     assertTrue(clip.combatants.isEmpty());
     byte[] data = ReplayCodec.encodeForRelay(clip, true, 20480, true);
@@ -165,7 +165,7 @@ public class ReplayReleaseTest {
     rich.crowd.frames.clear();
     for (int i = 0; i < 10; i++) {
       ReplayCrowd.Member actor = i == 2 || i == 6 ? player : npc;
-      rich.crowd.frames.add(new ReplayCrowd.Frame(i * 100, new ReplayCrowd.Member[]{actor}));
+      rich.crowd.frames.add(new ReplayCrowd.Frame(3000 + i * 100, new ReplayCrowd.Member[]{actor}));
     }
     ReplayClip compact = ReplayCodec.decode(ReplayCodec.legacyCopy(rich, 8192));
     assertArrayEquals(new int[]{200, 300, 600, 700},
@@ -268,7 +268,7 @@ public class ReplayReleaseTest {
       sample.rich = true;
       assertTrue(engine.observe(start + i, sample));
     }
-    assertTrue(engine.confirm(start + 14600, start + 7600));
+    assertTrue(engine.confirm(start + 14600, start + ReplayFixture.DEATH));
   }
 
   @Test public void firstFrameIsRetriedBeforeSound() throws Exception {
@@ -349,7 +349,7 @@ public class ReplayReleaseTest {
           assertNotNull(visibleText(panel, "Share"));
           assertNull(visibleText(panel, "Try again"));
           String warning = ReplayHistoryPanel.shareWarning(entry, false);
-          for (String phrase : List.of(clip.name, "character name", "IP address", "24 hours", "Viewer only"))
+          for (String phrase : List.of(clip.name, "character name", "IP address", "7 days", "recorded player names", "Viewer only"))
             assertTrue(warning.contains(phrase));
           if (entry.pk) {
             assertNotNull(visibleText(panel, clip.pkVictim + " · PK"));
@@ -390,7 +390,7 @@ public class ReplayReleaseTest {
     long now = System.currentTimeMillis();
     var id = new java.util.UUID(0, 42);
     new DownloadedReplays(() -> root, () -> now).save(new RecentDeaths.Death(id, clip, data,
-        now - ReplayArchiveClient.RETENTION_MS - 1000, 0, true));
+        now - ReplayArchiveClient.RETENTION_MS + 60000, 0, true));
     try (var engine = new ReplayEngine(new Listener())) {
       assertNull(engine.archive());
       var panel = new java.util.concurrent.atomic.AtomicReference<ReplayHistoryPanel>();
@@ -464,7 +464,13 @@ public class ReplayReleaseTest {
             entry -> java.util.concurrent.CompletableFuture.completedFuture(true),
             played::add, saved::add, demo -> {}, () -> true, hidden -> {}));
         panel.get().onActivate();
-        ((javax.swing.AbstractButton) visibleText(panel.get(), "Recent deaths")).doClick(0);
+        var recentTab = (javax.swing.AbstractButton) visibleText(panel.get(), "Recent Deaths");
+        assertTrue(recentTab.isSelected());
+        ((javax.swing.AbstractButton) visibleText(panel.get(), "Local Deaths")).doClick(0);
+        assertFalse(recentTab.isSelected());
+        panel.get().onDeactivate();
+        panel.get().onActivate();
+        assertTrue(recentTab.isSelected());
       });
       try {
         clickReplayButton(panel.get(), expected.deceased(), "Play");
@@ -486,6 +492,7 @@ public class ReplayReleaseTest {
         panel.set(new ReplayHistoryPanel(engine, reopened, downloads, null, played::add,
             saved::add, demo -> {}, () -> true, hidden -> {}));
         panel.get().onActivate();
+        ((javax.swing.AbstractButton) visibleText(panel.get(), "Local Deaths")).doClick(0);
       });
       try {
         assertNull(engine.archive());

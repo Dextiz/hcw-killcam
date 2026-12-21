@@ -15,10 +15,10 @@ final class ReplayProfileCard {
   private static final int BASE_FONT_SIZE = 16, FONT_STEP = 4;
   private static final Color LABEL = new Color(236, 218, 172);
   private static final Color EDGE = new Color(24, 21, 17);
-  private static final Color LIP = new Color(129, 120, 97);
-  private static final Color SHADOW = new Color(62, 57, 48);
+  static final Color LIP = new Color(129, 120, 97);
+  static final Color SHADOW = new Color(62, 57, 48);
   private static final Color BLACK = new Color(17, 15, 12);
-  private static final TexturePaint STONE = surface();
+  static final TexturePaint STONE = surface();
 
   private ReplayProfileCard() {}
 
@@ -83,7 +83,7 @@ final class ReplayProfileCard {
     return number > 0 ? Integer.toString(number) : "-";
   }
 
-  private static void inset(Graphics2D g, int x, int y, int w, int h, Paint fill, Color light, Color dark) {
+  static void inset(Graphics2D g, int x, int y, int w, int h, Paint fill, Color light, Color dark) {
     g.setPaint(fill);
     g.fillRect(x, y, w, h);
     g.setColor(light);

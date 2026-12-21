@@ -5,28 +5,85 @@ import net.runelite.client.config.*;
 
 @ConfigGroup("hcwkillcam")
 public interface KillCamConfig extends Config {
+  String DISPLAY_KEY = "deathDisplay";
+  String AUDIENCE_KEY = "deathAudience";
+  String ANNOUNCEMENTS_KEY = "hcwAnnouncements";
+
+  @ConfigItem(keyName = DISPLAY_KEY, name = "New deaths", position = 0,
+      description = "Camera icon and Sound only alert you when a replay arrives. Automatic popup plays the sound when playback starts. "
+          + "Hold Alt to move the camera icon. Nothing turns off popup, icon and sound. New replays always have a chat link.")
+  default Display display() { return Display.CAMERA; }
+
+  enum Display {
+    POPUP("Automatic popup"), CAMERA("Camera icon"), SOUND("Sound only"), NONE("Nothing");
+
+    private final String label;
+    Display(String label) { this.label = label; }
+    @Override public String toString() { return label; }
+
+    static Display migrate(boolean auto, boolean paused, boolean camera) {
+      return auto && !paused ? POPUP : camera ? CAMERA : NONE;
+    }
+  }
+
+  @ConfigSection(name = "Types of deaths", description = "Choose what you receive. These settings never enable sharing.",
+      position = 1, closedByDefault = true)
+  String SOURCES = "deathSources";
+  @ConfigSection(name = "Recording & sharing", description = "Choose whether to share your own recordings.",
+      position = 2, closedByDefault = true)
+  String SHARING = "recording";
+  @ConfigSection(name = "Extra", description = "Filter by total level, customize sound and receive HCW announcements.",
+      position = 3, closedByDefault = true)
+  String EXTRA = "extra";
+
+  @ConfigItem(keyName = AUDIENCE_KEY, name = "Show", section = SOURCES, position = 0,
+      description = "Filter by the player who died. Friends / clan matches either group.")
+  default Audience audience() { return Audience.ALL; }
+
+  enum Audience {
+    ALL("All deaths", false, false), FRIENDS("Friends only", true, false),
+    CLAN("Clan only", false, true), BOTH("Friends/clan only", true, true);
+
+    final boolean friends, clan;
+    private final String label;
+    Audience(String label, boolean friends, boolean clan) {
+      this.label = label;
+      this.friends = friends;
+      this.clan = clan;
+    }
+    @Override public String toString() { return label; }
+
+    static Audience from(boolean friends, boolean clan) {
+      return friends ? clan ? BOTH : FRIENDS : clan ? CLAN : ALL;
+    }
+  }
+
+  @ConfigItem(keyName="watchHcw", name="Hardcore Worlds", description="Receive Hardcore World deaths and PKs.", section=SOURCES, position=1)
+  default boolean watchHcw() { return true; }
+  @ConfigItem(keyName="watchNormal", name="Normal Worlds", section=SOURCES, position=2,
+      description="Expand to choose Hardcore Ironman or Hardcore Group Ironman. Ordinary deaths are excluded.")
+  default boolean watchNormal() { return false; }
+  @ConfigItem(keyName="watchHcim", name="Hardcore Ironman", description="Show lost hardcore status on Normal Worlds.", section=SOURCES, position=3)
+  default boolean watchHcim() { return false; }
+  @ConfigItem(keyName="watchHcgim", name="Hardcore Group Ironman", description="Show confirmed group lives lost on Normal Worlds.", section=SOURCES, position=4)
+  default boolean watchHcgim() { return false; }
+
   String REPLAY_AREA_KEY = "replayArea";
   String REPLAY_SOUND_KEY = "replaySound";
   String SOUND_VOLUME_KEY = "soundVolume";
   String SHARING_KEY = "automaticDeathSharingAccepted";
   String VIEWER_ONLY_KEY = "viewerOnly";
   String MINIMUM_TOTAL_LEVEL_KEY = "minimumTotalLevel";
-  String ALL_DEATHS_KEY = "allDeaths";
-  String FRIENDS_DEATHS_KEY = "friendsDeaths";
-  String CLAN_DEATHS_KEY = "clanDeaths";
-  String PAUSE_REPLAYS_KEY = "pauseAutomaticReplays";
-  String AUTO_PLAY_DEATHS_KEY = "autoPlayDeathsOptIn";
-  String HIDE_HELP_KEY = "hideHelp";
   String RELAY_WARNING =
       "This feature submits your IP address to a 3rd-party server not controlled or verified by RuneLite developers";
 
   @ConfigItem(
       keyName = SHARING_KEY,
       name = "Death Replay Sharing",
-      description = "Keep your HCW deaths locally and share them and your announced PKs automatically. "
-          + "Replays include names, location, inventory, equipment and stack sizes. Your death can include a bank estimate.",
+      description = "Keep your hardcore deaths locally and share them and your announced PKs automatically. "
+          + "Replays include names, location, skills, inventory, equipment and stack sizes. Your death can include a bank estimate.",
       warning = RELAY_WARNING,
-      position = 3)
+      section = SHARING, position = 0)
   default boolean shareDeathReplays() {
     return false;
   }
@@ -37,28 +94,22 @@ public interface KillCamConfig extends Config {
       description = "Watch shared replays. Your HCW deaths and announced PKs stay on this device until you remove them. "
           + "Sharing requires confirmation.",
       warning = RELAY_WARNING,
-      position = 4)
+      section = SHARING, position = 1)
   default boolean viewerOnly() {
     return false;
   }
 
   @Range(min = 0, max = 100)
-  @ConfigItem(
-      keyName = REPLAY_AREA_KEY,
-      name = "Replay size (% of game area)",
-      position = 10,
-      description =
-          "0 uses automatic sizing, capped at 20% of the visible game canvas. Set 1–100 to choose"
-              + " your own size.")
-  default int replayArea() {
-    return 0;
-  }
+  @ConfigItem(keyName = REPLAY_AREA_KEY, name = "Window area", hidden = true,
+      description = "Remember the size chosen by dragging the replay corner.")
+  default int replayArea() { return 0; }
 
   @ConfigItem(
       keyName = REPLAY_SOUND_KEY,
       name = "Replay sound",
-      description = "Choose a game sound or a local WAV, AIFF or AU file to play when your death replay is ready.",
-      position = 1)
+      description = "Alert for new deaths, including your own, in Camera icon, Automatic popup and Sound only. "
+          + "Choose Off to mute. Custom files can be WAV, AIFF or AU.",
+      section = EXTRA, position = 1)
   default ReplaySound replaySound() {
     return ReplaySound.ICE_BARRAGE;
   }
@@ -68,40 +119,20 @@ public interface KillCamConfig extends Config {
       keyName = SOUND_VOLUME_KEY,
       name = "Sound volume",
       description = "Volume for game sounds and custom replay audio. Set 0 to mute.",
-      position = 2)
+      section = EXTRA, position = 2)
   default int soundVolume() {
     return 20;
   }
 
   @Range(min = 0, max = 3000)
-  @ConfigItem(keyName = MINIMUM_TOTAL_LEVEL_KEY, name = "Min Total level",
+  @ConfigItem(keyName = MINIMUM_TOTAL_LEVEL_KEY, name = "Min total level", section = EXTRA,
       description = "Minimum total level of the player who died. 0 shows every level.", position = 0)
   default int minimumTotalLevel() { return 0; }
 
-  @ConfigItem(keyName = ALL_DEATHS_KEY, name = "All deaths",
-      description = "Show deaths regardless of friends or clan membership.", position = 5)
-  default boolean allDeaths() { return true; }
-
-  @ConfigItem(keyName = CLAN_DEATHS_KEY, name = "Clan deaths",
-      description = "Show deaths of members of your clan.", position = 6)
-  default boolean clanDeaths() { return false; }
-
-  @ConfigItem(keyName = FRIENDS_DEATHS_KEY, name = "Friend deaths",
-      description = "Show deaths of players on your friends list.", position = 7)
-  default boolean friendsDeaths() { return false; }
-
-  @ConfigItem(keyName = PAUSE_REPLAYS_KEY, name = "Pause automatic replays",
-      description = "Queue new killcams for up to three hours while automatic playback is paused.", position = 9)
-  default boolean pauseAutomaticReplays() { return false; }
-
-  @ConfigItem(keyName = AUTO_PLAY_DEATHS_KEY, name = "Auto play deaths",
-      description = "Enable automatic playback of matching killcams. Replays can also be opened from chat or the sidebar.",
-      position = 8)
-  default boolean autoPlayDeaths() { return false; }
-
-  @ConfigItem(keyName = HIDE_HELP_KEY, name = "Hide help",
-      description = "Hide the replay controls guide.", position = 11)
-  default boolean hideHelp() { return false; }
+  @ConfigItem(keyName = ANNOUNCEMENTS_KEY, name = "HCW on regular worlds", section = EXTRA, position = 3,
+      description = "Show Hardcore World death announcements in chat on regular worlds, even when there is no Kill Cam. "
+          + "This only receives public announcements. It does not share your chat or change recording settings.")
+  default boolean hcwAnnouncements() { return false; }
 
   enum ReplaySound {
     ICE_BARRAGE("Ice Barrage", SoundEffectID.ICE_BARRAGE_IMPACT),

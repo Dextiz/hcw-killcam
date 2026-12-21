@@ -8,8 +8,9 @@ import se.sandr.killcam.KillCamRuntime.OverheadData;
 import se.sandr.killcam.KillCamRuntime.State;
 
 final class ReplayClip {
-  static final int BEFORE = 7000;
-  static final int AFTER = 7000;
+  static final int BEFORE = 10_000;
+  static final int AFTER = 4_000;
+  static final int LEGACY_BEFORE = 7_000;
   static final int LENGTH = BEFORE + AFTER;
   static final int MAX_FRAMES = 1024;
   static final int LEGACY_MAX_LOOKS = 64;
@@ -17,9 +18,22 @@ final class ReplayClip {
   static final int MAX_SCENE_CHANGES = 7;
 
   String name;
+  java.util.UUID playedId;
+  Integer playedFingerprint;
+  int kind = ReplayDetails.HCW;
+  final ReplayLoot loot = new ReplayLoot();
+  final ReplayLevels levels = new ReplayLevels();
+  final ReplayNames names = new ReplayNames();
+  final ReplayNames sharedNames = new ReplayNames();
+  String broadcastOpponent;
   String pkVictim;
   ReplayItems items;
   boolean test, normalWorld, localMotion;
+  // Both full-length formats are 14 s. Never infer the marker from HP or duration alone.
+  boolean tenFour;
+  // Transient auto-save instruction. On disk these remain non-shareable test clips.
+  boolean devDeath;
+  boolean unconfirmed;
   // v15 has two variants. Only the filtered copy may be accepted by the relay.
   boolean rich, publicTrack;
   // Local provenance only. Decoding bytes never authorizes a lookup.
@@ -29,6 +43,7 @@ final class ReplayClip {
   static int[] standardCamera() { return new int[] {0, 320, 2050}; }
   int revision, duration = LENGTH;
   ReplayStats stats;
+  RecordedProfile profile;
   int archiveTotalLevel;
   LocalBankValue.Report bank;
   Location origin;
@@ -86,7 +101,7 @@ final class ReplayClip {
     }
   }
 
-  int eventTime() { return duration == LENGTH ? BEFORE : 5000; }
+  int eventTime() { return duration != LENGTH ? 5000 : tenFour ? BEFORE : LEGACY_BEFORE; }
 
   int frameAt(int time) {
     int lo = 0, hi = frames.size();
@@ -124,5 +139,21 @@ final class ReplayClip {
 
   static boolean npcHit(int[] hit) {
     return hit[0] == 1 || hit[0] < 0;
+  }
+
+  static State snapshot(State original, int hp, boolean visible, boolean quiet) {
+    State state = new State();
+    state.actor = original.actor;
+    state.npc = original.npc;
+    state.camera = original.camera;
+    state.hp = hp;
+    state.max_hp = original.max_hp;
+    state.visible = visible;
+    if (!quiet) {
+      state.hit = original.hit;
+      state.hitPlayer = original.hitPlayer;
+      state.shot = original.shot;
+    }
+    return state;
   }
 }

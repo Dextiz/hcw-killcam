@@ -1,7 +1,6 @@
 package se.sandr.killcam;
 
 import java.awt.Dimension;
-import java.awt.FlowLayout;
 import java.awt.Point;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -11,10 +10,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntConsumer;
 import javax.inject.Inject;
-import javax.swing.BorderFactory;
-import javax.swing.JButton;
 import javax.swing.JOptionPane;
-import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
 import net.runelite.api.*;
 import net.runelite.api.coords.*;
@@ -37,11 +33,11 @@ import net.runelite.client.game.SpriteManager;
 import net.runelite.client.game.ItemManager;
 import net.runelite.client.ui.ClientToolbar;
 import net.runelite.client.ui.NavigationButton;
+import net.runelite.client.input.KeyManager;
 import net.runelite.client.input.MouseManager;
 import net.runelite.client.ui.overlay.OverlayManager;
 import net.runelite.client.util.Filepath;
 import net.runelite.client.util.ImageUtil;
-import net.runelite.client.util.LinkBrowser;
 import net.runelite.api.widgets.Widget;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
@@ -53,26 +49,17 @@ final class KillCamRuntime {
   private static final HttpUrl LIVE_RELAY = DEVELOPMENT_CAPTURE
       || KillCamRuntime.class.getResource("/hcw-live-relay") == null
       ? null : HttpUrl.get("https://hcw.sandr.se/api/killcam/events");
-  private static final String MODE_PROMPT_SEEN_KEY = "replayModePromptSeen";
-  private static final String SHARING_ACCEPTED_KEY = "replaySharingWithItemsAccepted";
+  // A local preview explicitly promises to keep data on this device. A shared
+  // configuration profile must never turn that choice into an upload consent.
+  private static final String MODE_PROMPT_SEEN_KEY = LIVE_RELAY == null
+      ? "localModePromptSeen" : "replayModePromptSeen";
+  private static final String SHARING_ACCEPTED_KEY = LIVE_RELAY == null
+      ? "localRecording120Accepted" : "replaySharing120Accepted";
+  private static final String SOURCE_ACCEPTED_KEY = "publicHcwSourceAccepted";
   private static final String SHARING_TITLE = "Death Replay Sharing";
   private static final String ACCEPT_SHARING = "Accept sharing";
-  private static final String REPLAY_GUIDE = "https://github.com/Dextiz/hcw-killcam#how-it-works";
-  private static final String SHARING_DETAILS =
-      "HCW Kill Cam reconstructs near 1:1 replays from gameplay events and game cache assets.<br><br>"
-          + "Your own HCW deaths are saved on this device until you remove the star.<br><br>"
-          + "<b>Accept sharing</b> automatically shares up to 14 seconds of event data "
-          + "<b>ONLY</b> when you lose Hardcore status "
-          + "or the game announces your PK on a Hardcore World. "
-          + "Our server keeps replays in <b>Recent deaths</b> for up to <b>24 hours</b>.<br>"
-          + "Replays may show names, location, estimated bank value and total level. "
-          + "Viewers can see your inventory and equipment, including quantities, at the time of your death or PK.<br>"
-          + "Viewers keep played clips locally for up to 24 hours after download and can keep favorites longer.<br><br>"
-          + "<i>But since you never die, this doesn’t matter… Right?</i>";
-  private static final String CONNECTION_DETAILS = DEVELOPMENT_CAPTURE
-      ? "This development client keeps replays local."
-      : "Our server sees your IP and a random session ID.";
   private static final String POSITION_KEY = "replayLocation";
+  private static final String CAMERA_POSITION_KEY = "cameraIconLocation";
   private static final String HIDE_DEMOS_KEY = "hideDemos";
   private static final String CUSTOM_SOUND_FILE_KEY = "customReplaySoundFile";
   @Inject private Client client;
@@ -88,6 +75,7 @@ final class KillCamRuntime {
   @Inject private ReplayHiscores hiscores;
   @Inject private ClientToolbar toolbar;
   @Inject private OverlayManager overlays;
+  @Inject private KeyManager keys;
   @Inject private MouseManager mouse;
   private volatile ReplayEngine engine;
   private volatile ReplayWindow window;
@@ -97,8 +85,12 @@ final class KillCamRuntime {
   private FavoriteReplays favorites;
   private enum ReplayMode { LOCAL, SHARE, VIEWER_ONLY }
   private volatile ReplayMode replayMode = ReplayMode.LOCAL;
+  private final ReplayChat replayChat = new ReplayChat();
+  private volatile HcwNoticePublisher noticeSource;
   private boolean writingReplayMode;
-  private boolean writingDeathFilters;
+  private volatile KillCamConfig.Audience audience = KillCamConfig.Audience.ALL;
+  private long nextAudienceRefresh;
+  private IronWorldsPanel ironOptions;
   private long modeChange;
   private NPC opponent;
   private ActorData lastPlayer, lastOpponent;
@@ -106,7 +98,16 @@ final class KillCamRuntime {
   private int lastOpponentId = -1;
   private final IdentityHashMap<Projectile, Integer> shots = new IdentityHashMap<>();
   private final ReplayCrowdCapture crowd = new ReplayCrowdCapture();
+  private final ReplayLootCapture loot = new ReplayLootCapture();
   private final ReplayArenaCapture arena = new ReplayArenaCapture();
+  private final IronLoss iron = new IronLoss();
+  private ReplayCamera camera;
+  private ReplayLevels.State skills;
+  private boolean skillUpdate = true;
+  private int testKind;
+  private int lastDevHp = -1;
+  private ReplayItems devItems;
+  private boolean devItemsChanged = true;
   private final DeathConfirmation loss = new DeathConfirmation();
   private String recordingDeathPlayer;
   private long recordingDeathUntil;
@@ -117,6 +118,9 @@ final class KillCamRuntime {
   }
 
   public void start(PluginDirectory pluginDirectory) {
+    migratePreferences();
+    ironOptions = new IronWorldsPanel(client.getCanvas(),config);
+    SwingUtilities.invokeLater(ironOptions::start);
     String savedSound = settings.getConfiguration(CONFIG_GROUP, KillCamConfig.REPLAY_SOUND_KEY);
     boolean hasCustomSound = settings.getConfiguration(CONFIG_GROUP, CUSTOM_SOUND_FILE_KEY) != null;
     if ("CHOOSE_FILE".equals(savedSound)
@@ -125,6 +129,7 @@ final class KillCamRuntime {
           hasCustomSound ? KillCamConfig.ReplaySound.CUSTOM_FILE : KillCamConfig.ReplaySound.ICE_BARRAGE);
     }
     favorites = new FavoriteReplays(pluginDirectory);
+    noticeSource = HcwNoticePublisher.provisioned(pluginDirectory, http, LIVE_RELAY);
     customSound = new CustomReplaySound(pluginDirectory, audioPlayer);
     window =
         new ReplayWindow(
@@ -142,10 +147,10 @@ final class KillCamRuntime {
             });
     ReplayWindow viewer = window;
     overlays.add(viewer);
+    keys.registerKeyListener(viewer);
     mouse.registerMouseListener(viewer);
     mouse.registerMouseWheelListener(viewer);
     viewer.setReplayArea(config.replayArea());
-    viewer.setHelpHidden(config.hideHelp());
     game.invokeLater(() -> viewer.setFixed(!client.isResized()));
     engine = new ReplayEngine(new ReplayEngine.Listener() {
       @Override public void loadAssets(ReplayEngine.Assets assets, CacheRequest request, ReplayClip clip) {
@@ -158,17 +163,45 @@ final class KillCamRuntime {
         game.invokeLater(() -> {
           if (window != viewer) return;
           if (clip.stats != null) showReplayStats(viewer, id, clip.stats);
+          viewer.loadMenuFont(client);
           var coins = items.getImage(ItemID.COINS, 10_000, false);
           coins.onLoaded(() -> viewer.setCoinIcon(id, coins));
           viewer.configureItems(id, sprites, () -> game.invokeLater(() ->
               window != viewer || viewer.loadItems(id, sprites, items, client.getItemCount())));
-          loadReplayHiscores(viewer, id, clip);
         });
       }
 
       @Override public void frame(byte[] frame) { viewer.frame(frame); }
+      @Override public void frame(ReplayRaster source) { viewer.frame(source.header.array(), source); }
       @Override public void end() { viewer.end(); }
-      @Override public void death() { queueDeathSound(viewer); }
+      @Override public void death() {
+        if (window == viewer && soundEnabled(config)) queueDeathSound(viewer);
+      }
+
+      @Override public void received(RecentDeaths.Death entry) {
+        SwingUtilities.invokeLater(() -> {
+          if (window == viewer && history != null) history.received(entry);
+        });
+      }
+
+      @Override public void newDeath(RecentDeaths.Death entry) {
+        game.invokeLater(() -> {
+          if (window == viewer && client.getGameState() == GameState.LOGGED_IN)
+            replayChat.ready(client, entry);
+        });
+      }
+
+      @Override public void announcement(HcwNotice notice) {
+        game.invokeLater(() -> {
+          if (window == viewer && client.getGameState() == GameState.LOGGED_IN && config.hcwAnnouncements()
+              && !client.getWorldType().contains(WorldType.HARDCORE_MAIN))
+            replayChat.announcement(client, notice, now());
+        });
+      }
+
+      @Override public CompletableFuture<ReplayStats> atDeath(String name) {
+        return hiscores.atDeath(name, window == viewer && LIVE_RELAY != null && replayMode == ReplayMode.SHARE);
+      }
 
       @Override public CompletableFuture<Boolean> acceptsDeath(DeathBroadcast.Death death) {
         return showIncomingDeath(viewer, death);
@@ -194,15 +227,23 @@ final class KillCamRuntime {
       }
     }, DEVELOPMENT_CAPTURE);
     ReplayEngine started = engine;
+    camera = new ReplayCamera(started.inbox, started::playRecentDeath,
+        settings.getConfiguration(CONFIG_GROUP, CAMERA_POSITION_KEY, Point.class),
+        position -> {
+          if (position == null) settings.unsetConfiguration(CONFIG_GROUP, CAMERA_POSITION_KEY);
+          else settings.setConfiguration(CONFIG_GROUP, CAMERA_POSITION_KEY, position);
+        });
+    updateDisplay(viewer, started);
+    updateFilters(started);
+    started.notices(config.hcwAnnouncements());
     started.setClientRevision(0);
     game.invokeLater(() -> {
-      if (engine == started && client.getGameState() == GameState.LOGGED_IN)
+      if (engine == started && client.getGameState() == GameState.LOGGED_IN) {
+        started.regularWorld(!client.getWorldType().contains(WorldType.HARDCORE_MAIN));
         started.setClientRevision(client.getRevision());
+      }
     });
-    engine.setAutomaticEnabled(config.autoPlayDeaths());
-    engine.setAutomaticPaused(config.pauseAutomaticReplays());
     createHistory(engine, favorites, new DownloadedReplays(pluginDirectory, System::currentTimeMillis));
-    normalizeDeathFilters(null, false);
     restoreReplayMode();
     if (DEVELOPMENT_CAPTURE)
       org.slf4j.LoggerFactory.getLogger(KillCamRuntime.class).info("HCW Kill Cam development capture ready");
@@ -218,6 +259,7 @@ final class KillCamRuntime {
           demo -> playFromHistory(worker, revision -> worker.playDemo(demo, revision)),
           () -> Boolean.parseBoolean(settings.getConfiguration(CONFIG_GROUP, HIDE_DEMOS_KEY)),
           hidden -> settings.setConfiguration(CONFIG_GROUP, HIDE_DEMOS_KEY, hidden));
+      ironOptions.refresh();
       if (DEVELOPMENT_CAPTURE)
         history.addUploadPreview(() -> playFromHistory(worker, revision -> worker.playDemo(ReplayDemo.first(), revision)));
       historyButton = NavigationButton.builder()
@@ -252,65 +294,74 @@ final class KillCamRuntime {
         return;
       }
       int minimum = config.minimumTotalLevel();
-      if (minimum <= 0 || death.totalLevel > 0) {
-        result.complete(minimum <= 0 || death.totalLevel >= minimum);
-        return;
-      }
-      Player local = client.getLocalPlayer();
-      String localName = local == null ? null : local.getName();
-      ReplayMode mode = replayMode;
-      if (mode == ReplayMode.VIEWER_ONLY && (localName == null || localName.isBlank())) {
-        result.complete(false);
-        return;
-      }
-      if (localName != null && RecentDeaths.playerKey(localName).equals(RecentDeaths.playerKey(death.player))) {
-        result.complete(client.getTotalLevel() >= minimum);
-        return;
-      }
-      hiscores.lookupPlayer(death.player, LIVE_RELAY != null && mode != ReplayMode.LOCAL, localName)
-          .thenAccept(stats -> result.complete(stats != null && stats.total >= minimum));
+      result.complete(minimum <= 0 || death.totalLevel >= minimum);
     });
     return result.completeOnTimeout(false, 12, TimeUnit.SECONDS);
   }
 
   private boolean matchesDeathAudience(String player) {
-    if (config.allDeaths() && !config.friendsDeaths() && !config.clanDeaths()) return true;
-    if (config.friendsDeaths() && client.isFriended(player, false)) return true;
-    ClanSettings clan = config.clanDeaths() ? client.getClanSettings() : null;
+    KillCamConfig.Audience current = audience;
+    if (current == KillCamConfig.Audience.ALL) return true;
+    if (current.friends && client.isFriended(player, false)) return true;
+    ClanSettings clan = current.clan ? client.getClanSettings() : null;
     return clan != null && clan.findMember(player) != null;
   }
 
-  private void normalizeDeathFilters(String selected, boolean enabled) {
-    if (writingDeathFilters) return;
-    writingDeathFilters = true;
-    try {
-      if (enabled && KillCamConfig.ALL_DEATHS_KEY.equals(selected)) {
-        if (config.friendsDeaths()) settings.setConfiguration(CONFIG_GROUP, KillCamConfig.FRIENDS_DEATHS_KEY, false);
-        if (config.clanDeaths()) settings.setConfiguration(CONFIG_GROUP, KillCamConfig.CLAN_DEATHS_KEY, false);
-      } else {
-        boolean all = !config.friendsDeaths() && !config.clanDeaths();
-        if (all != config.allDeaths()) settings.setConfiguration(CONFIG_GROUP, KillCamConfig.ALL_DEATHS_KEY, all);
-      }
-    } finally {
-      writingDeathFilters = false;
-    }
-    if (selected != null) SwingUtilities.invokeLater(() -> events.post(new ExternalPluginsChanged()));
+  private boolean oldFlag(String key) {
+    return Boolean.parseBoolean(settings.getConfiguration(CONFIG_GROUP, key));
   }
 
-  private synchronized void loadReplayHiscores(ReplayWindow viewer, int id, ReplayClip clip) {
-    ReplayMode mode = replayMode;
-    if (window != viewer) return;
-    String viewerName = null;
-    if (mode == ReplayMode.VIEWER_ONLY) {
-      Player local = client.getLocalPlayer();
-      viewerName = local == null ? null : local.getName();
-      if (client.getGameState() != GameState.LOGGED_IN || viewerName == null || viewerName.isBlank()) return;
+  private void migratePreferences() {
+    if (oldFlag("displayMigrated")) return;
+    // RuneLite seeds the new keys with their defaults before starting the plugin.
+    if (config.display() == KillCamConfig.Display.CAMERA) {
+      KillCamConfig.Display mode = KillCamConfig.Display.migrate(oldFlag("autoPlayDeathsOptIn"),
+          oldFlag("pauseAutomaticReplays"), !"false".equals(settings.getConfiguration(CONFIG_GROUP, "cameraNotifications")));
+      settings.setConfiguration(CONFIG_GROUP, KillCamConfig.DISPLAY_KEY, mode);
     }
-    hiscores.lookup(clip, LIVE_RELAY != null && mode != ReplayMode.LOCAL, viewerName).thenAccept(stats -> {
-      if (stats != null) game.invokeLater(() -> {
-        if (window == viewer && replayMode == mode) showReplayStats(viewer, id, stats);
-      });
+    if (config.audience() == KillCamConfig.Audience.ALL)
+      settings.setConfiguration(CONFIG_GROUP, KillCamConfig.AUDIENCE_KEY,
+          KillCamConfig.Audience.from(oldFlag("friendsDeaths"), oldFlag("clanDeaths")));
+    settings.setConfiguration(CONFIG_GROUP, "displayMigrated", true);
+  }
+
+  private void updateDisplay(ReplayWindow viewer, ReplayEngine worker) {
+    KillCamConfig.Display mode = config.display();
+    worker.display(mode);
+    if (camera != null) viewer.camera(camera, mode == KillCamConfig.Display.CAMERA);
+    if (customSound != null) customSound.stop();
+  }
+
+  private void updateFilters(ReplayEngine worker) {
+    KillCamConfig.Audience previous = audience;
+    audience = config.audience();
+    if (audience != previous) {
+      worker.audience(audience == KillCamConfig.Audience.ALL ? null : java.util.Set.of());
+    }
+    worker.filters(deathSources(), config.minimumTotalLevel());
+    game.invokeLater(() -> {
+      if (worker == engine) refreshAudience(worker);
     });
+  }
+
+  // Snapshot social lists only on the game thread. Sidebar and replay worker use immutable names.
+  private void refreshAudience(ReplayEngine worker) {
+    KillCamConfig.Audience selected = audience;
+    if (selected == KillCamConfig.Audience.ALL) {
+      worker.audience(null);
+      return;
+    }
+    nextAudienceRefresh = now() + 15000;
+    java.util.Set<String> players = new java.util.HashSet<>();
+    if (client.getGameState() == GameState.LOGGED_IN) {
+      FriendContainer friends = selected.friends ? client.getFriendContainer() : null;
+      if (friends != null) for (Friend friend : friends.getMembers())
+        if (friend != null && friend.getName() != null) players.add(RecentDeaths.playerKey(friend.getName()));
+      ClanSettings clan = selected.clan ? client.getClanSettings() : null;
+      if (clan != null) for (var member : clan.getMembers())
+        if (member.getName() != null) players.add(RecentDeaths.playerKey(member.getName()));
+    }
+    if (selected == audience && worker == engine) worker.audience(players);
   }
 
   private void showReplayStats(ReplayWindow viewer, int id, ReplayStats stats) {
@@ -332,24 +383,8 @@ final class KillCamRuntime {
     }
   }
 
-  private static String sharingMessage(boolean offerViewerOnly) {
-    String viewerOnly = offerViewerOnly
-        ? "<b>Viewer only</b> <b>NEVER</b> uploads automatically. "
-            + "It also saves your announced PKs on this device until you remove the star. "
-            + "Choose <b>Share</b> and confirm to share one replay without your bank value.<br>"
-        : "";
-    return "<html><body style='width: 280px'>" + SHARING_DETAILS + "<br><br>" + viewerOnly
-        + CONNECTION_DETAILS + "</body></html>";
-  }
-
-  private static Object[] sharingContent(boolean offerViewerOnly) {
-    JButton learn = new JButton("Learn how it works");
-    learn.addActionListener(event -> LinkBrowser.browse(REPLAY_GUIDE));
-    JPanel links = new JPanel(new FlowLayout(FlowLayout.LEADING, 0, 0));
-    links.setOpaque(false);
-    links.setBorder(BorderFactory.createEmptyBorder(8, 0, 0, 0));
-    links.add(learn);
-    return new Object[] {sharingMessage(offerViewerOnly), links};
+  private Object[] sharingContent(boolean offerViewerOnly) {
+    return SharingNotice.content(offerViewerOnly, LIVE_RELAY != null, noticeSource != null);
   }
 
   private void askInitialSharingConsent(ReplayWindow viewer, long change) {
@@ -378,19 +413,24 @@ final class KillCamRuntime {
   private synchronized void completeModeChange(ReplayWindow viewer, long change, ReplayMode mode) {
     if (!currentModeChange(viewer, change)) return;
     ++modeChange;
-    if (mode == ReplayMode.SHARE) settings.setConfiguration(CONFIG_GROUP, SHARING_ACCEPTED_KEY, true);
+    if (mode == ReplayMode.SHARE) {
+      settings.setConfiguration(CONFIG_GROUP, SHARING_ACCEPTED_KEY, true);
+      if (noticeSource != null) settings.setConfiguration(CONFIG_GROUP, SOURCE_ACCEPTED_KEY, true);
+    }
     settings.setConfiguration(CONFIG_GROUP, MODE_PROMPT_SEEN_KEY, true);
     applyReplayMode(mode);
   }
 
   private boolean sharingAccepted() {
-    return Boolean.parseBoolean(settings.getConfiguration(CONFIG_GROUP, SHARING_ACCEPTED_KEY));
+    return Boolean.parseBoolean(settings.getConfiguration(CONFIG_GROUP, SHARING_ACCEPTED_KEY))
+        && (noticeSource == null || Boolean.parseBoolean(settings.getConfiguration(CONFIG_GROUP, SOURCE_ACCEPTED_KEY)));
   }
 
   private void applyReplayMode(ReplayMode mode) {
     boolean share = mode == ReplayMode.SHARE;
     boolean watch = mode == ReplayMode.VIEWER_ONLY;
     replayMode = mode;
+    if (noticeSource != null) noticeSource.enable(share && sharingAccepted());
     hiscores.cancel();
     ReplayEngine worker = engine;
     if (worker != null) {
@@ -399,6 +439,7 @@ final class KillCamRuntime {
         if (engine == worker && replayMode == mode) {
           clearCapture();
           loss.reset();
+          iron.reset();
           recordingDeathPlayer = null;
           if (watch) bankValue.stop();
           else if (share && LIVE_RELAY != null) bankValue.refreshIfNeeded();
@@ -435,6 +476,10 @@ final class KillCamRuntime {
       SwingUtilities.invokeLater(() -> askSharingConsent(viewer, change));
       return;
     }
+    if (replayMode == ReplayMode.SHARE && (!enabled || changed == ReplayMode.VIEWER_ONLY)) {
+      settings.unsetConfiguration(CONFIG_GROUP, SHARING_ACCEPTED_KEY);
+      if (noticeSource != null) settings.unsetConfiguration(CONFIG_GROUP, SOURCE_ACCEPTED_KEY);
+    }
     applyReplayMode(enabled ? changed : ReplayMode.LOCAL);
     settings.setConfiguration(CONFIG_GROUP, MODE_PROMPT_SEEN_KEY, true);
   }
@@ -443,16 +488,23 @@ final class KillCamRuntime {
   public void onProfileChanged(ProfileChanged e) {
     game.invokeLater(bankValue::stop);
     ReplayWindow viewer = window;
-    if (viewer != null) viewer.setHelpHidden(config.hideHelp());
+    migratePreferences();
+    if (viewer != null) {
+      viewer.setReplayArea(config.replayArea());
+      viewer.restoreCameraLocation(settings.getConfiguration(CONFIG_GROUP, CAMERA_POSITION_KEY, Point.class));
+    }
     SwingUtilities.invokeLater(() -> {
-      if (history != null) history.updateDemoVisibility();
+      if (history != null) {
+        history.updateDemoVisibility();
+        ironOptions.refresh();
+      }
     });
     ReplayEngine worker = engine;
-    if (worker != null) {
-      worker.setAutomaticEnabled(config.autoPlayDeaths());
-      worker.setAutomaticPaused(config.pauseAutomaticReplays());
+    if (worker != null && viewer != null) {
+      updateDisplay(viewer, worker);
+      updateFilters(worker);
+      refreshArchive();
     }
-    normalizeDeathFilters(null, false);
     restoreReplayMode();
   }
 
@@ -462,6 +514,10 @@ final class KillCamRuntime {
   }
 
   synchronized void stop() {
+    if (noticeSource != null) noticeSource.enable(false);
+    noticeSource = null;
+    replayChat.clear();
+    if (ironOptions != null) SwingUtilities.invokeLater(ironOptions::stop);
     ReplayWindow viewer = window;
     window = null;
     hiscores.cancel();
@@ -473,6 +529,7 @@ final class KillCamRuntime {
     if (sound != null) sound.close();
     if (viewer != null) {
       viewer.close();
+      keys.unregisterKeyListener(viewer);
       mouse.unregisterMouseListener(viewer);
       mouse.unregisterMouseWheelListener(viewer);
       overlays.remove(viewer);
@@ -500,14 +557,25 @@ final class KillCamRuntime {
   }
 
   private void clearCapture() {
+    lastDevHp = -1;
+    devItems = null;
+    devItemsChanged = true;
+    skills = null;
+    skillUpdate = true;
     shots.clear();
     crowd.reset();
     arena.reset();
+    loot.reset();
     opponent = null;
     lastPlayer = null;
     lastOpponent = null;
     lastOverheads = null;
     lastOpponentId = -1;
+  }
+
+  static boolean soundEnabled(KillCamConfig config) {
+    return config.display() != KillCamConfig.Display.NONE && config.soundVolume() > 0
+        && config.replaySound() != KillCamConfig.ReplaySound.OFF;
   }
 
   private void queueDeathSound(ReplayWindow target) {
@@ -526,7 +594,8 @@ final class KillCamRuntime {
     int gameVolume = Math.max(1, Math.round(SoundEffectVolume.HIGH * volume / 100f));
     long deadline = now() + 3000;
     game.invokeLater(() -> {
-      if (window != target || now() >= deadline) return true;
+      if (window != target || now() >= deadline || !soundEnabled(config)
+          || selection != config.replaySound()) return true;
       IndexDataBase archive = client.getIndex(IndexType.SOUNDEFFECTS.getNumber());
       if (archive == null || archive.loadData(sound, 0) == null) {
         return false;
@@ -564,16 +633,37 @@ final class KillCamRuntime {
     });
   }
 
+  private int deathSources() {
+    return (config.watchHcw() ? ReplayDetails.HCW : 0)
+        | (config.watchNormal() && config.watchHcim() ? ReplayDetails.HCIM : 0)
+        | (config.watchNormal() && config.watchHcgim() ? ReplayDetails.HCGIM : 0);
+  }
+
   @Subscribe
   public void onConfigChanged(ConfigChanged e) {
     if (!CONFIG_GROUP.equals(e.getGroup())) return;
     ReplayWindow viewer = window;
     if (viewer == null) return;
     String key = e.getKey();
+    if (KillCamConfig.ANNOUNCEMENTS_KEY.equals(key)) {
+      boolean enabled = config.hcwAnnouncements();
+      if (engine != null) engine.notices(enabled);
+      if (!enabled) game.invokeLater(replayChat::stopAnnouncements);
+      return;
+    }
+    if (key.startsWith("watch") || KillCamConfig.MINIMUM_TOTAL_LEVEL_KEY.equals(key)
+        || KillCamConfig.AUDIENCE_KEY.equals(key)) {
+      if (engine != null) updateFilters(engine);
+      if ("watchNormal".equals(key)) SwingUtilities.invokeLater(ironOptions::refresh);
+      refreshArchive();
+      return;
+    }
     if (KillCamConfig.REPLAY_AREA_KEY.equals(key)) {
       viewer.setReplayArea(config.replayArea());
-    } else if (KillCamConfig.HIDE_HELP_KEY.equals(key)) {
-      viewer.setHelpHidden(config.hideHelp());
+    } else if (CAMERA_POSITION_KEY.equals(key)) {
+      viewer.restoreCameraLocation(settings.getConfiguration(CONFIG_GROUP, CAMERA_POSITION_KEY, Point.class));
+    } else if (KillCamConfig.DISPLAY_KEY.equals(key)) {
+      if (engine != null) updateDisplay(viewer, engine);
     } else if (KillCamConfig.REPLAY_SOUND_KEY.equals(key)) {
       CustomReplaySound sound = customSound;
       if (sound != null) sound.stop();
@@ -585,20 +675,6 @@ final class KillCamRuntime {
       if (sound != null) sound.stop();
     } else if (KillCamConfig.SHARING_KEY.equals(key) || KillCamConfig.VIEWER_ONLY_KEY.equals(key)) {
       onReplayModeToggle(key, e.getNewValue());
-    } else if (KillCamConfig.AUTO_PLAY_DEATHS_KEY.equals(key)) {
-      ReplayEngine worker = engine;
-      if (worker != null) worker.setAutomaticEnabled(config.autoPlayDeaths());
-    } else if (KillCamConfig.PAUSE_REPLAYS_KEY.equals(key)) {
-      ReplayEngine worker = engine;
-      if (worker != null) worker.setAutomaticPaused(config.pauseAutomaticReplays());
-    } else if (KillCamConfig.ALL_DEATHS_KEY.equals(key) || KillCamConfig.FRIENDS_DEATHS_KEY.equals(key)
-        || KillCamConfig.CLAN_DEATHS_KEY.equals(key)) {
-      if (!writingDeathFilters) {
-        normalizeDeathFilters(key, Boolean.parseBoolean(e.getNewValue()));
-        refreshArchive();
-      }
-    } else if (KillCamConfig.MINIMUM_TOTAL_LEVEL_KEY.equals(key)) {
-      refreshArchive();
     }
   }
 
@@ -609,6 +685,8 @@ final class KillCamRuntime {
 
   @Subscribe
   public void onItemContainerChanged(ItemContainerChanged event) {
+    if (DEVELOPMENT_CAPTURE && (event.getContainerId() == InventoryID.INV || event.getContainerId() == InventoryID.WORN))
+      devItemsChanged = true;
     if (event.getContainerId() != InventoryID.BANK || replayMode == ReplayMode.VIEWER_ONLY
         || client.getGameState() != GameState.LOGGED_IN) return;
     boolean hcw = client.getWorldType().contains(WorldType.HARDCORE_MAIN);
@@ -631,6 +709,17 @@ final class KillCamRuntime {
     for (Widget line : chat.getDynamicChildren()) {
       if (line == null || line.isHidden() || line.getIndex() % 4 != 1
           || !line.getBounds().contains(x, y)) continue;
+      var linked = replayChat.match(line.getText(), now());
+      if (linked != null) {
+        client.getMenu().createMenuEntry(-1)
+            .setOption("Play Kill Cam")
+            .setType(MenuAction.RUNELITE)
+            .setForceLeftClick(true)
+            .onClick(entry -> {
+              if (engine == worker) worker.playRecentDeath(linked);
+            });
+        return;
+      }
       var messages = client.getChatLineMap();
       int revision = client.getRevision();
       RecentDeaths.Death death = DeathBroadcast.matching(line.getText(),
@@ -642,7 +731,7 @@ final class KillCamRuntime {
         Menu menu = client.getMenu();
         MenuEntry[] entries = menu.getMenuEntries();
         boolean hasAction = Arrays.stream(entries).anyMatch(entry -> entry.getType() != MenuAction.CANCEL);
-        boolean manual = !config.autoPlayDeaths();
+        boolean manual = config.display() == KillCamConfig.Display.CAMERA;
         menu.createMenuEntry(manual || !hasAction ? -1 : Math.min(1, entries.length - 1))
             .setOption("Play Kill Cam")
             .setType(MenuAction.RUNELITE)
@@ -660,6 +749,7 @@ final class KillCamRuntime {
     return engine != null
         && client.getGameState() == GameState.LOGGED_IN && player != null
         && (DEVELOPMENT_CAPTURE || client.getWorldType().contains(WorldType.HARDCORE_MAIN)
+            || iron.source(player.getName(),client.getWorld(),now()) != 0
             || (now() <= recordingDeathUntil && recordingDeathPlayer != null
                 && recordingDeathPlayer.equals(player.getName())));
   }
@@ -669,7 +759,25 @@ final class KillCamRuntime {
     ReplayEngine worker = engine;
     if (worker == null || client.getGameState() != GameState.LOGGED_IN) return;
     if (DEVELOPMENT_CAPTURE && "killcamtest".equalsIgnoreCase(event.getCommand())) {
-      observe(null, null, false, null, true);
+      String[] args = event.getArguments();
+      String type = args.length == 1 ? args[0] : "";
+      if ("battle".equalsIgnoreCase(type)) {
+        worker.playBattle(client.getRevision());
+        return;
+      }
+      if (args.length > 1 || !type.isEmpty() && !"hcw".equalsIgnoreCase(type)
+          && !"hcim".equalsIgnoreCase(type) && !"hcgim".equalsIgnoreCase(type)) {
+        client.addChatMessage(ChatMessageType.GAMEMESSAGE,"","Usage: ::killcamtest [hcw|hcim|hcgim|battle]",null);
+        return;
+      }
+      testKind = "hcim".equalsIgnoreCase(type) ? ReplayDetails.HCIM
+          : "hcgim".equalsIgnoreCase(type) ? ReplayDetails.HCGIM : ReplayDetails.HCW;
+      try {
+        if ((deathSources() & testKind) == 0)
+          client.addChatMessage(ChatMessageType.GAMEMESSAGE,"","Local test only. Enable " + ReplayDetails.label(testKind)
+              + " in Types of deaths for notifications.",null);
+        observe(null, null, false, null, true);
+      } finally { testKind = 0; }
       return;
     }
     if ("killcamdemo".equalsIgnoreCase(event.getCommand())) {
@@ -689,6 +797,7 @@ final class KillCamRuntime {
   static class ActorData {
     int x, y, yaw, seq, frame;
     MotionData motion;
+    ReplayPrecision.Spot[] spots;
 
     static ActorData from(Actor a) {
       return from(a, false);
@@ -774,6 +883,8 @@ final class KillCamRuntime {
   }
 
   static class State {
+    // Scene-local actor key, remapped to a public fighter slot before sharing.
+    int hitPlayer = -1;
     ActorData actor;
     NpcData npc;
     int[] camera;
@@ -790,15 +901,23 @@ final class KillCamRuntime {
     CacheRequest.Look look;
     ReplayCrowd.Observation[] crowd;
     ReplayCrowd.Shot crowdShot;
+    List<ReplayLoot.Stack> loot = List.of();
     ReplayArena.Snapshot arena = ReplayArena.Snapshot.EMPTY;
     boolean devCapture, test, rich;
+
+    boolean ordinaryDev() {
+      return devCapture && !hcw && kind == ReplayDetails.HCW && !test;
+    }
     State state;
     OverheadData overheads;
     ReplayStats stats;
     ReplayItems items;
     int pkVictimTotalLevel;
+    String fallenOpponent; // Local timing hint only. The broadcast still has to confirm the killer.
     LocalBankValue.Report bank;
     boolean hcw, death;
+    int kind = ReplayDetails.HCW;
+    ReplayLevels.State levels;
   }
 
   static class OverheadData {
@@ -844,12 +963,13 @@ final class KillCamRuntime {
     return (angle14 & 16383) >>> 3;
   }
 
-  private int[] chunks(Player p) {
+  static int[] chunks(Player p, ActorData rendered) {
     WorldView v = p.getWorldView();
     if (v == null || !v.isInstance()) return null;
-    WorldPoint pos = p.getWorldLocation();
-    int[][] map = v.getInstanceTemplateChunks()[pos.getPlane()];
-    int bx = (pos.getX() - v.getBaseX()) >> 3, by = (pos.getY() - v.getBaseY()) >> 3;
+    // ReplayRecorder stores the rendered tile as the origin. During a run the server tile
+    // may already be across the next chunk boundary, shifting the whole map by eight tiles.
+    int[][] map = v.getInstanceTemplateChunks()[p.getWorldLocation().getPlane()];
+    int bx = (rendered.x - v.getBaseX()) >> 3, by = (rendered.y - v.getBaseY()) >> 3;
     int[] out = new int[25];
     for (int i = 0; i < 5; i++)
       for (int j = 0; j < 5; j++) {
@@ -873,10 +993,16 @@ final class KillCamRuntime {
 
   private void observe(int[] hit, ShotData shot, boolean death, ReplayCrowd.Shot crowdShot, boolean test,
       DeathBroadcast.Death pk) {
+    observe(hit, shot, death, crowdShot, test, pk, null, false, null);
+  }
+
+  private void observe(int[] hit, ShotData shot, boolean death, ReplayCrowd.Shot crowdShot, boolean test,
+      DeathBroadcast.Death pk, Player hitPlayer, boolean ownHit, String fallenOpponent) {
     if (!eligible()) return;
     long t = now();
     ReplayEngine worker = engine;
-    if (worker == null || !worker.captureDue(t, death || test || pk != null || hit != null || shot != null || crowdShot != null)) return;
+    boolean pkSnapshot = pk != null || fallenOpponent != null;
+    if (worker == null || !worker.captureDue(t, death || test || pkSnapshot || hit != null || shot != null || crowdShot != null)) return;
     Player p = client.getLocalPlayer();
     if (p.getPlayerComposition() == null) return;
     if (p.getInteracting() instanceof NPC) opponent = (NPC) p.getInteracting();
@@ -896,14 +1022,32 @@ final class KillCamRuntime {
     s.world = client.getWorld();
     s.revision = client.getRevision();
     s.plane = p.getWorldLocation().getPlane();
-    s.chunks = chunks(p);
     s.hcw = client.getWorldType().contains(WorldType.HARDCORE_MAIN);
     s.devCapture = DEVELOPMENT_CAPTURE;
     s.rich = true;
     s.test = test;
-    s.death = death && s.hcw;
-    if (s.death || pk != null) s.stats = ReplayStats.capture(client);
-    if (s.death || s.test || pk != null) s.items = captureItems(client);
+    int ironKind = iron.source(s.name,s.world,t);
+    if (!s.hcw && ironKind != 0) s.kind = ironKind;
+    if (test && testKind != 0) s.kind = testKind;
+    int hp = Math.max(0, client.getBoostedSkillLevel(Skill.HITPOINTS));
+    // A fatal stat update can reach us before ActorDeath, or be the only signal before a map load.
+    if (s.ordinaryDev() && hp == 0 && lastDevHp > 0) death = true;
+    s.death = death && (s.hcw || ironKind != 0 || s.ordinaryDev());
+    if (skills == null || skillUpdate || death || test || pkSnapshot) {
+      skills = SkillTab.capture(client,skills,s.death);
+      skillUpdate = false;
+    }
+    s.levels = skills;
+    s.fallenOpponent = fallenOpponent;
+    if (s.death || s.test || pkSnapshot) s.stats = ReplayStats.capture(client);
+    if (s.ordinaryDev()) {
+      // Preserve the last known inventory if the only death signal arrives during respawn.
+      if (devItemsChanged || s.death) {
+        devItems = captureItems(client);
+        devItemsChanged = false;
+      }
+      s.items = devItems;
+    } else if (s.death || s.test || pkSnapshot) s.items = captureItems(client);
     if (pk != null) s.pkVictimTotalLevel = pk.totalLevel;
     if ((s.death || s.test) && replayMode != ReplayMode.VIEWER_ONLY)
       s.bank = bankValue.reportFor(s.name, s.hcw);
@@ -911,7 +1055,8 @@ final class KillCamRuntime {
     State d = new State();
     s.state = d;
     d.actor = ActorData.from(p, true);
-    d.hp = Math.max(0, client.getBoostedSkillLevel(Skill.HITPOINTS));
+    s.chunks = chunks(p, d.actor);
+    d.hp = hp;
     d.max_hp = client.getRealSkillLevel(Skill.HITPOINTS);
     d.camera = ReplayClip.standardCamera();
     d.hit = hit;
@@ -928,15 +1073,22 @@ final class KillCamRuntime {
       d.npc = n;
     }
     if (opponent != null && opponentModel != lastOpponentId) crowd.sampleChanged();
-    s.crowd = crowd.sample(p, opponent, t);
+    s.crowd = crowd.sample(p, opponent, t, client.getGameCycle(), ownHit ? hitPlayer : null);
+    if (hitPlayer != null) {
+      d.hitPlayer = crowd.playerTarget(hitPlayer, s.crowd);
+      if (d.hitPlayer < 0) return; // A missing actor must never turn into damage on the recorder.
+    }
     if (d.npc != null) d.npc.crowdKey = crowd.key(opponent);
     s.arena = arena.current();
+    s.loot = loot.sample(p.getWorldView(), s.plane);
     s.crowdShot = crowdShot;
     if (worker.observe(t, s, pk == null ? null : pk.player)) {
-      if (s.death) {
+      lastDevHp = s.ordinaryDev() ? hp : -1;
+      if (s.death && !s.ordinaryDev()) {
         recordingDeathPlayer = s.name;
         recordingDeathUntil = t + ReplayClip.AFTER;
-        loss.marked(t);
+        if (s.hcw) loss.marked(t);
+        else iron.marked(t);
       }
       lastPlayer = d.actor;
       lastOverheads = s.overheads;
@@ -965,8 +1117,34 @@ final class KillCamRuntime {
   }
 
   @Subscribe
+  public void onStatChanged(StatChanged event) {
+    skillUpdate = true;
+    if (DEVELOPMENT_CAPTURE && (lastDevHp > 0 || client.getGameState() == GameState.LOADING)
+        && event.getSkill() == Skill.HITPOINTS
+        && event.getBoostedLevel() == 0) localDeathSignal();
+  }
+
+  private void updateIron() {
+    Player p = client.getLocalPlayer();
+    if (p == null || client.getGameState() != GameState.LOGGED_IN) return;
+    if (client.getWorldType().contains(WorldType.HARDCORE_MAIN)) { iron.reset(); return; }
+    iron.update(p.getName(),client.getWorld(),client.getAccountType(),
+        client.getVarbitValue(net.runelite.api.gameval.VarbitID.GIM_HARDCORE_DEATHS),now());
+    long t = now(), marker = iron.ready(t);
+    if (engine != null && marker >= 0 && engine.confirm(t,marker)) iron.confirmed();
+  }
+
+  @Subscribe
   public void onGameTick(GameTick e) {
+    replayChat.tick(client,now());
+    HcwNoticePublisher source = noticeSource;
+    if (source != null && client.getWorldType().contains(WorldType.HARDCORE_MAIN))
+      source.tick(System.currentTimeMillis());
+    skillUpdate = true;
+    updateIron();
     ReplayEngine worker = engine;
+    if (worker != null && audience != KillCamConfig.Audience.ALL && now() >= nextAudienceRefresh)
+      refreshAudience(worker);
     if (worker != null && replayMode != ReplayMode.LOCAL) {
       Player player = client.getLocalPlayer();
       worker.localPlayerName(player == null ? null : player.getName());
@@ -1004,7 +1182,7 @@ final class KillCamRuntime {
         if (ReplayCrowdCapture.zulrah(opponent) || ReplayCrowdCapture.zulrah(player.getInteracting()))
           checkZulrahProjectiles(player);
       }
-      if (arenaChanged || crowd.needsSample(t) || ActorData.from(player, true).changedFrom(lastPlayer)
+      if (arenaChanged || loot.dirty() || crowd.needsSample(t) || ActorData.from(player, true).changedFrom(lastPlayer)
           || OverheadData.capture(player, opponent).changedFrom(lastOverheads)
           || opponentModel != lastOpponentId
           || (opponentModel >= 0 && ActorData.from(opponent, true).changedFrom(lastOpponent))) {
@@ -1015,6 +1193,15 @@ final class KillCamRuntime {
     lastPulse = t;
     worker.pulse(t);
   }
+
+  @Subscribe
+  public void onItemSpawned(ItemSpawned event) { loot.changed(event.getTile()); }
+
+  @Subscribe
+  public void onItemDespawned(ItemDespawned event) { loot.changed(event.getTile()); }
+
+  @Subscribe
+  public void onItemQuantityChanged(ItemQuantityChanged event) { loot.changed(event.getTile()); }
 
   @Subscribe
   public void onGameObjectSpawned(GameObjectSpawned e) {
@@ -1088,6 +1275,10 @@ final class KillCamRuntime {
     Actor a = e.getActor();
     Player p = client.getLocalPlayer();
     if (a == p) observe(hit(0, e.getHitsplat()), null, false);
+    else if (a instanceof Player && (ReplayCrowdCapture.relevantHit(p,(Player) a,e.getHitsplat().isMine())
+        || crowd.recentlyFought((Player) a, now()))) {
+      observe(hit(0, e.getHitsplat()), null, false, null, false, null, (Player) a, e.getHitsplat().isMine(), null);
+    }
     else if (a instanceof NPC && (a == opponent || a == p.getInteracting())) {
       opponent = (NPC) a;
       observe(hit(1, e.getHitsplat()), null, false);
@@ -1204,10 +1395,35 @@ final class KillCamRuntime {
 
   @Subscribe
   public void onActorDeath(ActorDeath e) {
-    if (e.getActor() == null || e.getActor() != client.getLocalPlayer()) return;
-    if (DEVELOPMENT_CAPTURE && !client.getWorldType().contains(WorldType.HARDCORE_MAIN))
-      observe(null, null, false, null, true);
-    else observeLoss(DeathConfirmation.Signal.DEATH);
+    if (!(e.getActor() instanceof Player)) return;
+    if (e.getActor() != client.getLocalPlayer()) {
+      Player target = (Player) e.getActor();
+      if (client.getWorldType().contains(WorldType.HARDCORE_MAIN) && crowd.recentlyFought(target, now())
+          && replayMode != ReplayMode.LOCAL && target.getName() != null)
+        observe(null, null, false, null, false, null, null, false, RecentDeaths.playerKey(target.getName()));
+      return;
+    }
+    updateIron();
+    if (client.getWorldType().contains(WorldType.HARDCORE_MAIN)) observeLoss(DeathConfirmation.Signal.DEATH);
+    else if (iron.source(client.getLocalPlayer().getName(),client.getWorld(),now()) != 0) {
+      if (!iron.marked()) observe(null,null,true);
+    }
+    else if (DEVELOPMENT_CAPTURE) localDeathSignal();
+  }
+
+  private void localDeathSignal() {
+    ReplayEngine worker = engine;
+    if (!DEVELOPMENT_CAPTURE || worker == null || client.getWorldType().contains(WorldType.HARDCORE_MAIN)) return;
+    GameState state = client.getGameState();
+    if (state != GameState.LOGGED_IN && state != GameState.LOADING) return;
+    Player player = client.getLocalPlayer();
+    String name = player == null ? null : player.getName();
+    if (name != null && iron.source(name, client.getWorld(), now()) != 0) return;
+    // During LOADING the actor can already be gone. The worker can still mark the last
+    // ordinary-world frame from this login, before it processes any respawn samples.
+    if (state == GameState.LOGGED_IN && name != null && player.getPlayerComposition() != null)
+      observe(null, null, true);
+    else worker.localDeath(now(), client.getWorld(), name);
   }
 
   @Subscribe
@@ -1223,13 +1439,26 @@ final class KillCamRuntime {
     if (state != GameState.LOGGED_IN && state != GameState.LOADING) return;
     String line = DeathBroadcast.announcement(event);
     if (line == null || !DeathBroadcast.fresh(event, System.currentTimeMillis())) return;
+    if (event.getType() == ChatMessageType.GAMEMESSAGE && !client.getWorldType().contains(WorldType.HARDCORE_MAIN))
+      iron.message(line,now());
     if (event.getType() == ChatMessageType.GAMEMESSAGE && "Oh dear, you are dead!".equals(line)) {
       // Like ActorDeath, this can mark a death but never establish a loss by itself.
-      observeLoss(DeathConfirmation.Signal.DEATH);
+      Player local = client.getLocalPlayer();
+      if (local != null && !client.getWorldType().contains(WorldType.HARDCORE_MAIN)
+          && iron.source(local.getName(),client.getWorld(),now()) != 0) {
+        if (!iron.marked()) observe(null,null,true);
+      } else if (DEVELOPMENT_CAPTURE && !client.getWorldType().contains(WorldType.HARDCORE_MAIN)) {
+        localDeathSignal();
+      } else observeLoss(DeathConfirmation.Signal.DEATH);
       return;
     }
     DeathBroadcast.Death death = DeathBroadcast.parse(line);
     if (death == null) return;
+    HcwNoticePublisher source = noticeSource;
+    if (source != null && replayMode == ReplayMode.SHARE && client.getWorldType().contains(WorldType.HARDCORE_MAIN)
+        && (event.getName() == null || event.getName().isBlank())
+        && (event.getSender() == null || event.getSender().isBlank()))
+      source.offer(line,event.getTimestamp(),System.currentTimeMillis());
     Player player = client.getLocalPlayer();
     String name = player == null ? null : player.getName();
     ReplayMode mode = replayMode;
@@ -1245,13 +1474,27 @@ final class KillCamRuntime {
   @Subscribe
   public void onGameStateChanged(GameStateChanged e) {
     GameState gs = e.getGameState();
+    if (gs == GameState.LOGGED_IN && engine != null)
+      engine.regularWorld(!client.getWorldType().contains(WorldType.HARDCORE_MAIN));
+    if (gs == GameState.LOGIN_SCREEN) replayChat.clear();
+    HcwNoticePublisher source = noticeSource;
+    if (source != null && (gs == GameState.HOPPING || gs == GameState.CONNECTION_LOST
+        || gs == GameState.LOGIN_SCREEN || gs == GameState.LOGGED_IN && !client.getWorldType().contains(WorldType.HARDCORE_MAIN)))
+      source.clear();
+    if (gs == GameState.HOPPING || gs == GameState.CONNECTION_LOST) replayChat.stopAnnouncements();
     if (engine != null) engine.setClientRevision(gs == GameState.LOGGED_IN ? client.getRevision() : 0);
     if (gs != GameState.LOGGED_IN) {
       crowd.reset();
       arena.reset();
+      loot.reset();
     }
-    if (gs == GameState.LOGGED_IN || gs == GameState.LOGIN_SCREEN) refreshArchive();
+    if (gs == GameState.LOGGED_IN || gs == GameState.LOGIN_SCREEN) {
+      if (engine != null) refreshAudience(engine);
+      refreshArchive();
+    }
+    if (gs == GameState.LOGIN_SCREEN || gs == GameState.HOPPING || gs == GameState.CONNECTION_LOST) iron.reset();
     if (gs == GameState.LOGIN_SCREEN) {
+      hiscores.cancel();
       bankValue.stop();
       loss.reset();
       recordingDeathPlayer = null;
@@ -1267,7 +1510,7 @@ final class KillCamRuntime {
       if (gs == GameState.HOPPING || gs == GameState.CONNECTION_LOST) loss.reset();
       if (worker != null) {
         if (gs == GameState.HOPPING || gs == GameState.CONNECTION_LOST) worker.clearAnnouncements();
-        worker.leave(now());
+        worker.leave(now(), DEVELOPMENT_CAPTURE && gs == GameState.LOADING);
       }
     }
   }

@@ -21,7 +21,9 @@ final class AssetJob implements BooleanSupplier {
   private int warmMap, warmLook, warmPose;
   private boolean missing;
   private final Set<Integer> crowdNpcs = new HashSet<>();
-  private int index, mapIndex;
+  private int index, mapIndex, pileIndex;
+  private long pileDeadline;
+  private final ReplayLootView.Item[] loot;
   private int hitsplatIndex, overheadIndex, effectIndex, propIndex;
   private final ModelQueue modelQueue = new ModelQueue(this::sendPose, this::sendEffect, this::sendProp);
   private long next;
@@ -33,6 +35,7 @@ final class AssetJob implements BooleanSupplier {
     this.assets = assets;
     assets.loadingTerrain(true);
     request = r;
+    loot = new ReplayLootView.Item[r.loot.size()];
     models = new SceneModels(client);
     maps = new ReplayLand[r.maps.length];
     for (int i = 0; i < maps.length; i++) maps[i] = new ReplayLand(models, r.maps[i], assets, i);
@@ -108,6 +111,20 @@ final class AssetJob implements BooleanSupplier {
         if (!assets.canLoad()) return finish();
         if (!modelQueue.advance() || System.nanoTime() >= slice) return false;
       }
+      // Resolve ground models last. An unavailable item must not hold up the actual fight.
+      if (pileDeadline == 0) pileDeadline = System.nanoTime() + 400_000_000L;
+      while (pileIndex < loot.length) {
+        if (!assets.canLoad()) return finish();
+        ReplayLoot.Drop drop = request.loot.get(pileIndex);
+        try {
+          loot[pileIndex] = models.pile(assets, drop, System.nanoTime() < pileDeadline);
+        } catch (RuntimeException missingItem) {
+          loot[pileIndex] = new ReplayLootView.Item(drop, null, drop.id);
+        }
+        if (loot[pileIndex] == null) return false;
+        pileIndex++;
+        if (System.nanoTime() >= slice) return false;
+      }
     } catch (OutOfMemoryError exhausted) {
       assets.exhausted();
       return true;
@@ -120,14 +137,15 @@ final class AssetJob implements BooleanSupplier {
 
   private boolean finish() {
     TextureProvider textures = client.getTextureProvider();
-    return assets.ready(textures == null ? ReplayRaster.DEFAULT_BRIGHTNESS : textures.getBrightness());
+    return assets.ready(textures == null ? ReplayRaster.DEFAULT_BRIGHTNESS : textures.getBrightness(),
+        java.util.Map.copyOf(models.npcOptions), loot);
   }
 
   private boolean sendPose() {
     if (index >= request.poses.length) return false;
     CacheRequest.Pose pose = request.poses[index];
     Model base = pose.look >= 0 ? models.player(request.looks[pose.look], pose) : models.npc(pose.npc);
-    if (!models.sendMesh(assets, pose.id, models.pose(base, pose))) return false;
+    if (base != null && !models.sendMesh(assets, pose.id, models.pose(base, pose))) return false;
     index++;
     return true;
   }

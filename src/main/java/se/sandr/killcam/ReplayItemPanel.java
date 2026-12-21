@@ -14,6 +14,7 @@ import net.runelite.client.ui.FontManager;
 
 /** One read-only snapshot for the character whose perspective is being replayed. */
 final class ReplayItemPanel {
+  static final int TAB_SIZE = 34;
   private static final Color STONE = new Color(65, 55, 43), EDGE = new Color(33, 28, 22);
   private static final Color LIP = new Color(154, 142, 113), SHADE = new Color(85, 76, 61);
   private static final Color GOLD = new Color(255, 188, 64);
@@ -29,11 +30,16 @@ final class ReplayItemPanel {
   private final boolean partial;
   private final BufferedImage[] icons = new BufferedImage[ReplayItems.CAPACITY + SLOTS.length];
   private final BufferedImage[] empty = new BufferedImage[SLOTS.length];
-  private BufferedImage backpack, helmet, tile;
+  final Rectangle stats = new Rectangle();
+  private final SkillTab skills = new SkillTab();
+  private final ReplayLevels levels;
+  private BufferedImage backpack, helmet, tile, chart;
+  int time;
   private Runnable load;
   private int selected, loadedBag, loadedGear;
 
   ReplayItemPanel(ReplayClip clip) {
+    levels = clip.levels;
     inventory = clip.items == null ? null : clip.items.inventory;
     partial = clip.items == null || clip.items.equipment == null;
     equipment = partial ? visibleGear(clip) : clip.items.equipment;
@@ -56,6 +62,7 @@ final class ReplayItemPanel {
 
   void configure(SpriteManager sprites, Runnable load) {
     backpack = sprites.getSprite(SpriteID.SideIcons.INVENTORY, 0);
+    chart = sprites.getSprite(SpriteID.SideIcons.STATS, 0);
     helmet = sprites.getSprite(SpriteID.SideIcons.EQUIPMENT, 0);
     this.load = load;
     if (selected != 0) load.run();
@@ -64,6 +71,7 @@ final class ReplayItemPanel {
   // Client thread, a few icons per tick, never during ordinary recording or frame rendering.
   boolean loadBatch(SpriteManager sprites, ItemManager items, int itemCount) {
     if (selected == 0) return true;
+    if (selected == 3) return skills.load(sprites);
     boolean gear = selected == 2;
     var stacks = gear ? equipment : inventory;
     if (stacks == null) return true;
@@ -82,42 +90,77 @@ final class ReplayItemPanel {
   }
 
   void toggle(boolean gear) {
-    int tab = gear ? 2 : 1;
+    select(gear ? 2 : 1);
+  }
+
+  void select(int tab) {
+    if (tab == 3 && levels.empty()) return;
     selected = selected == tab ? 0 : tab;
     panel.setBounds(0, 0, 0, 0);
     if (selected != 0 && load != null) load.run();
   }
 
+  boolean showInsteadOfCard(int width) { return selected == 3 && width < 399; }
+
   void clearBounds() {
     bag.setBounds(0, 0, 0, 0);
+    stats.setBounds(0, 0, 0, 0);
     worn.setBounds(0, 0, 0, 0);
     panel.setBounds(0, 0, 0, 0);
   }
 
   void paint(Graphics2D graphics, int x, int y, int width, int bottom, int helpX, int hoverX, int hoverY) {
-    int side = Math.min(34, Math.min((bottom - y - 3) / 2, width / 2 - x - 2));
-    if (side < 18) return;
+    int side = Math.min(TAB_SIZE, Math.min((bottom-y-4)/3, width/2-x-2));
+    if (side < 16) {
+      x = 5;
+      side = Math.min(28,(bottom-y-4)/3);
+    }
+    if (side < 12) return;
     Graphics2D g = (Graphics2D) graphics.create();
     g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
     bag.setBounds(x, y, side, side);
     worn.setBounds(x, y + side + 2, side, side);
     tab(g, bag, backpack, selected == 1, bag.contains(hoverX, hoverY), "I");
     tab(g, worn, helmet, selected == 2, worn.contains(hoverX, hoverY), "E");
+    stats.setBounds(x,y+2*(side+2),side,side);
+    tab(g,stats,chart,selected==3,stats.contains(hoverX,hoverY),"S");
+    if (levels.empty()) {
+      g.setColor(new Color(0,0,0,135));
+      g.fill(stats);
+    }
+    if (stats.contains(hoverX,hoverY) && selected == 0) {
+      String tip = levels.empty() ? "Stats unavailable for this replay" : "Stats";
+      g.setFont(FontManager.getRunescapeSmallFont());
+      int w = g.getFontMetrics().stringWidth(tip)+10;
+      int tx = Math.max(2,Math.min(x+side+2,width-w-2));
+      g.setColor(Color.BLACK);
+      g.fillRect(tx,stats.y,w,18);
+      g.setColor(GOLD);
+      g.drawString(tip,tx+5,stats.y+13);
+    }
     if (selected != 0) {
       int left = x + side + 3;
       boolean gear = selected == 2;
-      int h = gear ? (partial ? 226 : 210) : inventory == null ? 44 : 266;
+      int h = selected == 3 ? 266 : gear ? (partial ? 226 : 210) : inventory == null ? 44 : 266;
       double beside = Math.min((helpX - left - 2) / 196., (bottom - 5.) / h);
       double below = Math.min((width - left - 5) / 196., (bottom - 46.) / h);
       int top = beside >= below ? 5 : 46;
       double scale = Math.min(1., Math.max(beside, below));
+      if (showInsteadOfCard(width)) {
+        top = Math.max(y, 4);
+        scale = Math.min(1., Math.min((width-left-4.)/196, (bottom-top)/266.));
+      }
       if (scale >= .3) {
         panel.setBounds(left, Math.max(top, Math.min(y, bottom - (int) Math.ceil(h * scale))),
             (int) Math.ceil(196 * scale), (int) Math.ceil(h * scale));
         g.translate(panel.x, panel.y);
         g.scale(scale, scale);
         box(g, 0, 0, 196, h, STONE, LIP);
-        if (gear) drawEquipment(g);
+        if (selected == 3) {
+          var state = levels.at(time);
+          if (state != null) g.drawImage(skills.draw(state),0,0,null);
+          else label(g,"Stats unavailable here",135);
+        } else if (gear) drawEquipment(g);
         else if (inventory == null) label(g, "Inventory not recorded", 27);
         else for (int i = 0; i < inventory.length; i++)
           icon(g, icons[i], 35 + (i % 4) * 42, 25 + (i / 4) * 36, 36, 32);
@@ -153,7 +196,7 @@ final class ReplayItemPanel {
     g.drawString(text, x, y);
   }
 
-  private static void tab(Graphics2D g, Rectangle r, BufferedImage image, boolean active, boolean hover, String fallback) {
+  static void tab(Graphics2D g, Rectangle r, BufferedImage image, boolean active, boolean hover, String fallback) {
     box(g, r.x, r.y, r.width, r.height, active ? new Color(112, 52, 31) : hover ? SHADE : STONE,
         active || hover ? GOLD : LIP);
     if (image != null) icon(g, image, r.x + r.width / 2, r.y + r.height / 2, r.width - 6, r.height - 6);

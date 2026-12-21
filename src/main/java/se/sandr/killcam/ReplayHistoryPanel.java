@@ -65,7 +65,12 @@ final class ReplayHistoryPanel extends PluginPanel {
   private final Consumer<RecentDeaths.Death> play;
   private final Consumer<FavoriteReplays.Entry> playFavorite;
   private final Function<ReplayArchiveClient.Entry, CompletableFuture<Boolean>> archiveFilter;
-  private final JToggleButton archiveView = new JToggleButton("Recent deaths");
+  private final JToggleButton archiveView = new JToggleButton("Recent Deaths");
+  private final JToggleButton localView = new JToggleButton("Local Deaths", true);
+  private final JPanel preview = new JPanel(new BorderLayout());
+  private final JButton moreLocal = new JButton("Show more");
+  private int localLimit = ReplayArchiveClient.PAGE_SIZE;
+  private boolean onFirstPage = true;
   private final JComboBox<ReplayArchiveClient.Order> archiveOrder = new JComboBox<>(ReplayArchiveClient.Order.values());
   private final JPanel archiveControls = new JPanel(new GridLayout(1, 2, 4, 0));
   private final JButton refreshHistory = new JButton("Refresh");
@@ -122,27 +127,35 @@ final class ReplayHistoryPanel extends PluginPanel {
     hideDemos.setOpaque(false);
     hideDemos.addActionListener(event -> {
       boolean hidden = hideDemos.isSelected();
-      demosPanel.setVisible(!hidden);
+      demosPanel.setVisible(!hidden && !archiveView.isSelected());
       setDemosHidden.accept(hidden);
     });
     heading.add(hideDemos, BorderLayout.EAST);
     header.add(heading, BorderLayout.NORTH);
-    archiveView.setToolTipText("Browse shared replays uploaded in the last 24 hours");
-    archiveView.addActionListener(event -> {
+    var tabs = new javax.swing.ButtonGroup();
+    var tabBar = new JPanel(new GridLayout(1,2,3,0));
+    for (JToggleButton tab : List.of(archiveView,localView)) {
+      tabs.add(tab);
+      tab.setMargin(new Insets(4,1,4,1));
+      tabBar.add(tab);
+    }
+    archiveView.setToolTipText("Browse shared replays from the last 7 days");
+    localView.setToolTipText("Your recordings, favorites, downloads and demos");
+    archiveView.addActionListener(event -> loadArchive(null));
+    localView.addActionListener(event -> {
       message = null;
-      if (archiveView.isSelected()) loadArchive(null);
-      else {
-        archiveRequest++;
-        archiveEntries = List.of();
-        refresh();
-      }
+      localLimit = ReplayArchiveClient.PAGE_SIZE;
+      archiveRequest++;
+      archiveLoading = false;
+      archiveEntries = List.of();
+      refresh();
     });
     JPanel navigation = new JPanel(new BorderLayout(0, 5));
     navigation.setOpaque(false);
     uploads.setForeground(new Color(0xe8b863));
     uploads.setHorizontalAlignment(JLabel.CENTER);
     navigation.add(uploads, BorderLayout.NORTH);
-    navigation.add(archiveView, BorderLayout.CENTER);
+    navigation.add(tabBar, BorderLayout.CENTER);
     header.add(navigation, BorderLayout.CENTER);
     updateUploads();
     archiveOrder.getAccessibleContext().setAccessibleName("Sort shared replays");
@@ -168,6 +181,12 @@ final class ReplayHistoryPanel extends PluginPanel {
     cards.setOpaque(false);
     cards.add(demosPanel);
     cards.add(rowsPanel);
+    moreLocal.setAlignmentX(Component.CENTER_ALIGNMENT);
+    moreLocal.addActionListener(e -> { localLimit += ReplayArchiveClient.PAGE_SIZE; refresh(); });
+    moreLocal.setVisible(false);
+    cards.add(moreLocal);
+    preview.setOpaque(false);
+    cards.add(preview);
     list.add(cards, BorderLayout.NORTH);
     JScrollPane scroller = new JScrollPane(list, JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED,
         JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
@@ -190,7 +209,7 @@ final class ReplayHistoryPanel extends PluginPanel {
 
   // Dev builds have no relay. Keep examples separate from history, favorites and the upload queue.
   void addUploadPreview(Runnable playDemo) {
-    JToggleButton toggle = new JToggleButton("Upload preview · Dev", true);
+    JToggleButton toggle = new JToggleButton("Upload preview · 1.2 dev", true);
     toggle.setMaximumSize(new java.awt.Dimension(Integer.MAX_VALUE, toggle.getPreferredSize().height));
     toggle.setAlignmentX(Component.CENTER_ALIGNMENT);
     JPanel examples = new JPanel();
@@ -220,15 +239,15 @@ final class ReplayHistoryPanel extends PluginPanel {
       examples.add(row);
     }
     toggle.addActionListener(event -> examples.setVisible(toggle.isSelected()));
-    cards.add(toggle);
-    cards.add(examples);
+    preview.add(toggle, BorderLayout.NORTH);
+    preview.add(examples, BorderLayout.CENTER);
   }
 
   @Override public void onActivate() {
     if (closed) return;
+    archiveView.setSelected(true);
     updateDemoVisibility();
-    if (archiveView.isSelected()) loadArchive(null);
-    else refresh();
+    loadArchive(null);
     refreshTimer.start();
     files.execute(this::loadDownloads);
     if (!busy) updateFavorites(() -> {});
@@ -245,7 +264,7 @@ final class ReplayHistoryPanel extends PluginPanel {
   void updateDemoVisibility() {
     boolean hidden = demosHidden.getAsBoolean();
     hideDemos.setSelected(hidden);
-    demosPanel.setVisible(!hidden);
+    demosPanel.setVisible(!hidden && !archiveView.isSelected());
   }
 
   void playbackUnavailable() {
@@ -292,11 +311,16 @@ final class ReplayHistoryPanel extends PluginPanel {
   // Called on the file worker, including when the sidebar is hidden so files are pruned.
   private void loadDownloads() {
     try {
+      boolean removed = favorites != null && favorites.prune(System.currentTimeMillis());
       List<DownloadedReplays.Entry> loaded = downloads.load();
       SwingUtilities.invokeLater(() -> {
         if (closed) return;
         cached = loaded;
-        refresh();
+        if (removed && !busy) updateFavorites(() -> {});
+        else {
+          if (removed) reloadSaved = true;
+          refresh();
+        }
       });
     } catch (IOException | UncheckedIOException e) {
       LOG.debug("Could not list downloaded replays", e);
@@ -311,6 +335,7 @@ final class ReplayHistoryPanel extends PluginPanel {
       return;
     }
     busy = true;
+    refresh();
     long session = replays.session();
     files.execute(() -> {
       RecentDeaths.Death opened = null;
@@ -339,6 +364,29 @@ final class ReplayHistoryPanel extends PluginPanel {
     refresh();
   }
 
+  void received(RecentDeaths.Death entry) {
+    if (closed || !entry.fromRelay) return;
+    files.execute(() -> {
+      try {
+        var stored = downloads.save(entry);
+        if (stored != null) SwingUtilities.invokeLater(() -> {
+          if (closed) return;
+          var updated = new java.util.ArrayList<DownloadedReplays.Entry>(cached.size()+1);
+          updated.add(stored);
+          for (var item : cached) if (!item.id.equals(stored.id)) updated.add(item);
+          cached = updated;
+          if (refreshTimer.isRunning()) refresh();
+        });
+      } catch (IOException | UncheckedIOException e) {
+        LOG.debug("Could not save an incoming replay",e);
+        SwingUtilities.invokeLater(() -> {
+          if (!closed) { message = "Could not cache this replay"; refresh(); }
+        });
+      }
+    });
+    if (archiveView.isSelected() && refreshTimer.isRunning() && onFirstPage && !archiveLoading) loadArchive(null);
+  }
+
   void refreshArchive() {
     if (!closed && refreshTimer.isRunning() && archiveView.isSelected()) loadArchive(null);
   }
@@ -348,6 +396,7 @@ final class ReplayHistoryPanel extends PluginPanel {
   }
 
   private void loadArchive(ReplayArchiveClient.Entry before) {
+    onFirstPage = before == null;
     ReplayArchiveClient connection = replays.archive();
     archiveConnection = connection;
     long request = ++archiveRequest;
@@ -355,7 +404,7 @@ final class ReplayHistoryPanel extends PluginPanel {
     nextArchivePage = null;
     message = null;
     archiveLoading = connection != null;
-    archiveStatus = connection == null ? "Enable sharing or Viewer only" : "Loading shared replays…";
+    archiveStatus = connection == null ? "No recent downloads" : "Loading shared replays…";
     refresh();
     if (connection == null) return;
     connection.page(archiveSort(), before).thenCompose(page -> {
@@ -390,7 +439,7 @@ final class ReplayHistoryPanel extends PluginPanel {
     if (archiveLoading || busy) return;
     FavoriteReplays.Entry favorite = saved.get(entry.favoriteId());
     if (favorite != null) {
-      if (save) updateFavorites(() -> favorites.remove(favorite));
+      if (save) toggleFavorite(favorite);
       else playFavorite.accept(favorite);
       return;
     }
@@ -459,12 +508,32 @@ final class ReplayHistoryPanel extends PluginPanel {
     String names = entry.pk ? "both character names" : "your name";
     return "Share " + subject + " from " + when + "?\n\n"
         + "Our server will receive your character name and can link it to your IP address.\n"
-        + "Other plugin users can see " + names + ", location,\n"
-        + "your inventory and equipped items (including quantities) if recorded,\n"
-        + "total level when available and up to 14 seconds of gameplay.\n"
+        + "Other plugin users can see " + names + ", combat levels, location,\n"
+        + "your game mode, changing skill levels, inventory and equipped items (including quantities) if recorded,\n"
+        + "visible ground items and amounts, recorded total level, boss KC and rank if available, and up to 14 seconds of gameplay.\n"
         + (sharingEnabled && !entry.pk ? "Your bank estimate is included if recorded." : "Your bank value is excluded.")
-        + "\n\nThe replay can appear in Recent deaths for up to 24 hours. Viewers can keep a copy."
+        + "\n\nThe replay and recorded player names may be visible to all viewers for up to 7 days. Viewers can keep a starred copy."
         + (sharingEnabled ? "" : "\nViewer only stays on. Future replays will not be shared automatically.");
+  }
+
+  static String unstarWarning(FavoriteReplays.Entry entry, long now) {
+    String subject = entry.displayName == null ? "this replay" : entry.displayName + (entry.pk ? " · PK" : "");
+    String when = entry.expired(now)
+        ? "This replay is at least 7 days old. Removing the star will delete your local copy now."
+        : "Your local copy will be deleted when this replay is 7 days old.";
+    return "Remove " + subject + " from favorites?\n\n" + when;
+  }
+
+  private void toggleFavorite(FavoriteReplays.Entry entry) {
+    if (busy || closed || replays.sharing(entry.id)) return;
+    boolean keep = !entry.starred;
+    if (!keep) {
+      String[] choices = {"Keep favorite", "Remove star"};
+      int answer = JOptionPane.showOptionDialog(this, unstarWarning(entry, System.currentTimeMillis()),
+          "Remove favorite?", JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE, null, choices, choices[0]);
+      if (answer != 1 || closed || saved.get(entry.id) != entry || replays.sharing(entry.id)) return;
+    }
+    updateFavorites(() -> favorites.setStarred(entry, keep, System.currentTimeMillis()));
   }
 
   private void askToShare(FavoriteReplays.Entry entry) {
@@ -506,6 +575,10 @@ final class ReplayHistoryPanel extends PluginPanel {
     updateUploads();
     archiveControls.setVisible(archiveView.isSelected());
     archiveOrder.setVisible(archiveView.isSelected());
+    hideDemos.setVisible(localView.isSelected());
+    demosPanel.setVisible(localView.isSelected() && !hideDemos.isSelected());
+    preview.setVisible(localView.isSelected());
+    moreLocal.setVisible(false);
     if (archiveView.isSelected()) {
       if (archiveConnection != replays.archive()) {
         loadArchive(null);
@@ -518,17 +591,21 @@ final class ReplayHistoryPanel extends PluginPanel {
     List<RecentDeaths.Death> recent = replays.visibleDeaths();
     long wallTime = System.currentTimeMillis();
     List<DownloadedReplays.Entry> local = cached.stream()
-        .filter(entry -> entry.available(wallTime) && !saved.containsKey(entry.id))
+        .filter(entry -> entry.available(wallTime) && !saved.containsKey(entry.id) && replays.inbox.allowed(entry.kind,entry.total,entry.player))
         .collect(java.util.stream.Collectors.toList());
-    List<UUID> ids = new java.util.ArrayList<>(saved.keySet());
+    var ids = new java.util.LinkedHashSet<UUID>();
+    for (FavoriteReplays.Entry entry : saved.values()) if (entry.starred) ids.add(entry.id);
+    for (RecentDeaths.Death death : recent) ids.add(death.id);
+    ids.addAll(saved.keySet());
     for (DownloadedReplays.Entry entry : local) ids.add(entry.id);
-    for (RecentDeaths.Death death : recent) if (!ids.contains(death.id)) ids.add(death.id);
-    showRows(ids);
+    moreLocal.setVisible(ids.size() > localLimit);
+    showRows(ids.stream().limit(localLimit).collect(java.util.stream.Collectors.toList()));
     for (FavoriteReplays.Entry entry : saved.values()) {
       ReplayRow row = rows.get(entry.id);
+      if (row == null) continue;
       row.showReplay(entry.id, entry.displayName == null ? "Saved replay" : entry.displayName,
           entry.pk, entry.receivedAt, null, () -> playFavorite.accept(entry),
-          () -> updateFavorites(() -> favorites.remove(entry)));
+          () -> toggleFavorite(entry));
       if (entry.delivery != null) row.showDelivery(entry.receivedAt, entry.delivery);
       if (replays.sharing(entry.id)) {
         row.showDelivery(entry.receivedAt, RecentDeaths.Delivery.SENDING);
@@ -539,18 +616,19 @@ final class ReplayHistoryPanel extends PluginPanel {
     }
     for (DownloadedReplays.Entry entry : local) {
       ReplayRow row = rows.get(entry.id);
+      if (row == null) continue;
       row.showReplay(entry.id, entry.player, entry.pk, entry.receivedAt, "Downloaded",
           () -> openDownloaded(entry, false), () -> openDownloaded(entry, true));
       row.playButton.setEnabled(!busy);
     }
     for (RecentDeaths.Death death : recent) {
-      if (!saved.containsKey(death.id) && local.stream().noneMatch(entry -> entry.id.equals(death.id)))
-        rows.get(death.id).showReplay(death.id, death.displayName, death.pk, death.receivedAt, null,
+      if (rows.containsKey(death.id) && !saved.containsKey(death.id) && local.stream().noneMatch(entry -> entry.id.equals(death.id)))
+        rows.get(death.id).showReplay(death.id, death.displayName, death.pk, death.receivedAt, death.kind == ReplayDetails.HCW ? null : ReplayDetails.label(death.kind),
             () -> { if (session == replays.session()) play.accept(death); },
             () -> { if (session == replays.session()) updateFavorites(() -> favorites.save(death)); });
     }
     for (RecentDeaths.Death death : recent) {
-      if (death.delivery != null && !replays.sharing(death.id)) {
+      if (rows.containsKey(death.id) && death.delivery != null && !replays.sharing(death.id)) {
         ReplayRow row = rows.get(death.id);
         row.showDelivery(death.receivedAt, death.delivery);
         if ((!saved.containsKey(death.id) || death.ownTotal < 0) && replays.canRetry(death))
@@ -562,6 +640,23 @@ final class ReplayHistoryPanel extends PluginPanel {
 
   private void refreshArchiveRows() {
     long now = System.currentTimeMillis();
+    if (!archiveLoading && (archiveConnection == null || "History unavailable".equals(archiveStatus))) {
+      List<DownloadedReplays.Entry> offline = cached.stream()
+          .filter(e -> e.available(now) && replays.inbox.allowed(e.kind,e.total,e.player))
+          .limit(ReplayArchiveClient.PAGE_SIZE).collect(java.util.stream.Collectors.toList());
+      showRows(offline.stream().map(e -> e.id).collect(java.util.stream.Collectors.toList()));
+      for (var entry : offline) {
+        var favorite = saved.get(entry.id);
+        rows.get(entry.id).showReplay(entry.id, entry.player, entry.pk, entry.receivedAt, "Downloaded",
+            () -> openDownloaded(entry,false),
+            () -> { if (favorite != null) toggleFavorite(favorite); else openDownloaded(entry,true); });
+      }
+      archiveOrder.setEnabled(false);
+      refreshHistory.setEnabled(archiveConnection != null);
+      olderHistory.setEnabled(false);
+      status.setText(message != null ? message : offline.isEmpty() ? archiveStatus : "Offline · saved on this device");
+      return;
+    }
     List<ReplayArchiveClient.Entry> current = archiveEntries.stream().filter(entry -> entry.expiresAt() > now)
         .collect(java.util.stream.Collectors.toList());
     showRows(current.stream().map(ReplayArchiveClient.Entry::favoriteId)
@@ -581,7 +676,7 @@ final class ReplayHistoryPanel extends PluginPanel {
     switch (archiveSort()) {
       case TOTAL: return entry.total == 0 ? "Total unknown" : "Total " + entry.total;
       case BANK: return entry.bank < 0 ? "Bank unknown" : NumberFormat.getIntegerInstance().format(entry.bank) + " gp";
-      default: return null;
+      default: return entry.kind == ReplayDetails.HCW ? null : ReplayDetails.label(entry.kind);
     }
   }
 
@@ -685,13 +780,14 @@ final class ReplayHistoryPanel extends PluginPanel {
       uploadAction = null;
       time.setForeground(Color.LIGHT_GRAY);
       saveReplay = save;
-      boolean favorite = saved.containsKey(id);
+      boolean favorite = saved.containsKey(id) && saved.get(id).starred;
       String title = player + (pk ? " · PK" : "");
       showTitle(title, play);
       String timestamp = REPLAY_TIME.format(Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()));
       time.setText(detail == null ? timestamp : detail);
       time.setToolTipText(detail == null ? timestamp : detail + " · " + timestamp);
-      playButton.setEnabled(!archiveView.isSelected() || !archiveLoading);
+      // Both archive and offline handlers reject clicks while the favorites index loads.
+      playButton.setEnabled(!archiveView.isSelected() || (!archiveLoading && !busy));
       starButton.setEnabled(!busy && (!archiveView.isSelected() || !archiveLoading));
       starButton.setText(favorite ? "★" : "☆");
       starButton.setForeground(favorite ? Color.ORANGE : Color.LIGHT_GRAY);

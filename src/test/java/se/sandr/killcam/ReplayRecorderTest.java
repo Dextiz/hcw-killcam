@@ -90,7 +90,7 @@ public class ReplayRecorderTest {
     for (int time = 0; time <= death + ReplayClip.AFTER; time += 100) {
       KillCamRuntime.Sample sample = ReplayFixture.sample(time, 243);
       if (time >= death + 2500) {
-        sample.state.actor.x = 3090 + (time - death - 2500) / 1700;
+        sample.state.actor.x = 3090 + (time - death - 2500) / 700;
         sample.state.actor.y = 3246;
         sample.state.hp = 50;
       }
@@ -106,9 +106,9 @@ public class ReplayRecorderTest {
     clip = ReplayCodec.decode(data);
     assertEquals(14_000, clip.duration);
     assertEquals(0, clip.frames.get(0).time);
-    assertEquals(0, clip.frames.get(clip.frameAt(7000)).state.hp);
+    assertEquals(0, clip.frames.get(clip.frameAt(10_000)).state.hp);
     assertEquals(1, clip.sceneChanges.size());
-    assertEquals(9500, clip.sceneChanges.get(0).time);
+    assertEquals(12_500, clip.sceneChanges.get(0).time);
     assertEquals(50, clip.frames.get(clip.frameAt(13_900)).state.hp);
     assertTrue(clip.frames.get(clip.frameAt(13_900)).state.actor.x > 3090);
     assertNull(recorder.finish(death + ReplayClip.AFTER + 1000));
@@ -149,7 +149,7 @@ public class ReplayRecorderTest {
     ReplayClip clip = ReplayCodec.decode(ReplayCodec.encode(recorder.finish(mark + ReplayClip.AFTER)));
     assertTrue(clip.test);
     assertTrue(clip.normalWorld);
-    assertEquals(42, clip.frames.get(clip.frameAt(7000)).state.hp);
+    assertEquals(42, clip.frames.get(clip.frameAt(10_000)).state.hp);
     assertEquals(14_000, clip.duration);
   }
 

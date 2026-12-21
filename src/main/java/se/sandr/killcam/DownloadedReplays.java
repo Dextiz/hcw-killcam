@@ -21,9 +21,11 @@ import org.slf4j.LoggerFactory;
 /** Bounded, device-local storage for clips fetched from Recent deaths. */
 final class DownloadedReplays {
   private static final Logger LOG = LoggerFactory.getLogger(DownloadedReplays.class);
-  static final long RETENTION_MS = TimeUnit.HOURS.toMillis(24);
-  private static final int CAPACITY = 512;
+  static final long RETENTION_MS = ReplayNames.WEEK_MS;
+  private static final int LEGACY_WEEK_MAGIC = 0x48434334;
   private static final int MAGIC = 0x48434331; // HCC1
+  private static final int DETAILS_MAGIC = 0x48434333;
+  private static final int WEEK_MAGIC = 0x48434332; // HCC2, anchored to first publication
   private final KillCamRuntime.PluginDirectory pluginDirectory;
   private final LongSupplier wallTime;
 
@@ -35,11 +37,15 @@ final class DownloadedReplays {
   static final class Entry {
     final UUID id;
     final long downloadedAt, receivedAt;
+    final boolean week;
+    boolean legacyDay, receiptTime;
     final String player;
     final boolean pk;
     final int revision;
+    int kind = ReplayDetails.HCW, total;
 
-    Entry(UUID id, long downloadedAt, long receivedAt, String player, boolean pk, int revision) {
+    Entry(UUID id, long downloadedAt, long receivedAt, String player, boolean pk, int revision, boolean week) {
+      this.week = week;
       this.id = id;
       this.downloadedAt = downloadedAt;
       this.receivedAt = receivedAt;
@@ -49,11 +55,17 @@ final class DownloadedReplays {
     }
 
     boolean available(long now) {
-      return downloadedAt > 0 && downloadedAt <= now && now - downloadedAt < RETENTION_MS;
+      return downloadedAt > 0 && downloadedAt <= now && remaining(now) > 0;
+    }
+
+    long remaining(long now) {
+      if (legacyDay) return TimeUnit.DAYS.toMillis(1) - (now - downloadedAt);
+      return ReplayNames.WEEK_MS - (now - Math.min(receivedAt, downloadedAt));
     }
 
     boolean matches(ReplayArchiveClient.Entry remote) {
-      return id.equals(remote.favoriteId()) && receivedAt == remote.at && pk == remote.pk
+      return kind == remote.kind && id.equals(remote.favoriteId()) && pk == remote.pk
+          && (receivedAt == remote.at || receiptTime && Math.abs(receivedAt-remote.at) <= 90_000)
           && revision == remote.revision
           && RecentDeaths.playerKey(player).equals(RecentDeaths.playerKey(remote.player));
     }
@@ -77,10 +89,19 @@ final class DownloadedReplays {
   }
 
   private static Entry header(UUID id, DataInputStream input) throws IOException {
-    if (input.readInt() != MAGIC) throw new InvalidClip();
+    int format = input.readInt();
+    if (format != MAGIC && format != WEEK_MAGIC && format != DETAILS_MAGIC && format != LEGACY_WEEK_MAGIC) throw new InvalidClip();
     long downloadedAt = input.readLong(), receivedAt = input.readLong();
     var entry = new Entry(id, downloadedAt, receivedAt, input.readUTF(),
-        input.readBoolean(), input.readUnsignedShort());
+        input.readBoolean(), input.readUnsignedShort(), format == WEEK_MAGIC || format == DETAILS_MAGIC);
+    entry.legacyDay = format == MAGIC;
+    if (format == DETAILS_MAGIC || format == LEGACY_WEEK_MAGIC) {
+      int flags = input.readUnsignedByte();
+      entry.receiptTime = (flags & 128) != 0;
+      entry.kind = flags & 127;
+      entry.total = input.readUnsignedShort();
+      if (!ReplayDetails.known(entry.kind) || entry.total > 3000) throw new InvalidClip();
+    }
     if (receivedAt <= 0 || !entry.player.matches("[A-Za-z0-9 _-]{1,12}") || entry.revision == 0)
       throw new InvalidClip();
     return entry;
@@ -110,9 +131,7 @@ final class DownloadedReplays {
     }
     entries.sort(Comparator.comparingLong((Entry entry) -> entry.downloadedAt).reversed()
         .thenComparing(entry -> entry.id));
-    for (int i = CAPACITY; i < entries.size(); i++)
-      folder.joinSegment(filename(entries.get(i).id)).deleteIfExists();
-    return List.copyOf(entries.subList(0, Math.min(CAPACITY, entries.size())));
+    return List.copyOf(entries);
   }
 
   RecentDeaths.Death open(UUID id, ReplayArchiveClient.Entry remote) throws IOException {
@@ -129,7 +148,8 @@ final class DownloadedReplays {
       return null;
     }
     long now = wallTime.getAsLong();
-    if (!entry.available(now) || data.length > ReplayCodec.LIMIT) {
+    if (!entry.available(now) || data.length < 2 || data.length > ReplayCodec.LIMIT
+        || entry.week != ReplayDetails.week(data) || entry.kind != ReplayDetails.kind(data)) {
       file.deleteIfExists();
       return null;
     }
@@ -148,7 +168,8 @@ final class DownloadedReplays {
       return null;
     }
     clip.fromRelay = true;
-    long remaining = RETENTION_MS - (now - entry.downloadedAt);
+    clip.archiveTotalLevel = entry.total;
+    long remaining = entry.remaining(now);
     return new RecentDeaths.Death(id, clip, data, entry.receivedAt, KillCamRuntime.now() + remaining, true);
   }
 
@@ -172,26 +193,37 @@ final class DownloadedReplays {
         }, files));
   }
 
-  void save(RecentDeaths.Death death) throws IOException {
+  Entry save(RecentDeaths.Death death) throws IOException {
     if (!death.fromRelay || cachedId(filename(death.id)) == null
         || death.data.length == 0 || death.data.length > ReplayCodec.LIMIT)
       throw new IOException("Not a downloaded archive replay");
     Filepath folder = directory();
     folder.createDirectories();
     String name = filename(death.id);
-    // Retention is counted from the first successful download, not the last play.
+    // Neither playing nor downloading late may restart the shared seven-day window.
+    boolean week = ReplayDetails.week(death.data);
+    if (death.receivedAt <= 0 || death.receivedAt <= wallTime.getAsLong() - RETENTION_MS) return null;
     if (open(death.id, new ReplayArchiveClient.Entry(death.id.getLeastSignificantBits(),
-        death.receivedAt, death.displayName, death.revision, death.pk, 0, -1)) != null) return;
+        death.receivedAt, death.displayName, death.revision, death.pk, 0, -1,death.kind)) != null) return null;
+    long now = wallTime.getAsLong();
     var buffer = new ByteArrayOutputStream();
     try (var out = new DataOutputStream(buffer)) {
-      out.writeInt(MAGIC);
-      out.writeLong(wallTime.getAsLong());
+      out.writeInt(week ? DETAILS_MAGIC : LEGACY_WEEK_MAGIC);
+      out.writeLong(now);
       out.writeLong(death.receivedAt);
       out.writeUTF(death.displayName);
       out.writeBoolean(death.pk);
       out.writeShort(death.revision);
+      // Older relays have a cursor but no publication timestamp on the live response.
+      out.writeByte(death.kind | (death.estimatedTime ? 128 : 0));
+      out.writeShort(death.filterTotal);
       out.write(death.data);
     }
     FavoriteReplays.writeAtomically(folder, name, buffer.toByteArray());
+    Entry entry = new Entry(death.id,now,death.receivedAt,death.displayName,death.pk,death.revision,week);
+    entry.kind = death.kind;
+    entry.total = death.filterTotal;
+    entry.receiptTime = death.estimatedTime;
+    return entry;
   }
 }

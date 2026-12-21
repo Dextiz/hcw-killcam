@@ -18,15 +18,15 @@ import org.junit.rules.TemporaryFolder;
 public class DownloadedReplaysTest {
   @Rule public final TemporaryFolder folder = new TemporaryFolder();
 
-  @Test public void downloadsOnceAndReplaysAcrossRestartsAfterTheServerCopyExpires() throws Exception {
+  @Test public void downloadsOnceAndReplaysAcrossRestartsUntilSevenDaysAfterPublication() throws Exception {
     Filepath root = Filepath.Unchecked.getRooted(folder.getRoot().toPath());
     AtomicLong now = new AtomicLong(System.currentTimeMillis());
     final long downloadedAt = now.get();
     AtomicInteger requests = new AtomicInteger();
     byte[] bytes = ReplayCodec.encodeForRelay(ReplayFixture.clip(243), true);
-    // The server copy has one minute left, but the local copy should get a full day.
+    // A late download must not extend local retention.
     var entry = new ReplayArchiveClient.Entry(42,
-        downloadedAt - ReplayArchiveClient.RETENTION_MS + TimeUnit.MINUTES.toMillis(1),
+        downloadedAt - TimeUnit.DAYS.toMillis(6),
         "HCW Demo", 243, false, 0, -1);
     OkHttpClient http = new OkHttpClient.Builder().addInterceptor(chain -> {
       assertEquals("42", chain.request().url().queryParameter("replay"));
@@ -61,7 +61,7 @@ public class DownloadedReplaysTest {
         throw new AssertionError("The server no longer has this replay");
       }).get(5, TimeUnit.SECONDS).data);
 
-      now.set(downloadedAt + DownloadedReplays.RETENTION_MS);
+      now.set(entry.at + DownloadedReplays.RETENTION_MS);
       assertNull(restarted.open(entry.favoriteId(), null));
       assertTrue(restarted.load().isEmpty());
       assertFalse(root.join("downloaded-replays", entry.favoriteId() + ".hcc").exists());

@@ -35,11 +35,23 @@ def devPointer = providers.gradleProperty('hcwDevBundle').orElse(providers.provi
     layout.buildDirectory.file('dev-bundle.txt').get().asFile.absolutePath
 })
 
+// Synthetic battle is available to the local dev bundle only. Keep the three public demos unchanged.
+def battleFile = layout.buildDirectory.file('generated/battle/se/sandr/killcam/battle-demo.hcw')
+def devBattle = tasks.register('devBattle', JavaExec) {
+    dependsOn tasks.named('testClasses')
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'se.sandr.killcam.BattleFixture'
+    args battleFile.get().asFile.absolutePath
+    outputs.file(battleFile)
+}
+
 def devJar = tasks.register('devJar', Jar) {
+    dependsOn devBattle
     archiveFileName = 'hcw-killcam-dev.jar'
     preserveFileTimestamps = false
     reproducibleFileOrder = true
     from(sourceSets.main.output)
+    from(layout.buildDirectory.dir('generated/battle'))
     from('runelite-plugin.properties', 'LICENSE', 'src/test/support/hcw-dev-bundle')
 }
 

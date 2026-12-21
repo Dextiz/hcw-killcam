@@ -44,11 +44,26 @@ final class ReplayRelay implements AutoCloseable {
   static final class Event {
     final byte[] data;
     final DeathBroadcast.Death death;
+    final HcwNotice notice;
     final int messageTime;
     final long time = KillCamRuntime.now();
-    final long receivedAt = System.currentTimeMillis();
+    final long receivedAt, archiveId;
+    final boolean estimated;
 
     Event(byte[] data, DeathBroadcast.Death death, int messageTime) {
+      this(data, death, messageTime, 0, 0);
+    }
+
+    Event(byte[] data, DeathBroadcast.Death death, int messageTime, long archiveId, long publishedAt) {
+      this(data, death, messageTime, archiveId, publishedAt, null);
+    }
+
+    Event(byte[] data, DeathBroadcast.Death death, int messageTime, long archiveId, long publishedAt, HcwNotice notice) {
+      this.notice = notice;
+      this.archiveId = archiveId;
+      long now = System.currentTimeMillis();
+      estimated = publishedAt <= 0 || publishedAt > now + 60000;
+      this.receivedAt = estimated ? now : publishedAt;
       this.data = data;
       this.death = death;
       this.messageTime = messageTime;
@@ -60,7 +75,7 @@ final class ReplayRelay implements AutoCloseable {
     if (events.size() - packets >= MAX_BROADCASTS) {
       var oldest = events.iterator();
       while (oldest.hasNext()) {
-        if (oldest.next().death != null) {
+        if (oldest.next().data == null) {
           oldest.remove();
           break;
         }
@@ -84,6 +99,25 @@ final class ReplayRelay implements AutoCloseable {
     events.clear();
     packets = 0;
   }
+  private int sources = ReplayDetails.HCW;
+  private boolean notices;
+
+  synchronized void notices(boolean enabled) {
+    if (enabled == notices) return;
+    notices = enabled;
+    if (!enabled) events.removeIf(event -> event.notice != null);
+    // Keep the replay cursor and queued packets while renegotiating this one header.
+    if (listening != null) listening.cancel();
+    listening = null;
+    retryAt = 0;
+  }
+
+  synchronized void sources(int mask) {
+    if (mask == sources) return;
+    sources = archive.sources = mask;
+    resetSubscription();
+  }
+
   private final boolean loopback;
   private final String session = UUID.randomUUID().toString();
   private Call listening;
@@ -97,7 +131,7 @@ final class ReplayRelay implements AutoCloseable {
   private final Deque<Upload> uploads = new ArrayDeque<>();
 
   static final class Capabilities {
-    final boolean pk, pvp, rich, items;
+    final boolean pk, pvp, rich, items, names, details, precision;
     final int limit;
 
     Capabilities(Response response) {
@@ -105,8 +139,12 @@ final class ReplayRelay implements AutoCloseable {
       pvp = pk || "1".equals(response.header(PVP));
       rich = "1".equals(response.header(RICH));
       items = rich && "1".equals(response.header(ITEMS));
-      limit = Integer.toString(ReplayCodec.LIMIT).equals(response.header(MAX_PAYLOAD))
-          ? ReplayCodec.LIMIT : ReplayCodec.LEGACY_RELAY_LIMIT;
+      names = items && ReplayNames.WEEK.equals(response.header(ReplayNames.HEADER));
+      details = names && "7".equals(response.header(ReplayDetails.HEADER));
+      precision = details && "1".equals(response.header(ReplayPrecision.HEADER));
+      limit = details && Integer.toString(ReplayCodec.LIMIT).equals(response.header(ReplayCodec.BATTLE_HEADER))
+          ? ReplayCodec.LIMIT : Integer.toString(ReplayCodec.STANDARD_LIMIT).equals(response.header(MAX_PAYLOAD))
+          ? ReplayCodec.STANDARD_LIMIT : ReplayCodec.LEGACY_RELAY_LIMIT;
     }
   }
 
@@ -147,11 +185,16 @@ final class ReplayRelay implements AutoCloseable {
   }
 
   synchronized void poll(long now) {
-    if (closed || listening != null || packets >= MAX_PACKETS || now < retryAt) return;
+    if (closed || listening != null || packets >= MAX_PACKETS || now < retryAt
+        || sources == 0 && !notices && capabilities != null) return;
     HttpUrl url = endpoint.newBuilder().addQueryParameter("session", session)
         .addQueryParameter("after", Long.toString(cursor)).build();
-    listening = http.newCall(request(url).header(PVP, "1").header(PK, "1").header(RICH, "1").header(ITEMS, "1")
-        .header(MAX_PAYLOAD, Integer.toString(ReplayCodec.LIMIT)).build());
+    Request.Builder reader = request(url);
+    if (notices) reader.header(HcwNotice.HEADER, "1");
+    listening = http.newCall(reader.header(ReplayPrecision.HEADER, "1").header(ReplayDetails.HEADER, Integer.toString(sources)).header(PVP, "1").header(PK, "1").header(RICH, "1").header(ITEMS, "1")
+        .header(ReplayNames.HEADER, ReplayNames.WEEK)
+        .header(MAX_PAYLOAD, Integer.toString(ReplayCodec.STANDARD_LIMIT))
+        .header(ReplayCodec.BATTLE_HEADER, Integer.toString(ReplayCodec.LIMIT)).build());
     listening.enqueue(new Callback() {
       @Override public void onFailure(Call call, IOException e) {
         reportFailure(call, e.getClass().getSimpleName() + ": " + e.getMessage());
@@ -177,10 +220,20 @@ final class ReplayRelay implements AutoCloseable {
           if (next < 0) throw new IOException("Invalid relay cursor");
           ResponseBody body = value.body();
           byte[] bytes = null;
+          boolean announcement = HcwNotice.TYPE.equalsIgnoreCase(value.header("Content-Type"));
           if (status == 200) {
             if (body == null) throw new IOException("Missing replay response body");
-            int limit = ReplayCodec.LIMIT;
+            int limit = announcement ? HcwNotice.LIMIT : new Capabilities(value).limit;
             bytes = body.byteStream().readNBytes(limit + 1);
+            if (announcement) {
+              HcwNotice notice = HcwNotice.read(bytes, System.currentTimeMillis(), 45);
+              synchronized (ReplayRelay.this) {
+                if (!closed && listening == call && notices && notice != null && events.size() - packets < MAX_BROADCASTS)
+                  events.addLast(new Event(null, null, notice.timestamp, 0, notice.timestamp * 1000L, notice));
+                complete(call, next, null, false);
+              }
+              return;
+            }
             if (bytes.length == 0 || bytes.length > limit) throw new IOException("Invalid relay payload");
           } else if (status != 204) {
             throw new IOException("Unexpected replay response");
@@ -189,7 +242,8 @@ final class ReplayRelay implements AutoCloseable {
             if (!closed && listening == call) {
               capabilities = new Capabilities(value);
             }
-            complete(call, next, bytes, false);
+            String published = value.header("HCW-Published");
+            complete(call, next, bytes, false, published == null ? 0 : Long.parseLong(published));
           }
         } catch (IOException | NumberFormatException e) {
           reportFailure(call, e instanceof NumberFormatException ? "Invalid replay cursor" : e.getMessage());
@@ -206,7 +260,11 @@ final class ReplayRelay implements AutoCloseable {
     }
   }
 
-  private synchronized void complete(Call call, long next, byte[] bytes, boolean temporaryFailure) {
+  private void complete(Call call, long next, byte[] bytes, boolean temporaryFailure) {
+    complete(call, next, bytes, temporaryFailure, 0);
+  }
+
+  private synchronized void complete(Call call, long next, byte[] bytes, boolean temporaryFailure, long publishedAt) {
     if (closed || listening != call) return;
     listening = null;
     if (loopback && !connected && next >= 0) LOG.debug("HCW local relay subscription acknowledged");
@@ -214,7 +272,7 @@ final class ReplayRelay implements AutoCloseable {
     if (connected) {
       reportedFailure = false;
       if (bytes != null) {
-        events.addLast(new Event(bytes, null, 0));
+        events.addLast(new Event(bytes, null, 0, next, publishedAt));
         packets++;
       }
       cursor = next;
@@ -235,7 +293,7 @@ final class ReplayRelay implements AutoCloseable {
   }
 
   synchronized boolean publish(byte[] bytes, int totalLevel, UUID id, IntConsumer result) {
-    if (closed || uploads.size() >= MAX_UPLOADS) return false;
+    if (closed || uploads.size() >= MAX_UPLOADS || bytes.length > ReplayCodec.LIMIT) return false;
     uploads.addLast(new Upload(bytes, totalLevel, id, result));
     sendNext();
     return true;
@@ -245,7 +303,10 @@ final class ReplayRelay implements AutoCloseable {
     if (sending != null || uploads.isEmpty()) return;
     Upload upload = uploads.removeFirst();
     HttpUrl url = endpoint.newBuilder().addQueryParameter("session", session).build();
-    Request.Builder request = request(url).header(ReplayArchiveClient.HEADER, "1")
+    Request.Builder request = request(url).header(ReplayPrecision.HEADER, "1").header(ReplayDetails.HEADER, "7").header(ReplayArchiveClient.HEADER, "1")
+        .header(MAX_PAYLOAD, Integer.toString(ReplayCodec.STANDARD_LIMIT))
+        .header(ReplayCodec.BATTLE_HEADER, Integer.toString(ReplayCodec.LIMIT))
+        .header(ReplayNames.HEADER, ReplayNames.WEEK)
         .header("HCW-Upload-Id", upload.id.toString()).header(RICH, "1").header(ITEMS, "1");
     if (upload.totalLevel > 0) request.header("HCW-Total-Level", Integer.toString(upload.totalLevel));
     sending = http.newCall(request.post(RequestBody.create(EVENTS, upload.bytes)).build());

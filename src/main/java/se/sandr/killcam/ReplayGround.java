@@ -11,7 +11,7 @@ import static se.sandr.killcam.ReplayMotion.clamp;
 import static se.sandr.killcam.ReplayMotion.mix;
 
 final class ReplayGround {
-  static final int RADIUS = 20;
+  static final int RADIUS = ReplayLoot.RADIUS;
   static final int SIDE = 2 * RADIUS + 1;
   static final int GRID = SIDE + 1;
   private final int[] tileStart = new int[SIDE * SIDE + 1];

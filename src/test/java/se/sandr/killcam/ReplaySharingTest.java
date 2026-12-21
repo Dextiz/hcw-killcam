@@ -154,7 +154,7 @@ public class ReplaySharingTest {
     clip.bank = new LocalBankValue.Report(500, false);
     Random random = new Random(37);
     for (int i = 0; i <= 1000; i++) {
-      int time = 14 * i;
+      int time = i == 714 ? ReplayClip.BEFORE : 14 * i;
       var state = ReplayFixture.sample(ReplayFixture.DEATH - 100, 243).state;
       for (var actor : new KillCamRuntime.ActorData[] {state.actor, state.npc.actor}) {
         actor.x = 3200 + random.nextInt(64);
@@ -482,6 +482,7 @@ public class ReplaySharingTest {
     OkHttpClient http = new OkHttpClient.Builder().addInterceptor(chain -> {
       var request = chain.request();
       assertEquals("20480", request.header(ReplayRelay.MAX_PAYLOAD));
+      assertEquals("80000", request.header(ReplayCodec.BATTLE_HEADER));
       var response = new Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
           .code(204).message("No Content").header("HCW-Cursor", "0").body(ResponseBody.create(null, new byte[0]));
       String limit = advertised.get();
@@ -490,7 +491,7 @@ public class ReplaySharingTest {
     }).build();
     try (ReplayRelay relay = new ReplayRelay(http, endpoint)) {
       assertEquals(ReplayCodec.LEGACY_RELAY_LIMIT, relay.payloadLimit());
-      waitForPayloadLimit(relay, ReplayCodec.LIMIT);
+      waitForPayloadLimit(relay, ReplayCodec.STANDARD_LIMIT);
       advertised.set(null);
       waitForPayloadLimit(relay, ReplayCodec.LEGACY_RELAY_LIMIT);
     } finally {
@@ -975,7 +976,7 @@ public class ReplaySharingTest {
   }
 
   @Test public void autoplayRequiresOptInAndReplaysRemainAvailableForManualPlayback() throws Exception {
-    assertFalse(new KillCamConfig() {}.autoPlayDeaths());
+    assertEquals(KillCamConfig.Display.CAMERA, new KillCamConfig() {}.display());
     var clips = new LinkedBlockingQueue<ReplayClip>();
     var stored = new AtomicReference<>(ReplayCodec.encodeForRelay(ReplayFixture.clip(243)));
     var endpoint = HttpUrl.get("https://relay.example.test/events");
@@ -1529,6 +1530,110 @@ public class ReplaySharingTest {
 
   private static ChatMessage broadcast(ChatMessageType type, String name) {
     return new ChatMessage(null, type, "", name + "(1.3k) was killed by a 68 damage hit in Varlamore.", "", 100);
+  }
+
+  @Test public void incomingHcwCanBeStoredBeforeAnnouncementWithoutStartingPlayback() throws Exception {
+    var clip = ReplayFixture.clip(243);
+    var stored = new AtomicReference<>(ReplayCodec.encodeForRelay(clip,true));
+    var arrivals = new LinkedBlockingQueue<RecentDeaths.Death>();
+    var opened = new LinkedBlockingQueue<ReplayClip>();
+    var uploads = new AtomicInteger();
+    try (var viewer = new ReplayEngine(new ReplayEngine.Listener() {
+      @Override public void received(RecentDeaths.Death entry) { arrivals.add(entry); }
+      @Override public void loadAssets(ReplayEngine.Assets assets, CacheRequest request, ReplayClip c) { opened.add(c); }
+      @Override public void open(int id, ReplayClip c, boolean cached) {}
+      @Override public void frame(byte[] bytes) {}
+      @Override public void end() {}
+      @Override public void death() {}
+      @Override public void notice(String notice) {}
+    })) {
+      viewer.display(KillCamConfig.Display.POPUP);
+      viewer.setClientRevision(243);
+      viewer.setRelayMode(client(stored,uploads,true), HttpUrl.get("https://relay.example.test/events"),false,null);
+      var entry = arrivals.poll(5,TimeUnit.SECONDS);
+      assertNotNull(entry);
+      assertEquals(new java.util.UUID(0,1),entry.id);
+      assertArrayEquals(stored.get(),entry.data);
+      assertTrue(viewer.visibleDeaths().isEmpty());
+      assertNull(opened.poll(200,TimeUnit.MILLISECONDS));
+      viewer.onBroadcast(broadcast(ChatMessageType.BROADCAST,clip.name));
+      assertNotNull(opened.poll(5,TimeUnit.SECONDS));
+      assertTrue(arrivals.isEmpty());
+      assertEquals(0,uploads.get());
+    }
+  }
+
+  @Test public void cameraSoundsOnceForConfirmedLocalAndRemoteDeathsWithoutReplayingOnClick() throws Exception {
+    var clip = ReplayFixture.clip(243);
+    var stored = new AtomicReference<>(ReplayCodec.encodeForRelay(clip, true));
+    var uploads = new AtomicInteger();
+    var arrivals = new LinkedBlockingQueue<RecentDeaths.Death>();
+    var frames = new CountDownLatch(1);
+    var alerts = new AtomicInteger();
+    try (var viewer = new ReplayEngine(new ReplayEngine.Listener() {
+      public void newDeath(RecentDeaths.Death entry) { arrivals.offer(entry); }
+      public void loadAssets(ReplayEngine.Assets assets, CacheRequest request, ReplayClip replay) {
+        ReplayFixture.loadPlayer(assets);
+        assets.ready();
+      }
+      public void open(int id, ReplayClip replay, boolean cached) {}
+      public void frame(byte[] frame) { frames.countDown(); }
+      public void end() {}
+      public void death() { alerts.incrementAndGet(); }
+      public void notice(String notice) {}
+    })) {
+      viewer.display(KillCamConfig.Display.CAMERA);
+      viewer.setClientRevision(243);
+      viewer.setRelayMode(client(stored, uploads, true), HttpUrl.get("https://relay.example.test/events"), false, null);
+      recordDeathEndingAt(viewer, "Local", KillCamRuntime.now());
+      var mine = arrivals.poll(5, TimeUnit.SECONDS);
+      assertNotNull(mine);
+      assertFalse(mine.fromRelay);
+      assertEquals(1, alerts.get());
+      assertEquals(1, viewer.inbox.count());
+      viewer.onBroadcast(broadcast(ChatMessageType.BROADCAST, clip.name));
+      var other = arrivals.poll(5, TimeUnit.SECONDS);
+      assertNotNull(other);
+      assertTrue(other.fromRelay);
+      assertEquals(2, alerts.get());
+      assertEquals(2, viewer.inbox.count());
+      assertEquals(1, frames.getCount());
+      viewer.onBroadcast(broadcast(ChatMessageType.BROADCAST, clip.name));
+      viewer.playRecentDeath(other.id);
+      assertTrue(frames.await(5, TimeUnit.SECONDS));
+      assertNull(arrivals.poll(150, TimeUnit.MILLISECONDS));
+      assertEquals(2, alerts.get());
+      assertEquals(0, uploads.get());
+    }
+  }
+
+  @Test public void optedInIronmanPlayersOpenWithoutAnHcwAnnouncementAndUseRecordedStats() throws Exception {
+    for (int kind : new int[]{ReplayDetails.HCIM, ReplayDetails.HCGIM}) {
+      var clip = ReplayFixture.clip(243);
+      clip.kind = kind;
+      clip.rich = clip.localMotion = clip.normalWorld = true;
+      clip.levels.observe(0, Replay12Test.stats(50,90,1920));
+      clip.stats = new ReplayStats(1920,80,net.runelite.client.hiscore.HiscoreSkill.MAGIC,
+          net.runelite.client.hiscore.HiscoreSkill.OBOR,173,81);
+      byte[] track = ReplayCodec.encodeForRelay(clip, true, ReplayCodec.LIMIT, true);
+      byte[] named = ReplayNames.fighters(clip).share(track, ReplayCodec.LIMIT);
+      var stored = new AtomicReference<>(new ReplayDetails(clip).wrap(named, true, ReplayCodec.LIMIT));
+      var uploads = new AtomicInteger();
+      var opened = new LinkedBlockingQueue<ReplayClip>();
+      try (var viewer = engine(opened)) {
+        viewer.filters(kind, 1920);
+        viewer.display(KillCamConfig.Display.POPUP);
+        viewer.setClientRevision(243);
+        viewer.setRelayMode(client(stored, uploads, true), HttpUrl.get("https://relay.example.test/events"), false, null);
+        var replay = opened.poll(6, TimeUnit.SECONDS);
+        assertNotNull(replay);
+        assertEquals(kind, replay.kind);
+        assertEquals(1920, replay.stats.total);
+        assertEquals(81, replay.stats.rank);
+        assertEquals(0, viewer.inbox.count());
+        assertEquals(0, uploads.get());
+      }
+    }
   }
 
   private static OkHttpClient client(AtomicReference<byte[]> stored, AtomicInteger uploads, boolean watch) {

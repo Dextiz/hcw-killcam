@@ -27,18 +27,65 @@ final class SceneModels {
 
   boolean sendTexture(ReplayEngine.Assets assets, int texture) {
     if (sentTextures.contains(texture) || client.getTextureProvider() == null) return true;
-    int[] pixels = client.getTextureProvider().load(texture);
+    TextureProvider provider = client.getTextureProvider();
+    Texture[] table = provider.getTextures();
+    Texture material = table != null && texture >= 0 && texture < table.length ? table[texture] : null;
+    int direction = material == null ? 0 : material.getAnimationDirection();
+    int speed = material == null ? 0 : material.getAnimationSpeed();
+    // Start animated materials from their original cache image, not the live client's
+    // current animation cycle. The same seek should show the same phase every time.
+    int[] pixels = null;
+    if (direction > 0 && speed > 0) {
+      try {
+        pixels = originalTexture(texture, direction, speed, provider.getBrightness());
+      } catch (RuntimeException unavailable) {
+        // A missing archive or unsupported sprite can still be handled by the provider.
+      }
+    }
+    if (pixels == null) pixels = provider.load(texture);
     if (pixels == null) return true;
     int size = (int) Math.sqrt(pixels.length);
     if (size == 0 || size * size != pixels.length) return true;
     int side = Math.min(128, size);
     int[] scaled = new int[side * side];
-    for (int y = 0; y < side; y++)
-      for (int x = 0; x < side; x++)
-        scaled[y * side + x] = pixels[(y * size / side) * size + x * size / side];
-    if (!assets.texture(texture, side, scaled)) return false;
+    if (size == side) {
+      System.arraycopy(pixels, 0, scaled, 0, scaled.length);
+    } else {
+      for (int y = 0; y < side; y++)
+        for (int x = 0; x < side; x++)
+          scaled[y * side + x] = pixels[(y * size / side) * size + x * size / side];
+    }
+    if (!assets.texture(texture, side, scaled, direction, speed)) return false;
     sentTextures.add(texture);
     return true;
+  }
+
+  private int[] originalTexture(int texture, int direction, int speed, double brightness) {
+    if (client.getRevision() < 233) return null;
+    IndexDataBase index = client.getIndex(se.sandr.killcam.cache.IndexType.TEXTURES.getNumber());
+    if (index == null) return null;
+    byte[] definition = index.loadData(0, texture);
+    // Only the simple single-sprite format. Leave composite or unfamiliar entries to the provider.
+    if (definition == null || definition.length != 7 || (definition[5] & 255) != direction
+        || (definition[6] & 255) != speed) return null;
+    int sprite = (definition[0] & 255) << 8 | (definition[1] & 255);
+    IndexDataBase sprites = client.getIndexSprites();
+    if (sprites == null) return null;
+    SpritePixels[] originals = client.getSprites(sprites, sprite, 0);
+    if (originals == null || originals.length == 0 || originals[0] == null) return null;
+    SpritePixels image = originals[0];
+    if (image.getWidth() != 128 || image.getHeight() != 128) return null;
+    int[] pixels = image.getPixels();
+    if (pixels == null || pixels.length != 128 * 128) return null;
+    if (!Double.isFinite(brightness) || brightness <= 0) brightness = ReplayRaster.DEFAULT_BRIGHTNESS;
+    int[] gamma = new int[256];
+    for (int i = 0; i < 256; i++) gamma[i] = (int)Math.round(255 * Math.pow(i / 255.0, brightness));
+    int[] copy = new int[pixels.length];
+    for (int i = 0; i < pixels.length; i++) {
+      int rgb = pixels[i];
+      copy[i] = gamma[rgb >>> 16 & 255] << 16 | gamma[rgb >>> 8 & 255] << 8 | gamma[rgb & 255];
+    }
+    return copy;
   }
 
   final Client client;
@@ -48,6 +95,7 @@ final class SceneModels {
   private final Map<CacheRequest.Look, Model> players = new HashMap<>();
   private final Map<CacheRequest.Look, Map<Long, CacheRequest.Look>> actionLooks = new IdentityHashMap<>();
   private final Map<Integer, Model> npcs = new HashMap<>();
+  final Map<Integer, ReplayMenu.Npc> npcOptions = new HashMap<>();
   private final Map<Long, Model> props = new HashMap<>();
   private final Map<Integer, Animation> sequences = new HashMap<>();
   private final Map<Integer, NpcDefinition> movement = new HashMap<>();
@@ -62,6 +110,48 @@ final class SceneModels {
 
   byte[] config(int group, int id) {
     return client.getIndexConfig().loadData(group, id);
+  }
+
+  private final Set<Integer> sentPiles = new HashSet<>();
+
+  private ItemDefinition item(int id) {
+    return items.computeIfAbsent(id, k -> {
+      byte[] b = config(10, k);
+      return b == null ? null : new ItemLoader().load(k, b);
+    });
+  }
+
+  static int pileVariant(int id, long amount, ItemDefinition base) {
+    int variant = id;
+    if (amount > 1 && base != null && base.countCo != null && base.countObj != null) {
+      for (int i = 0; i < base.countCo.length; i++) {
+        if (base.countCo[i] > 0 && amount >= base.countCo[i]) variant = base.countObj[i];
+      }
+    }
+    return variant;
+  }
+
+  ReplayLootView.Item pile(ReplayEngine.Assets assets, ReplayLoot.Drop drop, boolean wait) {
+    if (drop.id >= client.getItemCount()) return new ReplayLootView.Item(drop, null, drop.id);
+    ItemComposition composition = client.getItemDefinition(drop.id);
+    String name = composition == null ? null : composition.getName();
+    ItemDefinition base = item(drop.id);
+    int id = pileVariant(drop.id, drop.amount, base);
+    if (id < 0 || id >= client.getItemCount()) id = drop.id;
+    ReplayLootView.Item result = new ReplayLootView.Item(drop, name, id);
+    if (sentPiles.contains(id)) return result;
+    ItemDefinition def = id == drop.id ? base : item(id);
+    ItemComposition variant = id == drop.id ? composition : client.getItemDefinition(id);
+    if (variant == null || def == null) return wait ? null : result;
+    ModelData data = parts(new int[]{variant.getInventoryModel()});
+    if (data == null) return wait ? null : result;
+    data.scale(def.resizeX, def.resizeY, def.resizeZ);
+    color(data, def.colorFind, def.colorReplace, false);
+    color(data, def.textureFind, def.textureReplace, true);
+    Model model = data.light(64 + def.ambient, 768 + def.contrast * 5, -50, -10, -50);
+    if (!sendMesh(assets, result.mesh, model)) return null;
+    sentPiles.add(id);
+    return result;
   }
 
   private ModelData parts(int[] ids) {
@@ -99,13 +189,7 @@ final class SceneModels {
       ModelData part = null;
       if (raw >= PlayerComposition.ITEM_OFFSET) {
         int id = raw - PlayerComposition.ITEM_OFFSET;
-        ItemDefinition def =
-            items.computeIfAbsent(
-                id,
-                k -> {
-                  byte[] b = config(10, k);
-                  return b == null ? null : new ItemLoader().load(k, b);
-                });
+        ItemDefinition def = item(id);
         if (def == null) {
           ready = false;
           continue;
@@ -162,7 +246,10 @@ final class SceneModels {
   }
 
   Model player(CacheRequest.Look look, CacheRequest.Pose pose) {
-    if (!pose.action || pose.seq < 0 || look.morph >= 0) return player(look);
+    // Older secondary actors have only the active sequence. Its hand overrides
+    // are still authoritative even when the action flag was not recorded.
+    boolean legacy = !pose.observed && pose.id >= ReplayScene.CROWD_MESH_START;
+    if ((!pose.action && !legacy) || pose.seq < 0 || look.morph >= 0) return player(look);
     Animation action = sequences.computeIfAbsent(pose.seq, client::loadAnimation);
     if (action == null) return player(look);
     int left = action.getLeftHandItem(), right = action.getRightHandItem();
@@ -178,13 +265,35 @@ final class SceneModels {
     if (npcs.containsKey(id)) return npcs.get(id);
     NPCComposition def = client.getNpcDefinition(id);
     if (def == null) return null;
+    npcOptions.computeIfAbsent(id, key -> ReplayMenu.Npc.from(key, def));
     ModelData data = parts(def.getModels());
     if (data == null) return null;
     color(data, def.getColorToReplace(), def.getColorToReplaceWith(), false);
+    NpcDefinition material = definition(id);
+    if (material != null) color(data, material.retextureToFind, material.retextureToReplace, true);
     data.scale(def.getWidthScale(), def.getHeightScale(), def.getWidthScale());
-    Model m = data.light(64, 850, -30, -50, -30);
+    int ambient = material == null ? 0 : material.ambient;
+    int contrast = material == null ? 0 : material.contrast;
+    Model m = data.light(64 + ambient, 850 + contrast * 5, -30, -50, -30);
     npcs.put(id, m);
     return m;
+  }
+
+  private NpcDefinition definition(int id) {
+    if (client.getIndexConfig() == null) return null;
+    return movement.computeIfAbsent(id, key -> {
+      byte[] raw = config(se.sandr.killcam.cache.ConfigType.NPC.getId(), key);
+      if (raw == null) return null;
+      try {
+        // configureForRevision expects the archive revision, not the client build number.
+        NpcLoader loader = new NpcLoader();
+        if (client.getRevision() < 210) loader.configureForRevision(0);
+        return loader.load(key, raw);
+      } catch (RuntimeException unsupported) {
+        // The API composition still provides the basic geometry and recolours.
+        return null;
+      }
+    });
   }
 
   ObjectDefinition object(int id) {
@@ -256,6 +365,14 @@ final class SceneModels {
   }
 
   Model pose(Model base, CacheRequest.Pose pose) {
+    if (pose.seq >= 0 && (pose.observed || pose.id >= ReplayScene.CROWD_MESH_START)) {
+      Animation animation = sequences.computeIfAbsent(pose.seq, client::loadAnimation);
+      if (animation != null) {
+        int[] lengths = animation.getFrameLengths();
+        if (lengths != null && pose.frame >= 0 && pose.frame < lengths.length)
+          pose.cycles = Math.max(1, Math.min(65535, lengths[pose.frame]));
+      }
+    }
     if (pose.observed) {
       AnimationController primary = observedFrame(pose.seq, pose.frame);
       AnimationController movement = observedFrame(pose.movement, pose.movementFrame);
@@ -299,15 +416,7 @@ final class SceneModels {
       if (pose.seq >= 0 && pose.seq != HUMAN_READY) return -1;
       return pose.gait == 2 ? HUMAN_RUN : HUMAN_WALK;
     }
-    NpcDefinition def =
-        movement.computeIfAbsent(
-            pose.npc,
-            id -> {
-              byte[] data = config(se.sandr.killcam.cache.ConfigType.NPC.getId(), id);
-              return data == null
-                  ? null
-                  : new NpcLoader().configureForRevision(client.getRevision()).load(id, data);
-            });
+    NpcDefinition def = definition(pose.npc);
     if (def == null || (pose.seq >= 0 && pose.seq != def.getStandingAnimation())) return -1;
     return pose.gait == 2 && def.getRunAnimation() >= 0
         ? def.getRunAnimation()

@@ -1,7 +1,5 @@
 package se.sandr.killcam;
 
-import com.google.common.cache.Cache;
-import com.google.common.cache.CacheBuilder;
 import com.google.gson.Gson;
 import java.io.IOException;
 import java.io.Reader;
@@ -29,7 +27,7 @@ import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
 
-/** Looks up the subject of a shared HCW replay without changing the replay packet. */
+/** Optional event-time boss ranking. Playback and manual uploads never invoke this service. */
 final class ReplayHiscores {
   private static final HttpUrl ENDPOINT = HttpUrl.get("https://hcw.sandr.se/api/killcam/hiscores");
   private static final long MAX_RESPONSE = 128 * 1024;
@@ -43,33 +41,23 @@ final class ReplayHiscores {
 
   private final OkHttpClient http;
   private final Gson gson;
-  private final Cache<String, ReplayStats> recent =
-      CacheBuilder.newBuilder().maximumSize(128).expireAfterWrite(5, TimeUnit.MINUTES).build();
   private final Set<Call> requests = new HashSet<>();
 
   @Inject
   ReplayHiscores(OkHttpClient http, Gson gson) {
     this.http = http.newBuilder().cookieJar(CookieJar.NO_COOKIES)
-        .followRedirects(false).followSslRedirects(false).callTimeout(10, TimeUnit.SECONDS).build();
+        .followRedirects(false).followSslRedirects(false).callTimeout(6, TimeUnit.SECONDS).build();
     this.gson = gson;
   }
 
-  synchronized CompletableFuture<ReplayStats> lookup(ReplayClip clip, boolean online, String viewerName) {
-    return lookupPlayer(clip.name, online && clip.fromRelay && ReplayCodec.eligibleForRelay(clip), viewerName);
-  }
-
-  synchronized CompletableFuture<ReplayStats> lookupPlayer(String name, boolean online, String viewerName) {
-    if (!online)
-      return CompletableFuture.completedFuture(null);
+  synchronized CompletableFuture<ReplayStats> atDeath(String name, boolean sharing) {
+    if (!sharing || name == null) return CompletableFuture.completedFuture(null);
     String player = name.replace('\u00a0', ' ').strip();
-    String key = RecentDeaths.playerKey(player);
-    if (!USERNAME.matcher(player).matches() || viewerName != null && key.equals(RecentDeaths.playerKey(viewerName)))
-      return CompletableFuture.completedFuture(null);
-    ReplayStats cached = recent.getIfPresent(key);
-    if (cached != null) return CompletableFuture.completedFuture(cached);
+    if (!USERNAME.matcher(player).matches()) return CompletableFuture.completedFuture(null);
 
     Request request = new Request.Builder()
         .url(ENDPOINT.newBuilder().addQueryParameter("player", player).build())
+        .cacheControl(okhttp3.CacheControl.FORCE_NETWORK)
         .header("Accept", "application/json")
         .header("User-Agent", "HCW Kill Cam by SANDR (https://hcw.sandr.se/)").build();
     var result = new CompletableFuture<ReplayStats>();
@@ -77,7 +65,7 @@ final class ReplayHiscores {
     requests.add(call);
     call.enqueue(new Callback() {
       @Override public void onFailure(Call failed, IOException error) {
-        complete(failed, key, result, null);
+        complete(failed, result, null);
       }
 
       @Override public void onResponse(Call received, Response response) {
@@ -89,7 +77,7 @@ final class ReplayHiscores {
         } catch (IOException | RuntimeException invalidResponse) {
           // The replay card still displays locally available fields when Hiscores is unavailable.
         }
-        complete(received, key, result, stats);
+        complete(received, result, stats);
       }
     });
     return result;
@@ -100,10 +88,9 @@ final class ReplayHiscores {
     requests.clear();
   }
 
-  private void complete(Call call, String key, CompletableFuture<ReplayStats> result, ReplayStats stats) {
+  private void complete(Call call, CompletableFuture<ReplayStats> result, ReplayStats stats) {
     synchronized (this) {
       if (!requests.remove(call)) stats = null;
-      if (stats != null) recent.put(key, stats);
     }
     result.complete(stats);
   }

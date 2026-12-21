@@ -4,14 +4,16 @@ import java.util.ArrayList;
 import java.util.List;
 import se.sandr.killcam.KillCamRuntime.ActorData;
 
-/** Additional actors observed in the game client. Player tracks have no account identifiers. */
+/** Additional actors. Public member tracks contain only opaque keys. */
 final class ReplayCrowd {
-  static final int NPC_LIMIT = 10;
-  static final int PLAYER_LIMIT = 10;
+  static final int STANDARD_PER_TYPE = 10;
+  static final int NPC_LIMIT = 50;
+  static final int PLAYER_LIMIT = 50;
   static final int ACTOR_LIMIT = NPC_LIMIT + PLAYER_LIMIT;
   static final int SAMPLE_MS = 100;
   static final int MAX_SNAPSHOTS = ReplayClip.LENGTH / SAMPLE_MS + ReplayClip.MAX_SCENE_CHANGES + 2;
-  static final int MAX_SHOTS = 350;
+  static final int LEGACY_SHOTS = 350;
+  static final int MAX_SHOTS = 700;
 
   final List<Frame> frames = new ArrayList<>();
   final List<Shot> shots = new ArrayList<>();
@@ -29,6 +31,8 @@ final class ReplayCrowd {
     final CacheRequest.Look look;
     final ActorData actor;
     final String combatant;
+    final String localLabel;
+    final int combatLevel;
     final long observedAt;
 
     Observation(int key, int npc, CacheRequest.Look look, ActorData actor) {
@@ -36,6 +40,18 @@ final class ReplayCrowd {
     }
 
     Observation(int key, int npc, CacheRequest.Look look, ActorData actor, String combatant, long observedAt) {
+      this(key, npc, look, actor, combatant, observedAt, null);
+    }
+
+    Observation(int key, int npc, CacheRequest.Look look, ActorData actor, String combatant, long observedAt,
+        String localLabel) {
+      this(key, npc, look, actor, combatant, observedAt, localLabel, 0);
+    }
+
+    Observation(int key, int npc, CacheRequest.Look look, ActorData actor, String combatant, long observedAt,
+        String localLabel, int combatLevel) {
+      this.combatLevel = combatLevel;
+      this.localLabel = localLabel;
       this.key = key;
       this.npc = npc;
       this.look = look;
@@ -58,12 +74,6 @@ final class ReplayCrowd {
       this.model = model;
       this.actor = actor;
     }
-
-    Member matching(Frame next) {
-      for (Member member : next.members)
-        if (member.key == key) return member;
-      return null;
-    }
   }
 
   static final class Frame {
@@ -77,7 +87,8 @@ final class ReplayCrowd {
   }
 
   static final class Shot {
-    final int time, effect, delay, duration, fromX, fromY, toX, toY;
+    static final int TILE = -1, LOCAL = -2;
+    final int time, effect, delay, duration, fromX, fromY, toX, toY, target;
     final String combatant;
 
     Shot(int time, int effect, int delay, int duration, int fromX, int fromY, int toX, int toY) {
@@ -92,6 +103,12 @@ final class ReplayCrowd {
 
     Shot(int time, int effect, int delay, int duration, int fromX, int fromY, int toX, int toY,
         String combatant, boolean npcShot) {
+      this(time, effect, delay, duration, fromX, fromY, toX, toY, combatant, npcShot, TILE);
+    }
+
+    private Shot(int time, int effect, int delay, int duration, int fromX, int fromY, int toX, int toY,
+        String combatant, boolean npcShot, int target) {
+      this.target = target;
       this.time = time;
       this.effect = effect;
       this.delay = delay;
@@ -104,7 +121,11 @@ final class ReplayCrowd {
       this.combatant = combatant;
     }
 
-    Shot at(int time) { return new Shot(time, effect, delay, duration, fromX, fromY, toX, toY, combatant, npcShot); }
+    Shot at(int time) { return new Shot(time, effect, delay, duration, fromX, fromY, toX, toY, combatant, npcShot, target); }
+
+    Shot tracking(int key) {
+      return new Shot(time, effect, delay, duration, fromX, fromY, toX, toY, combatant, npcShot, key);
+    }
   }
 
   int frameAt(int time) {
@@ -115,5 +136,13 @@ final class ReplayCrowd {
       else hi = mid;
     }
     return lo - 1;
+  }
+
+  int playerIndex(int frame, int key) {
+    if (frame < 0) return -1;
+    Member[] members = frames.get(frame).members;
+    for (int i = 0; i < members.length; i++)
+      if (members[i].key == key && members[i].model < 0) return i;
+    return -1;
   }
 }

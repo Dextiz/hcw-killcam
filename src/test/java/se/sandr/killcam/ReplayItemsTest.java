@@ -106,7 +106,7 @@ public class ReplayItemsTest {
     }
     assertEquals(977, clip.items.equipment[3].quantity);
     assertEquals(385, clip.items.inventory[0].id);
-    assertEquals(54, clip.frames.get(clip.frameAt(6400)).state.shot.id);
+    assertEquals(54, clip.frames.get(clip.frameAt(9_400)).state.shot.id);
     assertTrue(ReplayCodec.validRelayPayload(clip));
     assertTrue(now.length <= ReplayCodec.LIMIT);
     assertEquals(clip.frames.size(), ReplayCodec.decode(ReplayCodec.withoutItems(now)).frames.size());
@@ -138,7 +138,8 @@ public class ReplayItemsTest {
     assertEquals(16, rich[0]);
     assertEquals(977, ReplayCodec.decode(rich).items.equipment[3].quantity);
     var original = ReplayCodec.withoutItems(rich);
-    assertEquals(15, original[0]);
+    assertEquals(79, original[0]);
+    assertEquals(15, ReplayCodec.previousTrack(original)[0]);
     assertArrayEquals(original, ReplayCodec.encodeForRelay(clip, true, original.length, true));
     var old = ReplayCodec.decode(original);
     assertNull(old.items);

@@ -9,10 +9,134 @@ import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import net.runelite.api.gameval.NpcID;
 import net.runelite.api.gameval.ObjectID;
 import org.junit.Test;
 
 public class ReplayRasterTest {
+  private static ReplayArena.Prop olm(int id, int x, int y, int yaw, int frame) {
+    var key = new ReplayArena.PropKey(x, y, id, 10);
+    return new ReplayArena.Prop(key, id, x * 128 + 64, y * 128 + 64, 0, yaw, 7371, frame);
+  }
+
+  @Test public void clickingOlmUsesTheVisibleObjectAndKeepsTheExactFrameWhenAvailable() {
+    var clip = ReplayFixture.clip(243);
+    var cave = olm(ObjectID.OLM_HEAD_CAVE, 3221, 3216, 0, 0);
+    var head = olm(ObjectID.OLM_HEAD, 3221, 3216, 0, 1);
+    var next = olm(ObjectID.OLM_HEAD, 3221, 3216, 0, 2);
+    var claw = olm(ObjectID.OLM_HAND_LEFT, 3226, 3216, 0, 1);
+    clip.arena.observe(0, new ReplayArena.Snapshot(List.of(), List.of(), List.of(), List.of(cave)));
+    clip.arena.observe(100, new ReplayArena.Snapshot(List.of(), List.of(), List.of(), List.of(head)));
+    clip.arena.observe(200, new ReplayArena.Snapshot(List.of(), List.of(), List.of(), List.of(next, claw)));
+    clip.arena.observe(300, ReplayArena.Snapshot.EMPTY);
+    var arena = new ReplayArenaPlayback(clip);
+    var request = new ReplayScene(clip).assets();
+    assertEquals(4, request.props.length);
+    assertEquals(ObjectID.OLM_HEAD, request.props[0].object);
+    assertEquals(ObjectID.OLM_HAND_LEFT, request.props[1].object);
+    var firstMesh = wall(-1, -200);
+    var secondMesh = wall(-1, -240);
+    var meshes = new java.util.HashMap<Integer, ReplayMesh>();
+    meshes.put(request.props[0].mesh, firstMesh);
+    var frame = arena.frameAt(200, 0);
+    assertEquals(firstMesh, arena.olmMesh(frame, NpcID.OLM_HEAD, meshes));
+    org.junit.Assert.assertNull(arena.olmMesh(frame, NpcID.OLM_HAND_LEFT, meshes));
+    org.junit.Assert.assertNull(arena.olmMesh(arena.frameAt(300, 0), NpcID.OLM_HEAD, meshes));
+    for (CacheRequest.Prop asset : request.props)
+      if (asset.object == ObjectID.OLM_HEAD && asset.frame == 2) meshes.put(asset.mesh, secondMesh);
+    assertEquals(secondMesh, arena.olmMesh(frame, NpcID.OLM_HEAD, meshes));
+
+    ReplayRaster r = new ReplayRaster();
+    r.reset(20.5f, 20.5f, 100, 0, 0, 1000);
+    float[][] subject = {r.project(2624, 2624, 60), r.project(2624, 2624, 130)};
+    var location = new ReplayClip.Location(0, 0, 3221, 3218, null);
+    arena.objects(frame, r, location, meshes, Map.of(), subject, false, new java.util.HashSet<>());
+    assertArrayEquals(new String[]{"NPC · Great Olm"}, r.targets.pick(354, 204, 708, 408));
+    assertEquals(0, r.targets.current);
+  }
+
+  @Test public void activeOlmReplacesOnlyItsOwnCaveAndOnlyWithALoadedModel() {
+    var clip = ReplayFixture.clip(243);
+    var head = olm(ObjectID.OLM_HEAD, 3217, 3223, 1536, 2);
+    clip.arena.observe(0, new ReplayArena.Snapshot(List.of(), List.of(), List.of(), List.of(head)));
+    var arena = new ReplayArenaPlayback(clip);
+    var frame = arena.frameAt(0, 0);
+    var map = new ReplayLand.Scenery();
+    map.id = ObjectID.OLM_HEAD_CAVE;
+    map.type = 10;
+    map.mesh = 12;
+    var here = new ReplayLand.TerrainProp(map, 3217, 3223);
+    var opposite = new ReplayLand.TerrainProp(map, 3235, 3223);
+    var meshes = Map.of(new ReplayScene(clip).assets().props[0].mesh, wall(-1, -220));
+    org.junit.Assert.assertFalse(arena.replaces(frame, here, Map.of()));
+    assertTrue(arena.replaces(frame, here, meshes));
+    org.junit.Assert.assertFalse(arena.replaces(frame, opposite, meshes));
+  }
+
+  @Test public void olmUsesStandardViewOnBothWallsAndThroughRespawnUntilManuallyMoved() {
+    var clip = ReplayFixture.clip(243);
+    clip.rich = true;
+    var cave = olm(ObjectID.OLM_HEAD_CAVE, 3235, 3223, 512, 0);
+    var west = olm(ObjectID.OLM_HEAD, 3217, 3223, 1536, 20);
+    var east = olm(ObjectID.OLM_HEAD_SPAWNING, 3235, 3223, 512, 1);
+    clip.arena.observe(0, new ReplayArena.Snapshot(List.of(), List.of(), List.of(), List.of(cave)));
+    clip.arena.observe(100, new ReplayArena.Snapshot(List.of(), List.of(), List.of(), List.of(cave, west)));
+    clip.arena.observe(200, new ReplayArena.Snapshot(List.of(), List.of(), List.of(), List.of(east)));
+    clip.arena.observe(300, ReplayArena.Snapshot.EMPTY);
+    clip.arena.observe(7000, new ReplayArena.Snapshot(List.of(), List.of(), List.of(), List.of(west)));
+    clip.arena.observe(11900, ReplayArena.Snapshot.EMPTY);
+    clip.frames.get(clip.frameAt(11900)).state.visible = false;
+    clip.sceneChanges.add(new ReplayClip.Location(12000,0,3200,3200,null));
+    ReplayScene scene = new ReplayScene(clip);
+    for (int time : new int[]{0,99,100,199,200,299,300,301,7000,11999,12000,14000})
+      assertStandardCamera(scene.camera(time));
+
+    ReplayPlayback playback = new ReplayPlayback(clip, 0);
+    playback.control('o', 10, 4, scene, 100);
+    playback.control('z', -1, 0, scene, 100);
+    playback.control('m', 10, -5, scene, 100);
+    var manual = playback.camera;
+    assertEquals(2018, manual.yaw, 0);
+    assertEquals(328, manual.pitch, 0);
+    assertTrue(manual.distance < 2050);
+    assertTrue(manual.x != 0 && manual.y != 0);
+    for (int time : new int[]{200,300,12000,100}) {
+      playback.control('t', time, 0, scene, 200);
+      org.junit.Assert.assertSame(manual, playback.camera);
+    }
+    playback.control('r', 0, 0, scene, 200);
+    org.junit.Assert.assertNull(playback.camera);
+    assertStandardCamera(scene.camera(playback.time(200)));
+  }
+
+  private static void assertStandardCamera(ReplayPlayback.Camera view) {
+    int[] standard = ReplayClip.standardCamera();
+    assertEquals(standard[0],view.yaw,0);
+    assertEquals(standard[1],view.pitch,0);
+    assertEquals(standard[2],view.distance,0);
+    assertEquals(0,view.x,0);
+    assertEquals(0,view.y,0);
+  }
+
+  @Test public void visibleMeshWinsAtPixelInEitherOrderAndTransparentFacesRetainTheirActor() {
+    ReplayRaster r = new ReplayRaster();
+    ReplayMesh solid = wall(-1, -200);
+    for (boolean nearestFirst : new boolean[]{true, false}) {
+      r.reset(10,10,100,0,0,1000);
+      for (int i=0;i<2;i++) {
+        int y = (i == 0) == nearestFirst ? 8 : 12;
+        r.targets.actor(y, y == 8 ? "Near" : "Far", 10,y);
+        r.mesh(solid,null,0,Map.of(),10,y,0,0,0);
+      }
+      assertArrayEquals(new String[]{"NPC · Near"},r.targets.pick(354,204,708,408));
+    }
+    r.reset(10,10,100,0,0,1000);
+    r.targets.actor(1,"Glass",10,8);
+    r.mesh(wall(-1,-200,110),null,0,Map.of(),10,8,0,0,0);
+    r.targets.current=0;
+    r.drawTranslucentFaces();
+    assertArrayEquals(new String[]{"NPC · Glass"},r.targets.pick(354,204,708,408));
+  }
   @Test public void removesSceneryThatCoversThePlayerButKeepsWallsBehindThem() {
     ReplayRaster raster = new ReplayRaster();
     raster.reset(10, 10, 100, 0, 0, 1000);

@@ -10,8 +10,8 @@ import net.runelite.client.plugins.PluginDescriptor;
 @PluginDescriptor(
     name = "HCW Kill Cam",
     internalName = "hcw-killcam",
-    description = "Replay your own confirmed Hardcore Worlds death",
-    tags = {"hcw", "death", "replay"})
+    description = "Replay your hardcore death or PK, from ten seconds before to four seconds after.",
+    tags = {"hcw", "hardcore", "death", "killcam", "replay"})
 public final class KillCamPlugin extends Plugin {
   @Inject private KillCamRuntime replay;
   @Inject private EventBus eventBus;

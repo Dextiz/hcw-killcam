@@ -1,6 +1,7 @@
 package se.sandr.killcam;
 
 import java.util.Arrays;
+import java.util.List;
 import lombok.AllArgsConstructor;
 import net.runelite.api.ColorTextureOverride;
 import net.runelite.api.PlayerComposition;
@@ -15,6 +16,7 @@ final class CacheRequest {
   int[] hitsplats;
   int[][] overhead_sprites;
   Effect[] effects;
+  List<ReplayLoot.Drop> loot = List.of();
   Prop[] props = new Prop[0];
 
   @AllArgsConstructor
@@ -27,6 +29,7 @@ final class CacheRequest {
   static final class TerrainMap {
     int x, y;
     int[][] tiles;
+    List<ReplayArena.Prop> landmarks = List.of();
   }
 
   static final class Effect {
@@ -38,6 +41,7 @@ final class CacheRequest {
     int id, look, npc, seq, frame, elapsed, confirmed, gait, gait_elapsed;
     int movement = -1, movementFrame;
     boolean hold, observed, action;
+    int cycles = 1;
   }
 
   static final class Look {
@@ -69,6 +73,20 @@ final class CacheRequest {
       return gender == other.gender && morph == other.morph
           && Arrays.equals(slots, other.slots) && Arrays.equals(colors, other.colors)
           && Arrays.deepEquals(dyes, other.dyes) && Arrays.deepEquals(textures, other.textures);
+    }
+
+    // Compare with the live composition in place. Copy only when something has changed.
+    boolean matches(PlayerComposition current) {
+      if (gender != current.getGender() || morph != current.getTransformedNpcId()
+          || !Arrays.equals(slots, current.getEquipmentIds()) || !Arrays.equals(colors, current.getColors()))
+        return false;
+      ColorTextureOverride[] overrides = current.getColorTextureOverrides();
+      for (int i = 0; i < slots.length; i++) {
+        var override = overrides == null || i >= overrides.length ? null : overrides[i];
+        if (!Arrays.equals(dyes[i], override == null ? null : override.getColorToReplaceWith())
+            || !Arrays.equals(textures[i], override == null ? null : override.getTextureToReplaceWith())) return false;
+      }
+      return true;
     }
 
     Look withHandItems(int left, int right) {

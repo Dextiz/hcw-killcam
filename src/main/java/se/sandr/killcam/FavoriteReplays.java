@@ -28,6 +28,9 @@ final class FavoriteReplays {
     final long receivedAt;
     final String displayName, ownerName;
     final boolean pk, fromRelay;
+    boolean starred = true;
+
+    boolean expired(long now) { return receivedAt <= now - ReplayNames.WEEK_MS; }
     final int ownTotal;
     final RecentDeaths.Delivery delivery;
 
@@ -60,6 +63,10 @@ final class FavoriteReplays {
   }
 
   synchronized List<Entry> load() throws IOException {
+    return load(System.currentTimeMillis());
+  }
+
+  synchronized List<Entry> load(long now) throws IOException {
     Filepath folder = directory();
     if (!folder.exists()) return List.of();
     List<Entry> result = new ArrayList<>();
@@ -71,7 +78,9 @@ final class FavoriteReplays {
         try {
           UUID id = UUID.fromString(name.group(2));
           long at = Long.parseLong(name.group(1));
-          result.add(readLabel(folder, id, at));
+          Entry entry = readLabel(folder, id, at);
+          if (!entry.starred && entry.expired(now)) remove(entry);
+          else result.add(entry);
         } catch (IllegalArgumentException e) {
           LOG.debug("Ignoring invalid saved replay filename", e);
         }
@@ -81,7 +90,13 @@ final class FavoriteReplays {
     return result;
   }
 
-  private static Entry readLabel(Filepath folder, UUID id, long at) {
+  private static Entry readLabel(Filepath folder, UUID id, long at) throws IOException {
+    Entry entry = metadata(folder, id, at);
+    entry.starred = !folder.joinSegment(entry.basename()+".temporary").exists();
+    return entry;
+  }
+
+  private static Entry metadata(Filepath folder, UUID id, long at) {
     Filepath label = folder.joinSegment(at + "_" + id + ".meta");
     try {
       if (label.exists()) {
@@ -124,7 +139,11 @@ final class FavoriteReplays {
 
   synchronized ReplayClip open(Entry entry) throws IOException {
     Filepath folder = directory();
-    ReplayClip clip = ReplayCodec.decode(read(folder, entry, ".hcw", ReplayCodec.LOCAL_LIMIT));
+    byte[] data = read(folder, entry, ".hcw", ReplayCodec.LOCAL_LIMIT);
+    ReplayClip clip = ReplayCodec.decode(data);
+    if (!entry.pk && entry.ownTotal > 0 && clip.name.equals(entry.displayName))
+      clip.archiveTotalLevel = entry.ownTotal;
+    clip.playedFingerprint = java.util.Arrays.hashCode(data);
     clip.fromRelay = entry.fromRelay && clip.deceased().equals(entry.displayName)
         && entry.pk == (clip.pkVictim != null) && ReplayCodec.validRelayPayload(clip);
     if (entry.displayName == null) {
@@ -164,6 +183,7 @@ final class FavoriteReplays {
     if (death.trackSelection != null) writeAtomically(folder, basename + ".pk", death.trackSelection);
     Entry entry = label(death);
     writeLabel(folder, entry);
+    folder.joinSegment(basename + ".temporary").deleteIfExists();
     return entry;
   }
 
@@ -180,6 +200,7 @@ final class FavoriteReplays {
     Entry entry = label(death);
     Filepath folder = directory();
     if (entry.fromRelay || !folder.joinSegment(entry.basename() + ".hcw").isFile()) return null;
+    entry.starred = !folder.joinSegment(entry.basename() + ".temporary").exists();
     writeLabel(folder, entry);
     return entry;
   }
@@ -189,6 +210,7 @@ final class FavoriteReplays {
     if (!entry.shareable() || !folder.joinSegment(entry.basename() + ".hcw").isFile()) return null;
     Entry updated = new Entry(entry.id, entry.receivedAt, entry.displayName, entry.pk, false,
         status, entry.ownTotal, entry.ownerName);
+    updated.starred = !folder.joinSegment(entry.basename() + ".temporary").exists();
     writeLabel(folder, updated);
     return updated;
   }
@@ -220,12 +242,47 @@ final class FavoriteReplays {
     }
   }
 
+  // Absence of the expiry marker means permanent. Pre-existing favorites stay permanent.
+  synchronized void setStarred(Entry entry, boolean keep, long now) throws IOException {
+    Filepath folder = directory();
+    String base = entry.basename();
+    if (!folder.joinSegment(base + ".hcw").isFile()) throw new IOException("Replay no longer available");
+    if (keep) folder.joinSegment(base + ".temporary").deleteIfExists();
+    else if (entry.expired(now)) remove(entry);
+    else writeAtomically(folder, base + ".temporary", new byte[]{1});
+  }
+
+  synchronized boolean prune(long now) throws IOException {
+    Filepath folder = directory();
+    if (!folder.exists()) return false;
+    boolean changed = false;
+    try (var files = folder.walk(1)) {
+      for (var paths = files.iterator(); paths.hasNext(); ) {
+        String name = paths.next().getFileName();
+        if (!name.endsWith(".temporary")) continue;
+        var match = FILE.matcher(name.substring(0, name.length() - 10) + ".hcw");
+        if (!match.matches()) continue;
+        try {
+          Entry entry = new Entry(UUID.fromString(match.group(2)), Long.parseLong(match.group(1)), null, false);
+          if (entry.expired(now) && name.equals(entry.basename() + ".temporary")) {
+            remove(entry);
+            changed = true;
+          }
+        } catch (IllegalArgumentException ignored) {
+          // Unrelated files are never removed.
+        }
+      }
+    }
+    return changed;
+  }
+
   synchronized void remove(Entry entry) throws IOException {
     Filepath folder = directory();
     folder.joinSegment(entry.basename() + ".hcw").deleteIfExists();
     folder.joinSegment(entry.basename() + ".meta").deleteIfExists();
     // A missing label may have hidden the fact that this was a PK.
     folder.joinSegment(entry.basename() + ".pk").deleteIfExists();
+    folder.joinSegment(entry.basename() + ".temporary").deleteIfExists();
   }
 
   private Filepath directory() throws IOException {

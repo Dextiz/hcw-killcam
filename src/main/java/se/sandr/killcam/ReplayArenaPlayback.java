@@ -17,21 +17,46 @@ import se.sandr.killcam.ReplayArena.Tornado;
 
 /** Resolves the cached models for the recorded states and draws them at the observed positions. */
 final class ReplayArenaPlayback {
-  private static final int MESH_START = 2 << 20;
   private final ReplayClip clip;
+  private final Map<Integer, CacheRequest.Effect> crowdEffects = new LinkedHashMap<>();
+
+  void actorEffects(ReplayPrecision.Spot[] spots, ReplayRaster raster,
+      Map<Integer, ReplayMesh> meshes, Map<Integer, ReplayMesh.Texture> textures, float x, float y, float z) {
+    if (spots == null) return;
+    for (var spot : spots) {
+      var effect = crowdEffects.get(spot.id << 16 | spot.frame);
+      ReplayMesh mesh = effect == null ? null : meshes.get(effect.id);
+      if (mesh != null) raster.mesh(mesh, null, 0, textures, x, y, z + spot.height, 0, 0);
+    }
+  }
   private final Map<Integer, CacheRequest.Prop> floorModels = new LinkedHashMap<>();
   private final Map<List<Integer>, CacheRequest.Pose> tornadoModels = new LinkedHashMap<>();
   private final Map<Long, CacheRequest.Effect> impactModels = new LinkedHashMap<>();
   private final Map<List<Integer>, CacheRequest.Prop> objectModels = new LinkedHashMap<>();
+  private final Map<Integer, CacheRequest.Prop> firstOlmPose = new LinkedHashMap<>();
   private final Map<List<Floor>, Map<Integer, Floor>> floorByTile = new IdentityHashMap<>();
   private final Map<List<Prop>, Map<PropKey, List<Prop>>> objectsByTile = new IdentityHashMap<>();
 
   ReplayArenaPlayback(ReplayClip clip) {
     this.clip = clip;
+    for (var frame : clip.crowd.frames)
+      for (var member : frame.members)
+        if (member.actor.spots != null)
+          for (var spot : member.actor.spots) {
+            if (crowdEffects.size() >= 256) break;
+            int id = spot.id << 16 | spot.frame;
+            crowdEffects.computeIfAbsent(id, k -> {
+              CacheRequest.Effect effect = new CacheRequest.Effect();
+              effect.id = ReplayMeshId.SPOT.key(crowdEffects.size());
+              effect.spot = spot.id;
+              effect.frame = spot.frame;
+              return effect;
+            });
+          }
     for (Frame frame : clip.arena.frames) {
       for (Floor floor : frame.snapshot.floor) {
         floorModels.computeIfAbsent(floorKey(floor), key ->
-            new CacheRequest.Prop(MESH_START + floorModels.size(), floor.id, floor.type));
+            new CacheRequest.Prop(ReplayMeshId.FLOOR.key(floorModels.size()), floor.id, floor.type));
       }
       floorByTile.computeIfAbsent(frame.snapshot.floor, floors -> {
         Map<Integer, Floor> tiles = new HashMap<>();
@@ -43,8 +68,9 @@ final class ReplayArenaPlayback {
         for (Prop prop : props) {
           tiles.computeIfAbsent(prop.key, key -> new ArrayList<>()).add(prop);
           if (prop.model >= 0) {
-            objectModels.computeIfAbsent(objectKey(prop), key -> new CacheRequest.Prop(
-                (3 << 20) + objectModels.size(), prop.model, prop.key.type, prop.sequence, prop.frame));
+            CacheRequest.Prop asset = objectModels.computeIfAbsent(objectKey(prop), key -> new CacheRequest.Prop(
+                ReplayMeshId.OBJECT.key(objectModels.size()), prop.model, prop.key.type, prop.sequence, prop.frame));
+            if (ReplayOlm.object(prop.model) != null) firstOlmPose.putIfAbsent(prop.model, asset);
           }
         }
         return tiles;
@@ -52,7 +78,7 @@ final class ReplayArenaPlayback {
       for (Tornado tornado : frame.snapshot.tornadoes) {
         tornadoModels.computeIfAbsent(tornadoKey(tornado), key -> {
           CacheRequest.Pose pose = new CacheRequest.Pose();
-          pose.id = MESH_START + (1 << 10) + tornadoModels.size();
+          pose.id = ReplayMeshId.TORNADO.key(tornadoModels.size());
           pose.look = -1;
           pose.npc = tornado.id;
           pose.seq = tornado.sequence;
@@ -64,7 +90,7 @@ final class ReplayArenaPlayback {
       for (Impact impact : frame.snapshot.impacts) {
         impactModels.computeIfAbsent(impactKey(impact), key -> {
           CacheRequest.Effect effect = new CacheRequest.Effect();
-          effect.id = MESH_START + (1 << 16) + impactModels.size();
+          effect.id = ReplayMeshId.IMPACT.key(impactModels.size());
           effect.spot = impact.id;
           effect.frame = impact.frame;
           return effect;
@@ -74,15 +100,19 @@ final class ReplayArenaPlayback {
   }
 
   void assets(CacheRequest request) {
-    if (clip.arena.frames.isEmpty()) return;
-    List<CacheRequest.Prop> props = new ArrayList<>(floorModels.values());
-    props.addAll(objectModels.values());
+    if (clip.arena.frames.isEmpty() && crowdEffects.isEmpty()) return;
+    // Secure a recorded pose for each part before filling the model budget with animation frames.
+    List<CacheRequest.Prop> props = new ArrayList<>(firstOlmPose.values());
+    props.addAll(floorModels.values());
+    for (CacheRequest.Prop model : objectModels.values())
+      if (firstOlmPose.get(model.object) != model) props.add(model);
     request.props = props.toArray(new CacheRequest.Prop[0]);
     List<CacheRequest.Pose> poses = new ArrayList<>(List.of(request.poses));
     poses.addAll(tornadoModels.values());
     request.poses = poses.toArray(new CacheRequest.Pose[0]);
     List<CacheRequest.Effect> effects = new ArrayList<>(List.of(request.effects));
     effects.addAll(impactModels.values());
+    effects.addAll(crowdEffects.values());
     request.effects = effects.toArray(new CacheRequest.Effect[0]);
   }
 
@@ -93,12 +123,38 @@ final class ReplayArenaPlayback {
     return clip.sceneAt(frame.time) == scene ? frame : null;
   }
 
+  private ReplayMesh objectMesh(Prop prop, Map<Integer, ReplayMesh> meshes) {
+    ReplayMesh mesh = meshes.get(objectModels.get(objectKey(prop)).mesh);
+    if (mesh != null || firstOlmPose.isEmpty()) return mesh;
+    CacheRequest.Prop first = firstOlmPose.get(prop.model);
+    return first == null ? null : meshes.get(first.mesh);
+  }
+
+  ReplayMesh olmMesh(Frame frame, int npc, Map<Integer, ReplayMesh> meshes) {
+    if (frame == null || firstOlmPose.isEmpty()) return null;
+    ReplayOlm part = ReplayOlm.target(npc);
+    if (part != null) {
+      for (Prop prop : frame.snapshot.props)
+        if (ReplayOlm.object(prop.model) == part) return objectMesh(prop, meshes);
+    }
+    return null;
+  }
+
   boolean replaces(Frame frame, ReplayLand.TerrainProp prop, Map<Integer, ReplayMesh> meshes) {
     if (frame == null) return false;
     List<Prop> objects = prop.below ? null : objectsByTile.get(frame.snapshot.props).get(prop.key);
     if (objects != null) {
       for (Prop object : objects) {
-        if (object.model < 0 || meshes.containsKey(objectModels.get(objectKey(object)).mesh)) return true;
+        if (object.model < 0 || objectMesh(object, meshes) != null) return true;
+      }
+    }
+    // The active model includes its recess. Replace only the matching empty recess on this wall.
+    if (!prop.below && !firstOlmPose.isEmpty()) {
+      ReplayOlm cave = ReplayOlm.cave(prop.key.id);
+      if (cave != null) {
+        for (Prop object : frame.snapshot.props)
+          if (ReplayOlm.object(object.model) == cave && object.key.tile() == prop.key.tile()
+              && objectMesh(object, meshes) != null) return true;
       }
     }
     if (!ReplayArena.gauntletFloor(prop.key.id)) return false;
@@ -112,10 +168,18 @@ final class ReplayArenaPlayback {
     for (Prop prop : frame.snapshot.props) {
       if (prop.model < 0 || prop.key.wallDecoration() != decorations
           || decorations && occludedTiles.contains(prop.key.tile())) continue;
-      ReplayMesh mesh = meshes.get(objectModels.get(objectKey(prop)).mesh);
+      ReplayMesh mesh = objectMesh(prop, meshes);
       if (mesh != null) {
-        boolean hidden = raster.scenery(mesh, textures, tileX(prop.x, location), tileY(prop.y, location),
-            prop.height, prop.yaw, subject);
+        float x = tileX(prop.x, location), y = tileY(prop.y, location);
+        ReplayOlm part = ReplayOlm.object(prop.model);
+        if (part != null) {
+          // A boss is an interactive target, never a wall to hide when it overlaps the player.
+          raster.targets.actor(part.npc, part.label, x, y);
+          raster.mesh(mesh, null, 0, textures, x, y, prop.height, prop.yaw, 0);
+          raster.targets.current = 0;
+          continue;
+        }
+        boolean hidden = raster.scenery(mesh, textures, x, y, prop.height, prop.yaw, subject);
         if (hidden && !decorations) occludedTiles.add(prop.key.tile());
       }
     }

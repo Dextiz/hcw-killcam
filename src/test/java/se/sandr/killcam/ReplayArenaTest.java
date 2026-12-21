@@ -37,8 +37,8 @@ public class ReplayArenaTest {
       sample.hcw = false;
       sample.death = false;
       sample.test = time == marker;
-      if (time < 7200) sample.arena = new Snapshot(List.of(WARNING), List.of(), List.of());
-      else if (time < 8000) sample.arena = new Snapshot(List.of(ACTIVE), List.of(TORNADO), List.of(IMPACT));
+      if (time < marker - 400) sample.arena = new Snapshot(List.of(WARNING), List.of(), List.of());
+      else if (time < marker + 400) sample.arena = new Snapshot(List.of(ACTIVE), List.of(TORNADO), List.of(IMPACT));
       else {
         sample.state.hp = 42;
         sample.state.actor.x = 3400;
@@ -57,11 +57,11 @@ public class ReplayArenaTest {
     assertFalse(ReplayCodec.validRelayPayload(decoded));
     ReplayArenaPlayback playback = new ReplayArenaPlayback(decoded);
     assertEquals(List.of(WARNING), playback.frameAt(10, 0).snapshot.floor);
-    int beforeRespawn = 7350;
+    int beforeRespawn = 10_350;
     assertEquals(List.of(ACTIVE), playback.frameAt(beforeRespawn, 0).snapshot.floor);
     assertEquals(List.of(TORNADO), playback.frameAt(beforeRespawn, 0).snapshot.tornadoes);
     assertEquals(List.of(IMPACT), playback.frameAt(beforeRespawn, 0).snapshot.impacts);
-    ReplayArena.Frame afterRespawn = playback.frameAt(7600, 1);
+    ReplayArena.Frame afterRespawn = playback.frameAt(10_600, 1);
     assertTrue(afterRespawn == null || afterRespawn.snapshot.equals(Snapshot.EMPTY));
     assertNull(playback.frameAt(beforeRespawn, 1));
   }

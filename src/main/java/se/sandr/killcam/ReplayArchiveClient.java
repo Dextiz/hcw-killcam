@@ -21,7 +21,7 @@ import okhttp3.ResponseBody;
 
 /** Requests archive metadata and fetches playable clips only on user action. */
 final class ReplayArchiveClient implements AutoCloseable {
-  static final long RETENTION_MS = TimeUnit.HOURS.toMillis(24);
+  static final long RETENTION_MS = ReplayNames.WEEK_MS;
   static final int PAGE_SIZE = 40;
   static final String HEADER = "HCW-History";
   private static final int PAGE_BYTES = PAGE_SIZE * 88;
@@ -29,6 +29,7 @@ final class ReplayArchiveClient implements AutoCloseable {
   private final OkHttpClient http;
   private final HttpUrl endpoint;
   private final Set<Call> requests = new HashSet<>();
+  volatile int sources = ReplayDetails.HCW;
   private boolean closed;
 
   enum Order {
@@ -48,11 +49,16 @@ final class ReplayArchiveClient implements AutoCloseable {
   static final class Entry {
     final long id, at;
     final String player;
-    final int revision, total;
+    final int revision, total, kind;
     final long bank;
     final boolean pk;
 
     Entry(long id, long at, String player, int revision, boolean pk, int total, long bank) {
+      this(id,at,player,revision,pk,total,bank,ReplayDetails.HCW);
+    }
+
+    Entry(long id, long at, String player, int revision, boolean pk, int total, long bank,int kind) {
+      this.kind = kind;
       this.id = id;
       this.at = at;
       this.player = player;
@@ -80,13 +86,15 @@ final class ReplayArchiveClient implements AutoCloseable {
   }
 
   CompletableFuture<List<Entry>> page(Order order, Entry before) {
+    if (sources == 0) return CompletableFuture.completedFuture(List.of());
     HttpUrl url = endpoint.newBuilder().addQueryParameter("history", before == null ? "0" : Long.toString(before.id))
         .addQueryParameter("sort", order.query)
         .addQueryParameter("rank", before == null ? "0" : Long.toString(before.rank(order))).build();
     return get(url, PAGE_BYTES).thenApply(bytes -> {
       if (bytes.length == 0) return List.of();
       try {
-        return parsePage(bytes, order, before);
+        List<Entry> page = parsePage(bytes, order, before);
+        return page.stream().filter(e -> (e.kind & sources) != 0).collect(java.util.stream.Collectors.toList());
       } catch (IOException e) {
         throw new java.util.concurrent.CompletionException(e);
       }
@@ -100,7 +108,7 @@ final class ReplayArchiveClient implements AutoCloseable {
     try {
       for (String line : new String(bytes, StandardCharsets.US_ASCII).split("\n")) {
         String[] field = line.split("\t", -1);
-        if (field.length != 7 || entries.size() >= PAGE_SIZE) throw new IOException("Invalid history page");
+        if ((field.length != 7 && field.length != 8) || entries.size() >= PAGE_SIZE) throw new IOException("Invalid history page");
         long id = Long.parseLong(field[0]), at = Long.parseLong(field[1]);
         int revision = Integer.parseInt(field[2]), total = Integer.parseInt(field[5]);
         long bank = Long.parseLong(field[6]);
@@ -109,7 +117,10 @@ final class ReplayArchiveClient implements AutoCloseable {
             || total < 0 || total > 3000 || bank < -1 || !PLAYER.matcher(field[4]).matches()) {
           throw new IOException("Invalid history entry");
         }
-        Entry entry = new Entry(id, at, field[4], revision, "1".equals(field[3]), total, bank);
+        int kind = field.length == 8 ? ReplayDetails.mask(field[7]) : ReplayDetails.HCW;
+        if (!ReplayDetails.known(kind) || kind != ReplayDetails.HCW && "1".equals(field[3]))
+          throw new IOException("Invalid death category");
+        Entry entry = new Entry(id, at, field[4], revision, "1".equals(field[3]), total, bank,kind);
         long rank = entry.rank(order);
         if (rank > lastRank || (rank == lastRank && id >= lastId)) throw new IOException("Unsorted history page");
         entries.add(entry);
@@ -132,12 +143,13 @@ final class ReplayArchiveClient implements AutoCloseable {
       try {
         ReplayClip clip = ReplayCodec.decode(bytes);
         long remaining = Math.min(RETENTION_MS, entry.expiresAt() - System.currentTimeMillis());
-        if (remaining <= 0 || !ReplayCodec.validRelayPayload(clip) || clip.revision != entry.revision
+        if (remaining <= 0 || entry.kind != clip.kind || (sources & clip.kind) == 0 || !ReplayCodec.validRelayPayload(clip) || clip.revision != entry.revision
             || entry.pk != (clip.pkVictim != null)
             || !RecentDeaths.playerKey(entry.player).equals(RecentDeaths.playerKey(clip.deceased()))) {
           throw new IOException("Invalid or expired archived replay");
         }
         clip.fromRelay = true;
+        clip.archiveTotalLevel = entry.total;
         return new RecentDeaths.Death(entry.favoriteId(), clip, bytes, entry.at,
             KillCamRuntime.now() + remaining, true);
       } catch (IOException e) {
@@ -149,8 +161,11 @@ final class ReplayArchiveClient implements AutoCloseable {
   private synchronized CompletableFuture<byte[]> get(HttpUrl url, int limit) {
     if (closed) return CompletableFuture.failedFuture(new IOException("History disconnected"));
     Request.Builder request = new Request.Builder().url(url).header("Cache-Control", "no-store")
+        .header(ReplayPrecision.HEADER, "1").header(ReplayDetails.HEADER,Integer.toString(sources))
+        .header(ReplayNames.HEADER, ReplayNames.WEEK)
         .header(ReplayRelay.RICH, "1").header(ReplayRelay.ITEMS, "1")
-        .header(ReplayRelay.MAX_PAYLOAD, Integer.toString(ReplayCodec.LIMIT));
+        .header(ReplayRelay.MAX_PAYLOAD, Integer.toString(ReplayCodec.STANDARD_LIMIT))
+        .header(ReplayCodec.BATTLE_HEADER, Integer.toString(ReplayCodec.LIMIT));
     if ("127.0.0.1".equals(endpoint.host())) request.header("Connection", "close");
     var result = new CompletableFuture<byte[]>();
     Call call = http.newCall(request.build());

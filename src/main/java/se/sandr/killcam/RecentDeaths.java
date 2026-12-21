@@ -27,8 +27,10 @@ final class RecentDeaths {
     final UUID id;
     final String player;
     final String displayName;
-    final int revision;
+    final int revision, kind;
+    int filterTotal;
     final long receivedAt;
+    boolean estimatedTime, cacheQueued, chatLinked;
     final long expiresAt;
     final boolean pk;
     final ReplayStats stats;
@@ -40,6 +42,7 @@ final class RecentDeaths {
     volatile Delivery delivery;
     volatile ReplayUpload upload;
     volatile boolean visible;
+    String broadcastOpponent;
 
     Death(UUID id, ReplayClip clip, byte[] data, long receivedAt, long expiresAt, boolean visible) {
       this(id, clip, data, receivedAt, expiresAt, visible, false);
@@ -52,12 +55,15 @@ final class RecentDeaths {
       displayName = clip.deceased();
       player = playerKey(displayName);
       revision = clip.revision;
+      kind = clip.kind;
+      pk = clip.pkVictim != null;
+      stats = ReplayStats.forClip(clip);
+      filterTotal = !pk && stats != null ? stats.total : clip.archiveTotalLevel;
       this.receivedAt = receivedAt;
       this.expiresAt = expiresAt;
-      pk = clip.pkVictim != null;
-      stats = clip.stats;
       this.data = data;
-      trackSelection = ownTotal >= 0 && (pk || clip.crowd.shots.stream().anyMatch(shot -> shot.npcShot))
+      trackSelection = ownTotal >= 0 && (pk || clip.killer != null && !clip.names.empty()
+          || clip.crowd.shots.stream().anyMatch(shot -> shot.npcShot))
           ? SavedTracks.encode(clip, data) : null;
       fromRelay = clip.fromRelay;
       delivery = fromRelay ? null : ownTotal >= 0 ? Delivery.PRIVATE : Delivery.LOCAL;
