@@ -57,7 +57,6 @@ final class KillCamRuntime {
       ? "localRecording120Accepted" : "replaySharing120Accepted";
   private static final String SOURCE_ACCEPTED_KEY = "publicHcwSourceAccepted";
   private static final String SHARING_TITLE = "Death Replay Sharing";
-  private static final String ACCEPT_SHARING = "Accept sharing";
   private static final String POSITION_KEY = "replayLocation";
   private static final String CAMERA_POSITION_KEY = "cameraIconLocation";
   private static final String HIDE_DEMOS_KEY = "hideDemos";
@@ -383,23 +382,23 @@ final class KillCamRuntime {
     }
   }
 
-  private Object[] sharingContent(boolean offerViewerOnly) {
-    return SharingNotice.content(offerViewerOnly, LIVE_RELAY != null, noticeSource != null);
+  private Object[] sharingContent(boolean initial) {
+    return SharingNotice.content(initial, LIVE_RELAY != null, noticeSource != null);
   }
 
   private void askInitialSharingConsent(ReplayWindow viewer, long change) {
     if (!currentModeChange(viewer, change)) return;
     Object[] message = sharingContent(true);
-    String[] choices = {ACCEPT_SHARING, "Viewer only"};
+    String[] choices = SharingNotice.choices(true);
     int answer = JOptionPane.showOptionDialog(client.getCanvas(), message, SHARING_TITLE,
         JOptionPane.DEFAULT_OPTION, JOptionPane.INFORMATION_MESSAGE, null, choices, null);
-    completeModeChange(viewer, change,
-        answer == 0 ? ReplayMode.SHARE : answer == 1 ? ReplayMode.VIEWER_ONLY : ReplayMode.LOCAL);
+    // Closing the window is not consent. The settings remain available in local mode.
+    completeModeChange(viewer, change, answer == 0 ? ReplayMode.SHARE : ReplayMode.LOCAL);
   }
 
   private void askSharingConsent(ReplayWindow viewer, long change) {
     if (!currentModeChange(viewer, change)) return;
-    String[] choices = {ACCEPT_SHARING, "Cancel"};
+    String[] choices = SharingNotice.choices(false);
     Object[] message = sharingContent(false);
     int answer = JOptionPane.showOptionDialog(client.getCanvas(), message, SHARING_TITLE,
         JOptionPane.DEFAULT_OPTION, JOptionPane.INFORMATION_MESSAGE, null, choices, choices[1]);
@@ -470,7 +469,8 @@ final class KillCamRuntime {
     boolean enabled = Boolean.parseBoolean(value);
     if (!enabled && changed != replayMode) return;
     long change = ++modeChange;
-    if (enabled && changed == ReplayMode.SHARE && !sharingAccepted()) {
+    // Saved consent may restore an active profile, never a new switch from off to on.
+    if (enabled && changed == ReplayMode.SHARE && replayMode != ReplayMode.SHARE) {
       ReplayWindow viewer = window;
       applyReplayMode(replayMode);
       SwingUtilities.invokeLater(() -> askSharingConsent(viewer, change));
@@ -478,7 +478,7 @@ final class KillCamRuntime {
     }
     if (replayMode == ReplayMode.SHARE && (!enabled || changed == ReplayMode.VIEWER_ONLY)) {
       settings.unsetConfiguration(CONFIG_GROUP, SHARING_ACCEPTED_KEY);
-      if (noticeSource != null) settings.unsetConfiguration(CONFIG_GROUP, SOURCE_ACCEPTED_KEY);
+      settings.unsetConfiguration(CONFIG_GROUP, SOURCE_ACCEPTED_KEY);
     }
     applyReplayMode(enabled ? changed : ReplayMode.LOCAL);
     settings.setConfiguration(CONFIG_GROUP, MODE_PROMPT_SEEN_KEY, true);

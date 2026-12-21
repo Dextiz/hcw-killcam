@@ -20,8 +20,14 @@ final class SharingNotice {
 
   private SharingNotice() {}
 
-  static Object[] content(boolean offerViewerOnly, boolean live, boolean source) {
-    String viewer = offerViewerOnly ? "<b>Viewer only NEVER</b> uploads automatically.<br>" : "";
+  static String[] choices(boolean initial) {
+    return initial ? new String[]{"Accept sharing"} : new String[]{"Accept sharing", "Cancel"};
+  }
+
+  static Object[] content(boolean initial, boolean live, boolean source) {
+    String viewer = initial
+        ? "<b>Prefer Viewer only?</b> Switch anytime in<br><b>Settings &gt; Recording &amp; sharing</b>.<br>"
+        : "You can turn sharing off anytime in settings.<br>";
     String operator = source ? "<br><br><b>HCW source:</b> Accepting also forwards public HCW death "
         + "announcements with names, damage and location. No other chat is forwarded." : "";
     String summary = live
@@ -41,8 +47,8 @@ final class SharingNotice {
         + "Our server also sees a random session ID.<br><br>"
         + "<b>Storage</b> · Downloads stay for up to 7 days. Your deaths and favorites stay until unstarred. "
         + "Other viewers can keep copies.<br><br>"
-        + "<b>Viewer only</b> saves your PKs locally too. Confirm a one-time share to send a replay without your "
-        + "bank estimate." + END);
+        + "<b>Viewer only NEVER</b> uploads automatically. It saves your PKs locally too. "
+        + "You can confirm a one-time share without your bank estimate." + END);
     more.setBorder(BorderFactory.createEmptyBorder(8, 0, 0, 0));
     more.setVisible(false);
 

@@ -52,7 +52,7 @@ Click **New Kill Cam → Click to play**, choose **Play Kill Cam** on a matching
 
 - **New deaths** defaults to **Camera icon** for new users. Click the icon to play the oldest unread replay or right-click to dismiss its alert. **Automatic popup** is opt-in. **Sound only** and **Nothing** keep the chat link for eligible replays.
 - **Types of deaths** starts with **Hardcore Worlds**. Expand **Normal Worlds** to opt into either ironman mode. **Show** filters by all deaths, friends, clan or either group. The client checks friends and clan membership locally.
-- **Recording & sharing** lets you choose **Death Replay Sharing** or **Viewer only**. Turn both off to disconnect. Your viewing filters do not limit who can see a replay you choose to share.
+- **Recording & sharing** lets you stop sharing at any time. Choose **Viewer only** to keep watching or turn both settings off to disconnect. Switching off automatic sharing cancels pending uploads and retries. Switching it back on requires fresh approval. Replays already received by the server or saved by other users cannot be recalled from this menu.
 - **Extra** sets the minimum total level, sound and volume. Ice Barrage starts at 20%. You can select a local WAV, AIFF or AU file. **HCW on regular worlds** is off by default.
 
 ### HCW on regular worlds
@@ -75,7 +75,7 @@ The relay returns a compatible timeline to older clients when possible. On HCW, 
 
 ## Sharing and privacy
 
-**Accept sharing** automatically sends eligible recordings to our HTTPS relay. Other plugin users can access shared replays. A new consent prompt covers the expanded data and retention period. You can change your choice in settings.
+On first use, select **Accept sharing** to send eligible recordings to our HTTPS relay automatically. If you prefer to watch, close the prompt and enable **Viewer only** under **Settings → Recording & sharing**. Closing the prompt leaves uploading off. Your viewing filters do not limit who can see a replay you choose to share.
 
 | Event | Automatic upload requires |
 | --- | --- |

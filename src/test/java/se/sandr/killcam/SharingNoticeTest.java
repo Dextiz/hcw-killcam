@@ -15,20 +15,25 @@ public class SharingNoticeTest {
       Object[] content = SharingNotice.content(true, true, false);
       String text = (String) content[0];
       assertTrue(text.replaceAll("<[^>]+>", " ").trim().split("\\s+").length <= 72);
-      for (String phrase : new String[]{"ONLY","NEVER","14s","7 days","bank estimate","IP","No video"})
+      for (String phrase : new String[]{"ONLY","14s","7 days","bank estimate","IP","No video",
+          "Prefer Viewer only?", "Switch anytime", "Recording &amp; sharing"})
         assertTrue(phrase, text.contains(phrase));
       assertFalse(text.contains("HCW source"));
       JPanel controls = (JPanel) content[1];
       JToggleButton toggle = (JToggleButton) controls.getComponent(0);
       JLabel details = (JLabel) content[2];
       assertEquals("Learn how it works", ((JButton) controls.getComponent(2)).getText());
-      JOptionPane pane = new JOptionPane(content, JOptionPane.INFORMATION_MESSAGE);
+      String[] choices = SharingNotice.choices(true);
+      assertArrayEquals(new String[]{"Accept sharing"}, choices);
+      JOptionPane pane = new JOptionPane(content, JOptionPane.INFORMATION_MESSAGE,
+          JOptionPane.DEFAULT_OPTION,null,choices,null);
       assertFalse(details.isVisible());
       int height = pane.getPreferredSize().height;
       toggle.doClick(0);
       assertTrue(details.isVisible());
       assertTrue(pane.getPreferredSize().height > height);
-      for (String phrase : new String[]{"HCGIM","ground items","quantities","until unstarred","rank","session ID"})
+      for (String phrase : new String[]{"HCGIM","ground items","quantities","until unstarred","rank","session ID",
+          "Viewer only NEVER"})
         assertTrue(phrase, details.getText().contains(phrase));
       toggle.doClick(0);
       assertFalse(details.isVisible());
@@ -39,6 +44,7 @@ public class SharingNoticeTest {
 
   @Test public void privateSourceDisclosureIsVisibleBeforeExpansion() throws Exception {
     SwingUtilities.invokeAndWait(() -> {
+      assertArrayEquals(new String[]{"Accept sharing", "Cancel"}, SharingNotice.choices(false));
       for (boolean first : new boolean[]{true,false}) {
         String text = (String) SharingNotice.content(first,true,true)[0];
         assertTrue(text.contains("public HCW death"));
