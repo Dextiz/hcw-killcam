@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Abex
+ * Copyright (c) 2016-2017, Adam <Adam@sigterm.info>
  * All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -22,52 +22,38 @@
  * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-package se.sandr.killcam.cache.definitions.loaders;
+package se.sandr.killcam.cache.definitions;
 
-import se.sandr.killcam.cache.EntityOpsDefinition;
-import se.sandr.killcam.cache.io.InputStream;
+import lombok.Getter;
 
-public class EntityOpsLoader
+@Getter
+abstract class TileColour
 {
-	public void decodeOp(EntityOpsDefinition ops, InputStream is, int index)
+	private int hue, saturation, lightness, hueMultiplier;
+
+	// Overlays use an unweighted hue. Underlays weight the hue for blending adjacent tiles.
+	final void calculate(int rgb, boolean weighted)
 	{
-		var text = is.readString();
-		if (!text.equalsIgnoreCase("Hidden"))
+		double r = (rgb >> 16 & 255) / 256.0;
+		double g = (rgb >> 8 & 255) / 256.0;
+		double b = (rgb & 255) / 256.0;
+		double min = Math.min(r, Math.min(g, b));
+		double max = Math.max(r, Math.max(g, b));
+		double range = max - min;
+		double l = (min + max) / 2;
+		double h = 0, s = 0;
+		if (range != 0)
 		{
-			ops.setOp(index, text);
+			s = range / (l < 0.5 ? max + min : 2 - max - min);
+			if (max == r) h = (g - b) / range;
+			else if (max == g) h = 2 + (b - r) / range;
+			else h = 4 + (r - g) / range;
+			h /= 6;
 		}
-	}
 
-	public void decodeSubOp(EntityOpsDefinition ops, InputStream is)
-	{
-		int index = is.readUnsignedByte();
-		int subID = is.readUnsignedByte();
-		String text = is.readString();
-		ops.setSubOp(index, subID, text);
-	}
-
-	public void decodeConditionalOp(EntityOpsDefinition ops, InputStream is)
-	{
-		int index = is.readUnsignedByte();
-		int varp = is.readUnsignedShort();
-		int varb = is.readUnsignedShort();
-		int min = is.readInt();
-		int max = is.readInt();
-		String text = is.readString();
-
-		ops.setConditionalOp(index, text, varp, varb, min, max);
-	}
-
-	public void decodeConditionalSubOp(EntityOpsDefinition ops, InputStream is)
-	{
-		int index = is.readUnsignedByte();
-		int subID = is.readUnsignedShort();
-		int varp = is.readUnsignedShort();
-		int varb = is.readUnsignedShort();
-		int min = is.readInt();
-		int max = is.readInt();
-		String text = is.readString();
-
-		ops.setConditionalSubOp(index, subID, text, varp, varb, min, max);
+		saturation = Math.min(255, (int) (s * 256));
+		lightness = (int) (l * 256);
+		hueMultiplier = weighted ? Math.max(1, (int) (s * Math.min(l, 1 - l) * 512)) : 256;
+		hue = (int) (hueMultiplier * h);
 	}
 }

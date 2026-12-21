@@ -29,81 +29,37 @@ import se.sandr.killcam.cache.io.InputStream;
 
 public class KitLoader
 {
-	public KitDefinition load(int id, byte[] b)
+	public KitDefinition load(int id, byte[] data)
 	{
+		InputStream in = new InputStream(data);
 		KitDefinition def = new KitDefinition(id);
-		InputStream is = new InputStream(b);
-
-		for (;;)
+		for (int op; (op = in.readUnsignedByte()) != 0;)
 		{
-			int opcode = is.readUnsignedByte();
-			if (opcode == 0)
+			if (op == 1) in.readUnsignedByte();
+			else if (op == 2 || op == 5)
 			{
-				break;
+				def.models = new int[in.readUnsignedByte()];
+				for (int i = 0; i < def.models.length; i++)
+					def.models[i] = op == 2 ? in.readUnsignedShort() : in.readInt();
 			}
-
-			if (opcode == 1)
+			else if (op == 40 || op == 41)
 			{
-				def.bodyPartId = is.readUnsignedByte();
+				int count = in.readUnsignedByte();
+				if (op == 40) readPairs(in, def.recolorToFind = new short[count], def.recolorToReplace = new short[count]);
+				else readPairs(in, def.retextureToFind = new short[count], def.retextureToReplace = new short[count]);
 			}
-			else if (opcode == 2)
-			{
-				int length = is.readUnsignedByte();
-				def.models = new int[length];
-
-				for (int index = 0; index < length; ++index)
-				{
-					def.models[index] = is.readUnsignedShort();
-				}
-			}
-			else if (opcode == 3)
-			{
-				def.nonSelectable = true;
-			}
-			else if (opcode == 5)
-			{
-				int length = is.readUnsignedByte();
-				def.models = new int[length];
-
-				for (int index = 0; index < length; ++index)
-				{
-					def.models[index] = is.readInt();
-				}
-			}
-			else if (opcode == 40)
-			{
-				int length = is.readUnsignedByte();
-				def.recolorToFind = new short[length];
-				def.recolorToReplace = new short[length];
-
-				for (int index = 0; index < length; ++index)
-				{
-					def.recolorToFind[index] = is.readShort();
-					def.recolorToReplace[index] = is.readShort();
-				}
-			}
-			else if (opcode == 41)
-			{
-				int length = is.readUnsignedByte();
-				def.retextureToFind = new short[length];
-				def.retextureToReplace = new short[length];
-
-				for (int index = 0; index < length; ++index)
-				{
-					def.retextureToFind[index] = is.readShort();
-					def.retextureToReplace[index] = is.readShort();
-				}
-			}
-			else if (opcode >= 60 && opcode < 70)
-			{
-				def.chatheadModels[opcode - 60] = is.readUnsignedShort();
-			}
-			else if (opcode >= 70 && opcode < 80)
-			{
-				def.chatheadModels[opcode - 70] = is.readInt();
-			}
+			else if (op >= 60 && op < 70) in.readUnsignedShort();
+			else if (op >= 70 && op < 80) in.readInt();
 		}
-
 		return def;
+	}
+
+	static void readPairs(InputStream in, short[] find, short[] replace)
+	{
+		for (int i = 0; i < find.length; i++)
+		{
+			find[i] = in.readShort();
+			replace[i] = in.readShort();
+		}
 	}
 }

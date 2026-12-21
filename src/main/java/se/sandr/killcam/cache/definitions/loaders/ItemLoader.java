@@ -32,381 +32,106 @@ import se.sandr.killcam.cache.io.InputStream;
 @Slf4j
 public class ItemLoader
 {
-	private EntityOpsLoader entityOpsLoader = new EntityOpsLoader();
-
-	public ItemDefinition load(int id, byte[] b)
+	public ItemDefinition load(int id, byte[] bytes)
 	{
 		ItemDefinition def = new ItemDefinition(id);
-		InputStream is = new InputStream(b);
-
-		while (true)
+		InputStream in = new InputStream(bytes);
+		for (int op; (op = in.readUnsignedByte()) != 0;)
 		{
-			int opcode = is.readUnsignedByte();
-			if (opcode == 0)
-			{
-				break;
-			}
-
-			this.decodeValues(opcode, def, is);
+			decode(op, def, in);
 		}
-
-		post(def);
-
 		return def;
 	}
 
-	private void decodeValues(int opcode, ItemDefinition def, InputStream stream)
+	private void decode(int op, ItemDefinition def, InputStream in)
 	{
-		if (opcode == 1)
-		{
-			def.inventoryModel = stream.readUnsignedShort();
-		}
-		else if (opcode == 2)
-		{
-			def.name = stream.readString();
-		}
-		else if (opcode == 3)
-		{
-			def.examine = stream.readString();
-		}
-		else if (opcode == 4)
-		{
-			def.zoom2d = stream.readUnsignedShort();
-		}
-		else if (opcode == 5)
-		{
-			def.xan2d = stream.readUnsignedShort();
-		}
-		else if (opcode == 6)
-		{
-			def.yan2d = stream.readUnsignedShort();
-		}
-		else if (opcode == 7)
-		{
-			def.xOffset2d = stream.readUnsignedShort();
-			if (def.xOffset2d > 32767)
-			{
-				def.xOffset2d -= 65536;
-			}
-		}
-		else if (opcode == 8)
-		{
-			def.yOffset2d = stream.readUnsignedShort();
-			if (def.yOffset2d > 32767)
-			{
-				def.yOffset2d -= 65536;
-			}
-		}
-		else if (opcode == 9)
-		{
-			def.unknown1 = stream.readString();
-		}
-		else if (opcode == 11)
-		{
-			def.stackable = 1;
-		}
-		else if (opcode == 12)
-		{
-			def.cost = stream.readInt();
-		}
-		else if (opcode == 13)
-		{
-			def.wearPos1 = stream.readByte();
-		}
-		else if (opcode == 14)
-		{
-			def.wearPos2 = stream.readByte();
-		}
-		else if (opcode == 15)
-		{
-			def.tradeable = false;
-		}
-		else if (opcode == 16)
-		{
-			def.members = true;
-		}
-		else if (opcode == 23)
-		{
-			def.maleModel0 = stream.readUnsignedShort();
-			def.maleOffset = stream.readUnsignedByte();
-		}
-		else if (opcode == 24)
-		{
-			def.maleModel1 = stream.readUnsignedShort();
-		}
-		else if (opcode == 25)
-		{
-			def.femaleModel0 = stream.readUnsignedShort();
-			def.femaleOffset = stream.readUnsignedByte();
-		}
-		else if (opcode == 26)
-		{
-			def.femaleModel1 = stream.readUnsignedShort();
-		}
-		else if (opcode == 27)
-		{
-			def.wearPos3 = stream.readByte();
-		}
-		else if (opcode >= 30 && opcode < 35)
-		{
-			this.entityOpsLoader.decodeOp(def.groundOps, stream, opcode - 30);
-		}
-		else if (opcode >= 35 && opcode < 40)
-		{
-			def.interfaceOptions[opcode - 35] = stream.readString();
-		}
-		else if (opcode == 40)
-		{
-			int var5 = stream.readUnsignedByte();
-			def.colorFind = new short[var5];
-			def.colorReplace = new short[var5];
-
-			for (int var4 = 0; var4 < var5; ++var4)
-			{
-				def.colorFind[var4] = (short) stream.readUnsignedShort();
-				def.colorReplace[var4] = (short) stream.readUnsignedShort();
-			}
-
-		}
-		else if (opcode == 41)
-		{
-			int var5 = stream.readUnsignedByte();
-			def.textureFind = new short[var5];
-			def.textureReplace = new short[var5];
-
-			for (int var4 = 0; var4 < var5; ++var4)
-			{
-				def.textureFind[var4] = (short) stream.readUnsignedShort();
-				def.textureReplace[var4] = (short) stream.readUnsignedShort();
-			}
-
-		}
-		else if (opcode == 42)
-		{
-			def.shiftClickDropIndex = stream.readByte();
-		}
-		else if (opcode == 43)
-		{
-			int opId = stream.readUnsignedByte();
-			if (def.subops == null)
-			{
-				def.subops = new String[5][];
-			}
-
-			boolean valid = opId >= 0 && opId < 5;
-			if (valid && def.subops[opId] == null)
-			{
-				def.subops[opId] = new String[20];
-			}
-
-			while (true)
-			{
-				int subopId = stream.readUnsignedByte() - 1;
-				if (subopId == -1)
-				{
-					break;
-				}
-
-				String op = stream.readString();
-				if (valid && subopId >= 0 && subopId < 20)
-				{
-					def.subops[opId][subopId] = op;
-				}
-			}
-		}
-		else if (opcode == 44)
-		{
-			def.inventoryModel = stream.readInt();
-		}
-		else if (opcode == 45)
-		{
-			def.maleModel0 = stream.readInt();
-			def.maleOffset = stream.readUnsignedByte();
-		}
-		else if (opcode == 46)
-		{
-			def.maleModel1 = stream.readInt();
-		}
-		else if (opcode == 47)
-		{
-			def.maleModel2 = stream.readInt();
-		}
-		else if (opcode == 48)
-		{
-			def.femaleModel0 = stream.readInt();
-			def.femaleOffset = stream.readUnsignedByte();
-		}
-		else if (opcode == 49)
-		{
-			def.femaleModel1 = stream.readInt();
-		}
-		else if (opcode == 50)
-		{
-			def.femaleModel2 = stream.readInt();
-		}
-		else if (opcode == 51)
-		{
-			def.maleHeadModel = stream.readInt();
-		}
-		else if (opcode == 52)
-		{
-			def.maleHeadModel2 = stream.readInt();
-		}
-		else if (opcode == 53)
-		{
-			def.femaleHeadModel = stream.readInt();
-		}
-		else if (opcode == 54)
-		{
-			def.femaleHeadModel2 = stream.readInt();
-		}
-		else if (opcode == 65)
-		{
-			def.geTradeable = true;
-		}
-		else if (opcode == 75)
-		{
-			def.weight = stream.readShort();
-		}
-		else if (opcode == 78)
-		{
-			def.maleModel2 = stream.readUnsignedShort();
-		}
-		else if (opcode == 79)
-		{
-			def.femaleModel2 = stream.readUnsignedShort();
-		}
-		else if (opcode == 90)
-		{
-			def.maleHeadModel = stream.readUnsignedShort();
-		}
-		else if (opcode == 91)
-		{
-			def.femaleHeadModel = stream.readUnsignedShort();
-		}
-		else if (opcode == 92)
-		{
-			def.maleHeadModel2 = stream.readUnsignedShort();
-		}
-		else if (opcode == 93)
-		{
-			def.femaleHeadModel2 = stream.readUnsignedShort();
-		}
-		else if (opcode == 94)
-		{
-			def.category = stream.readUnsignedShort();
-		}
-		else if (opcode == 95)
-		{
-			def.zan2d = stream.readUnsignedShort();
-		}
-		else if (opcode == 97)
-		{
-			def.notedID = stream.readUnsignedShort();
-		}
-		else if (opcode == 98)
-		{
-			def.notedTemplate = stream.readUnsignedShort();
-		}
-		else if (opcode == 99)
-		{
-			def.fullRecolor = (short) stream.readUnsignedShort();
-		}
-		else if (opcode >= 100 && opcode < 110)
+		if (op >= 100 && op < 110)
 		{
 			if (def.countObj == null)
 			{
 				def.countObj = new int[10];
 				def.countCo = new int[10];
 			}
+			def.countObj[op - 100] = in.readUnsignedShort();
+			def.countCo[op - 100] = in.readUnsignedShort();
+			return;
+		}
 
-			def.countObj[opcode - 100] = stream.readUnsignedShort();
-			def.countCo[opcode - 100] = stream.readUnsignedShort();
-		}
-		else if (opcode == 110)
+		switch (op)
 		{
-			def.resizeX = stream.readUnsignedShort();
-		}
-		else if (opcode == 111)
-		{
-			def.resizeY = stream.readUnsignedShort();
-		}
-		else if (opcode == 112)
-		{
-			def.resizeZ = stream.readUnsignedShort();
-		}
-		else if (opcode == 113)
-		{
-			def.ambient = stream.readByte();
-		}
-		else if (opcode == 114)
-		{
-			def.contrast = stream.readByte();
-		}
-		else if (opcode == 115)
-		{
-			def.team = stream.readUnsignedByte();
-		}
-		else if (opcode == 139)
-		{
-			def.boughtId = stream.readUnsignedShort();
-		}
-		else if (opcode == 140)
-		{
-			def.boughtTemplateId = stream.readUnsignedShort();
-		}
-		else if (opcode == 148)
-		{
-			def.placeholderId = stream.readUnsignedShort();
-		}
-		else if (opcode == 149)
-		{
-			def.placeholderTemplateId = stream.readUnsignedShort();
-		}
-		else if (opcode == 160)
-		{
-			def.stackable = 2;
-		}
-		else if (opcode == 161)
-		{
-			int len = stream.readUnsignedShort();
-			def.holdingWhitelist = new int[len];
-			for (int i = 0; i < len; i++)
-			{
-				def.holdingWhitelist[i] = stream.readUnsignedShort();
-			}
-		}
-		else if (opcode == 200)
-		{
-			entityOpsLoader.decodeSubOp(def.groundOps, stream);
-		}
-		else if (opcode == 201)
-		{
-			entityOpsLoader.decodeConditionalOp(def.groundOps, stream);
-		}
-		else if (opcode == 202)
-		{
-			entityOpsLoader.decodeConditionalSubOp(def.groundOps, stream);
-		}
-		else if (opcode == 249)
-		{
-			def.params = stream.readParams();
-		}
-		else if (opcode == 251)
-		{
-			def.bronzeman = true;
-		}
-		else
-		{
-			log.warn("Unrecognized opcode {}", opcode);
-		}
-	}
+			case 23: case 45:
+				def.maleModel0 = op == 23 ? in.readUnsignedShort() : in.readInt();
+				def.maleOffset = in.readUnsignedByte();
+				break;
+			case 25: case 48:
+				def.femaleModel0 = op == 25 ? in.readUnsignedShort() : in.readInt();
+				def.femaleOffset = in.readUnsignedByte();
+				break;
+			case 24: def.maleModel1 = in.readUnsignedShort(); break;
+			case 26: def.femaleModel1 = in.readUnsignedShort(); break;
+			case 78: def.maleModel2 = in.readUnsignedShort(); break;
+			case 79: def.femaleModel2 = in.readUnsignedShort(); break;
+			case 46: def.maleModel1 = in.readInt(); break;
+			case 47: def.maleModel2 = in.readInt(); break;
+			case 49: def.femaleModel1 = in.readInt(); break;
+			case 50: def.femaleModel2 = in.readInt(); break;
+			case 40: case 41:
+				int count = in.readUnsignedByte();
+				short[] from = new short[count], to = new short[count];
+				for (int i = 0; i < count; i++)
+				{
+					from[i] = in.readShort();
+					to[i] = in.readShort();
+				}
+				if (op == 40)
+				{
+					def.colorFind = from;
+					def.colorReplace = to;
+				}
+				else
+				{
+					def.textureFind = from;
+					def.textureReplace = to;
+				}
+				break;
+			case 110: def.resizeX = in.readUnsignedShort(); break;
+			case 111: def.resizeY = in.readUnsignedShort(); break;
+			case 112: def.resizeZ = in.readUnsignedShort(); break;
+			case 113: def.ambient = in.readByte(); break;
+			case 114: def.contrast = in.readByte(); break;
 
-	private void post(ItemDefinition def)
-	{
-		if (def.stackable == 1)
-		{
-			def.weight = 0;
+			// Consume unused properties without retaining their values.
+			case 11: case 15: case 16: case 65: case 160: case 251:
+				break;
+			case 13: case 14: case 27: case 42: case 115:
+				in.skip(1);
+				break;
+			case 1: case 4: case 5: case 6: case 7: case 8: case 75:
+			case 90: case 91: case 92: case 93: case 94: case 95:
+			case 97: case 98: case 99: case 139: case 140: case 148: case 149:
+				in.skip(2);
+				break;
+			case 12: case 44: case 51: case 52: case 53: case 54:
+				in.skip(4);
+				break;
+			case 2: case 3: case 9:
+			case 30: case 31: case 32: case 33: case 34:
+			case 35: case 36: case 37: case 38: case 39:
+				in.readString();
+				break;
+			case 43:
+				in.skip(1);
+				while (in.readUnsignedByte() != 0)
+				{
+					in.readString();
+				}
+				break;
+			case 161: in.skip(2 * in.readUnsignedShort()); break;
+			case 200: case 201: case 202:
+				in.skipOp(op - 200);
+				break;
+			case 249: in.skipParams(); break;
+			default: log.warn("Unrecognized opcode {}", op);
 		}
 	}
 }

@@ -25,64 +25,14 @@
 
 package se.sandr.killcam.cache.definitions;
 
-import java.util.Map;
-import lombok.Data;
-import se.sandr.killcam.cache.EntityOpsDefinition;
+import lombok.Getter;
 
-@Data
-public class NpcDefinition
+// RuneLite's NPCComposition supplies the other model attributes.
+public final class NpcDefinition
 {
-	public final int id;
-	public String name = "null";
-	public int size = 1;
-	public int[] models;
-	public int[] chatheadModels;
-	public int standingAnimation = -1;
-	public int idleRotateLeftAnimation = -1;
-	public int idleRotateRightAnimation = -1;
-	public int walkingAnimation = -1;
-	public int rotate180Animation = -1;
-	public int rotateLeftAnimation = -1;
-	public int rotateRightAnimation = -1;
-	public int runAnimation = -1;
-	public int runRotate180Animation = -1;
-	public int runRotateLeftAnimation = -1;
-	public int runRotateRightAnimation = -1;
-	public int crawlAnimation = -1;
-	public int crawlRotate180Animation = -1;
-	public int crawlRotateLeftAnimation = -1;
-	public int crawlRotateRightAnimation = -1;
-	public boolean idleAnimRestart;
-	public short[] recolorToFind;
-	public short[] recolorToReplace;
-	public short fullRecolor = -1;
-	public short[] retextureToFind;
-	public short[] retextureToReplace;
-	public EntityOpsDefinition ops = new EntityOpsDefinition();
-	public boolean isMinimapVisible = true;
-	public int combatLevel = -1;
-	public int widthScale = 128;
-	public int heightScale = 128;
-	public int renderPriority = 0;
-	public int ambient;
-	public int contrast;
-	public int[] headIconArchiveIds;
-	public short[] headIconSpriteIndex;
-	public int rotationSpeed = 32;
-	public int[] configs;
-	public int varbitId = -1;
-	public int varpIndex = -1;
-	public boolean isInteractable = true;
-	public boolean rotationFlag = true;
-	public boolean isFollower;
-	public boolean lowPriorityFollowerOps;
-	public Map<Integer, Object> params;
-	public int category;
-	public int height = -1;
-	public int[] stats = {1, 1, 1, 1, 1, 1};
-	public int footprintSize = -1;
-	public boolean canHideForOverlap;
-	public int overlapTintHSL = 39188;
-	public boolean unknown1 = false;
-	public boolean zbuf = true;
+    @Getter public int standingAnimation = -1;
+    @Getter public int walkingAnimation = -1;
+    @Getter public int runAnimation = -1;
+    public short[] retextureToFind, retextureToReplace;
+    public int ambient, contrast;
 }

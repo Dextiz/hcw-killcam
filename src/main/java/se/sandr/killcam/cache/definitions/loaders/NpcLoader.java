@@ -24,420 +24,88 @@
  */
 package se.sandr.killcam.cache.definitions.loaders;
 
-import lombok.Data;
-import lombok.experimental.Accessors;
-import lombok.extern.slf4j.Slf4j;
 import se.sandr.killcam.cache.definitions.NpcDefinition;
 import se.sandr.killcam.cache.io.InputStream;
 
-@Accessors(chain = true)
-@Data
-@Slf4j
-public class NpcLoader
+public final class NpcLoader
 {
-	public static final int REV_210_NPC_ARCHIVE_REV = 1493;
+    private boolean modernIcons = true;
 
-	private int defaultHeadIconArchive = -1;
-	private boolean rev210HeadIcons = true;
-	private boolean rev233 = true;
+    public void configureForRevision(int archiveRevision)
+    {
+        modernIcons = archiveRevision >= 1493;
+    }
 
-	private EntityOpsLoader entityOpsLoader = new EntityOpsLoader();
+    public NpcDefinition load(int id, byte[] bytes)
+    {
+        NpcDefinition def = new NpcDefinition();
+        InputStream in = new InputStream(bytes);
+        while (true)
+        {
+            int op = in.readUnsignedByte();
+            switch (op)
+            {
+                case 0: return def;
+                case 13: def.standingAnimation = in.readUnsignedShort(); break;
+                case 14: case 17:
+                    def.walkingAnimation = in.readUnsignedShort();
+                    if (op == 17) in.skip(6); // directional variants
+                    break;
+                case 114: case 115:
+                    def.runAnimation = in.readUnsignedShort();
+                    if (op == 115) in.skip(6);
+                    break;
+                case 41:
+                    int count = in.readUnsignedByte();
+                    def.retextureToFind = new short[count];
+                    def.retextureToReplace = new short[count];
+                    for (int i = 0; i < count; i++)
+                    {
+                        def.retextureToFind[i] = (short) in.readUnsignedShort();
+                        def.retextureToReplace[i] = (short) in.readUnsignedShort();
+                    }
+                    break;
+                case 100: def.ambient = in.readByte(); break;
+                case 101: def.contrast = in.readByte(); break;
 
-	public NpcLoader configureForRevision(int rev)
-	{
-		this.rev210HeadIcons = rev >= NpcLoader.REV_210_NPC_ARCHIVE_REV;
-		return this;
-	}
-
-	public NpcDefinition load(int id, byte[] b)
-	{
-		NpcDefinition def = new NpcDefinition(id);
-		InputStream is = new InputStream(b);
-
-		while (true)
-		{
-			int opcode = is.readUnsignedByte();
-			if (opcode == 0)
-			{
-				break;
-			}
-
-			this.decodeValues(opcode, def, is);
-		}
-
-		post(def);
-
-		return def;
-	}
-
-	private void post(NpcDefinition def)
-	{
-		if (def.footprintSize == -1)
-		{
-			def.footprintSize = (int) (0.4F * (float) (def.size * 128));
-		}
-	}
-
-	private void decodeValues(int opcode, NpcDefinition def, InputStream stream)
-	{
-		int length;
-		int index;
-		if (opcode == 1)
-		{
-			length = stream.readUnsignedByte();
-			def.models = new int[length];
-
-			for (index = 0; index < length; ++index)
-			{
-				def.models[index] = stream.readUnsignedShort();
-			}
-		}
-		else if (opcode == 2)
-		{
-			def.name = stream.readString();
-		}
-		else if (opcode == 12)
-		{
-			def.size = stream.readUnsignedByte();
-		}
-		else if (opcode == 13)
-		{
-			def.standingAnimation = stream.readUnsignedShort();
-		}
-		else if (opcode == 14)
-		{
-			def.walkingAnimation = stream.readUnsignedShort();
-		}
-		else if (opcode == 15)
-		{
-			def.idleRotateLeftAnimation = stream.readUnsignedShort();
-		}
-		else if (opcode == 16)
-		{
-			def.idleRotateRightAnimation = stream.readUnsignedShort();
-		}
-		else if (opcode == 17)
-		{
-			def.walkingAnimation = stream.readUnsignedShort();
-			def.rotate180Animation = stream.readUnsignedShort();
-			def.rotateLeftAnimation = stream.readUnsignedShort();
-			def.rotateRightAnimation = stream.readUnsignedShort();
-		}
-		else if (opcode == 18)
-		{
-			def.category = stream.readUnsignedShort();
-		}
-		else if (opcode >= 30 && opcode < 35)
-		{
-			entityOpsLoader.decodeOp(def.ops, stream, opcode - 30);
-		}
-		else if (opcode == 40)
-		{
-			length = stream.readUnsignedByte();
-			def.recolorToFind = new short[length];
-			def.recolorToReplace = new short[length];
-
-			for (index = 0; index < length; ++index)
-			{
-				def.recolorToFind[index] = (short) stream.readUnsignedShort();
-				def.recolorToReplace[index] = (short) stream.readUnsignedShort();
-			}
-
-		}
-		else if (opcode == 41)
-		{
-			length = stream.readUnsignedByte();
-			def.retextureToFind = new short[length];
-			def.retextureToReplace = new short[length];
-
-			for (index = 0; index < length; ++index)
-			{
-				def.retextureToFind[index] = (short) stream.readUnsignedShort();
-				def.retextureToReplace[index] = (short) stream.readUnsignedShort();
-			}
-		}
-		else if (opcode == 42)
-		{
-			def.fullRecolor = (short) stream.readUnsignedShort();
-		}
-		else if (opcode == 60)
-		{
-			length = stream.readUnsignedByte();
-			def.chatheadModels = new int[length];
-
-			for (index = 0; index < length; ++index)
-			{
-				def.chatheadModels[index] = stream.readUnsignedShort();
-			}
-		}
-		else if (opcode == 61)
-		{
-			length = stream.readUnsignedByte();
-			def.models = new int[length];
-
-			for (index = 0; index < length; ++index)
-			{
-				def.models[index] = stream.readInt();
-			}
-		}
-		else if (opcode == 62)
-		{
-			length = stream.readUnsignedByte();
-			def.chatheadModels = new int[length];
-
-			for (index = 0; index < length; ++index)
-			{
-				def.chatheadModels[index] = stream.readInt();
-			}
-		}
-		else if (opcode == 74)
-		{
-			def.stats[0] = stream.readUnsignedShort();
-		}
-		else if (opcode == 75)
-		{
-			def.stats[1] = stream.readUnsignedShort();
-		}
-		else if (opcode == 76)
-		{
-			def.stats[2] = stream.readUnsignedShort();
-		}
-		else if (opcode == 77)
-		{
-			def.stats[3] = stream.readUnsignedShort();
-		}
-		else if (opcode == 78)
-		{
-			def.stats[4] = stream.readUnsignedShort();
-		}
-		else if (opcode == 79)
-		{
-			def.stats[5] = stream.readUnsignedShort();
-		}
-		else if (opcode == 93)
-		{
-			def.isMinimapVisible = false;
-		}
-		else if (opcode == 95)
-		{
-			def.combatLevel = stream.readUnsignedShort();
-		}
-		else if (opcode == 97)
-		{
-			def.widthScale = stream.readUnsignedShort();
-		}
-		else if (opcode == 98)
-		{
-			def.heightScale = stream.readUnsignedShort();
-		}
-		else if (opcode == 99)
-		{
-			def.renderPriority = 1;
-		}
-		else if (opcode == 100)
-		{
-			def.ambient = stream.readByte();
-		}
-		else if (opcode == 101)
-		{
-			def.contrast = stream.readByte();
-		}
-		else if (opcode == 102)
-		{
-			if (!rev210HeadIcons)
-			{
-				def.headIconArchiveIds = new int[]{defaultHeadIconArchive};
-				def.headIconSpriteIndex = new short[]{(short) stream.readUnsignedShort()};
-			}
-			else
-			{
-				int bitfield = stream.readUnsignedByte();
-				int len = 0;
-				for (int var5 = bitfield; var5 != 0; var5 >>= 1)
-				{
-					++len;
-				}
-
-				def.headIconArchiveIds = new int[len];
-				def.headIconSpriteIndex = new short[len];
-
-				for (int i = 0; i < len; i++)
-				{
-					if ((bitfield & 1 << i) == 0)
-					{
-						def.headIconArchiveIds[i] = -1;
-						def.headIconSpriteIndex[i] = -1;
-					}
-					else
-					{
-						def.headIconArchiveIds[i] = stream.readBigSmart2();
-						def.headIconSpriteIndex[i] = (short) stream.readUnsignedShortSmartMinusOne();
-					}
-				}
-			}
-		}
-		else if (opcode == 103)
-		{
-			def.rotationSpeed = stream.readUnsignedShort();
-		}
-		else if (opcode == 106)
-		{
-			def.varbitId = stream.readUnsignedShort();
-			if (def.varbitId == 65535)
-			{
-				def.varbitId = -1;
-			}
-
-			def.varpIndex = stream.readUnsignedShort();
-			if (def.varpIndex == 65535)
-			{
-				def.varpIndex = -1;
-			}
-
-			length = stream.readUnsignedByte();
-			def.configs = new int[length + 2];
-
-			for (index = 0; index <= length; ++index)
-			{
-				def.configs[index] = stream.readUnsignedShort();
-				if (def.configs[index] == '\uffff')
-				{
-					def.configs[index] = -1;
-				}
-			}
-
-			def.configs[length + 1] = -1;
-
-		}
-		else if (opcode == 107)
-		{
-			def.isInteractable = false;
-		}
-		else if (opcode == 109)
-		{
-			def.rotationFlag = false;
-		}
-		else if (opcode == 111 && !rev233)
-		{
-			// removed in 220
-			def.isFollower = true;
-			def.lowPriorityFollowerOps = true;
-		}
-		else if (opcode == 111 && rev233)
-		{
-			def.renderPriority = 2;
-		}
-		else if (opcode == 114)
-		{
-			def.runAnimation = stream.readUnsignedShort();
-		}
-		else if (opcode == 115)
-		{
-			def.runAnimation = stream.readUnsignedShort();
-			def.runRotate180Animation = stream.readUnsignedShort();
-			def.runRotateLeftAnimation = stream.readUnsignedShort();
-			def.runRotateRightAnimation = stream.readUnsignedShort();
-		}
-		else if (opcode == 116)
-		{
-			def.crawlAnimation = stream.readUnsignedShort();
-		}
-		else if (opcode == 117)
-		{
-			def.crawlAnimation = stream.readUnsignedShort();
-			def.crawlRotate180Animation = stream.readUnsignedShort();
-			def.crawlRotateLeftAnimation = stream.readUnsignedShort();
-			def.crawlRotateRightAnimation = stream.readUnsignedShort();
-		}
-		else if (opcode == 118)
-		{
-			def.varbitId = stream.readUnsignedShort();
-			if (def.varbitId == 65535)
-			{
-				def.varbitId = -1;
-			}
-
-			def.varpIndex = stream.readUnsignedShort();
-			if (def.varpIndex == 65535)
-			{
-				def.varpIndex = -1;
-			}
-
-			int var = stream.readUnsignedShort();
-			if (var == 0xFFFF)
-			{
-				var = -1;
-			}
-
-			length = stream.readUnsignedByte();
-			def.configs = new int[length + 2];
-
-			for (index = 0; index <= length; ++index)
-			{
-				def.configs[index] = stream.readUnsignedShort();
-				if (def.configs[index] == '\uffff')
-				{
-					def.configs[index] = -1;
-				}
-			}
-
-			def.configs[length + 1] = var;
-		}
-		else if (opcode == 122)
-		{
-			def.isFollower = true;
-		}
-		else if (opcode == 123)
-		{
-			def.lowPriorityFollowerOps = true;
-		}
-		else if (opcode == 124)
-		{
-			def.height = stream.readUnsignedShort();
-		}
-		else if (opcode == 126)
-		{
-			def.footprintSize = stream.readUnsignedShort();
-		}
-		else if (opcode == 129)
-		{
-			def.unknown1 = true;
-		}
-		else if (opcode == 130)
-		{
-			def.idleAnimRestart = true;
-		}
-		else if (opcode == 145)
-		{
-			def.canHideForOverlap = true;
-		}
-		else if (opcode == 146)
-		{
-			def.overlapTintHSL = stream.readUnsignedShort();
-		}
-		else if (opcode == 147)
-		{
-			def.zbuf = false;
-		}
-		else if (opcode == 249)
-		{
-			def.params = stream.readParams();
-		}
-		else if (opcode == 251)
-		{
-			entityOpsLoader.decodeSubOp(def.ops, stream);
-		}
-		else if (opcode == 252)
-		{
-			entityOpsLoader.decodeConditionalOp(def.ops, stream);
-		}
-		else if (opcode == 253)
-		{
-			entityOpsLoader.decodeConditionalSubOp(def.ops, stream);
-		}
-		else
-		{
-			log.warn("Unrecognized opcode {}", opcode);
-		}
-	}
+                // Skip attributes supplied by the client or unused by playback.
+                case 1: case 60: in.skip(2 * in.readUnsignedByte()); break;
+                case 40: case 61: case 62: in.skip(4 * in.readUnsignedByte()); break;
+                case 2: case 30: case 31: case 32: case 33: case 34: in.readString(); break;
+                case 12: in.skip(1); break;
+                case 15: case 16: case 18: case 42:
+                case 74: case 75: case 76: case 77: case 78: case 79:
+                case 95: case 97: case 98: case 103: case 116: case 124: case 126: case 146:
+                    in.skip(2);
+                    break;
+                case 93: case 99: case 107: case 109: case 111: case 122: case 123:
+                case 129: case 130: case 145: case 147:
+                    break; // flags
+                case 102:
+                    if (!modernIcons)
+                    {
+                        in.skip(2);
+                        break;
+                    }
+                    for (int icons = Integer.bitCount(in.readUnsignedByte()); icons > 0; icons--)
+                    {
+                        in.readBigSmart2();
+                        in.readUnsignedShortSmartMinusOne();
+                    }
+                    break;
+                case 106: case 118:
+                    in.skip(op == 118 ? 6 : 4); // varbit, varp and optional fallback
+                    in.skip(2 * (1 + in.readUnsignedByte()));
+                    break;
+                case 117: in.skip(8); break;
+                case 249: in.skipParams(); break;
+                case 251: case 252: case 253:
+                    in.skipOp(op - 251);
+                    break;
+                default:
+                    // SceneModels falls back to NPCComposition on unsupported cache formats.
+                    throw new IllegalArgumentException("NPC " + id + " opcode " + op);
+            }
+        }
+    }
 }

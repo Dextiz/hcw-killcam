@@ -24,22 +24,12 @@
  */
 package se.sandr.killcam.cache.io;
 
-import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.util.HashMap;
-import java.util.Map;
+import java.nio.charset.Charset;
 
-public class InputStream extends java.io.InputStream
+public final class InputStream
 {
-	private static final char[] CHARACTERS = new char[]
-		{
-			'\u20ac', '\u0000', '\u201a', '\u0192', '\u201e', '\u2026',
-			'\u2020', '\u2021', '\u02c6', '\u2030', '\u0160', '\u2039',
-			'\u0152', '\u0000', '\u017d', '\u0000', '\u0000', '\u2018',
-			'\u2019', '\u201c', '\u201d', '\u2022', '\u2013', '\u2014',
-			'\u02dc', '\u2122', '\u0161', '\u203a', '\u0153', '\u0000',
-			'\u017e', '\u0178'
-		};
+	private static final Charset CP1252 = Charset.forName("windows-1252");
 
 	private final ByteBuffer buffer;
 
@@ -48,58 +38,14 @@ public class InputStream extends java.io.InputStream
 		this.buffer = ByteBuffer.wrap(buffer);
 	}
 
-	public byte[] getArray()
-	{
-		assert buffer.hasArray();
-		return buffer.array();
-	}
-
-	@Override
-	public String toString()
-	{
-		return "InputStream{" + "buffer=" + buffer + '}';
-	}
-
 	public void skip(int length)
 	{
-		int pos = buffer.position();
-		pos += length;
-		buffer.position(pos);
-	}
-
-	public void setOffset(int offset)
-	{
-		buffer.position(offset);
-	}
-
-	public int getOffset()
-	{
-		return buffer.position();
-	}
-
-	public int getLength()
-	{
-		return buffer.limit();
-	}
-
-	public int remaining()
-	{
-		return buffer.remaining();
+		buffer.position(buffer.position() + length);
 	}
 
 	public byte readByte()
 	{
 		return buffer.get();
-	}
-
-	public void readBytes(byte[] buffer, int off, int len)
-	{
-		this.buffer.get(buffer, off, len);
-	}
-
-	public void readBytes(byte[] buffer)
-	{
-		this.buffer.get(buffer);
 	}
 
 	public int readUnsignedByte()
@@ -122,35 +68,14 @@ public class InputStream extends java.io.InputStream
 		return (this.readUnsignedByte() << 16) + (this.readUnsignedByte() << 8) + this.readUnsignedByte();
 	}
 
-	public int readSigned24BitInt()
-	{
-		int i = readUnsigned24BitInt();
-		if (i > 8388607)
-		{
-			i -= 16777216;
-		}
-
-		return i;
-	}
-
 	public int readInt()
 	{
 		return buffer.getInt();
 	}
 
-	public long readLong()
-	{
-		return buffer.getLong();
-	}
-
 	public byte peek()
 	{
 		return buffer.get(buffer.position());
-	}
-
-	public int readBigSmart()
-	{
-		return peek() >= 0 ? (this.readUnsignedShort() & 0xFFFF) : (this.readInt() & Integer.MAX_VALUE);
 	}
 
 	public int readBigSmart2()
@@ -161,12 +86,6 @@ public class InputStream extends java.io.InputStream
 		}
 		int value = readUnsignedShort();
 		return value == 32767 ? -1 : value;
-	}
-
-	public int readShortSmart()
-	{
-		int peek = this.peek() & 0xFF;
-		return peek < 128 ? this.readUnsignedByte() - 64 : this.readUnsignedShort() - 0xc000;
 	}
 
 	public int readUnsignedShortSmartMinusOne()
@@ -195,126 +114,39 @@ public class InputStream extends java.io.InputStream
 		return var1;
 	}
 
+
 	public String readString()
 	{
-		StringBuilder sb = new StringBuilder();
-
-		for (; ; )
+		int start = buffer.position();
+		while (buffer.get() != 0)
 		{
-			int ch = this.readUnsignedByte();
-
-			if (ch == 0)
-			{
-				break;
-			}
-
-			if (ch >= 128 && ch < 160)
-			{
-				char var7 = CHARACTERS[ch - 128];
-				if (0 == var7)
-				{
-					var7 = '?';
-				}
-
-				ch = var7;
-			}
-
-			sb.append((char) ch);
+			// Cache strings are zero terminated.
 		}
-		return sb.toString();
+		return new String(buffer.array(), start, buffer.position() - start - 1, CP1252)
+			.replace('\uFFFD', '?');
 	}
 
 	public String readString2()
 	{
-		if (this.readByte() != 0)
-		{
-			throw new IllegalStateException("Invalid jstr2");
-		}
-		else
-		{
-			return readString();
-		}
+		if (readByte() != 0) throw new IllegalStateException("Invalid jstr2");
+		return readString();
 	}
 
-	public String readStringOrNull()
+	// Sub-operation, conditional operation or conditional sub-operation, then text.
+	public void skipOp(int kind)
 	{
-		if (this.peek() != 0)
+		skip(kind == 0 ? 2 : kind == 1 ? 13 : 15);
+		readString();
+	}
+
+	public void skipParams()
+	{
+		for (int left = readUnsignedByte(); left > 0; left--)
 		{
-			return readString();
+			int type = readUnsignedByte();
+			skip(3); // parameter id
+			if (type == 1) readString();
+			else skip(type == 2 ? 8 : 4);
 		}
-		else
-		{
-			this.readByte(); // discard
-			return null;
-		}
-	}
-
-	public int readVarInt()
-	{
-		byte var1 = this.readByte();
-
-		int var2;
-		for (var2 = 0; var1 < 0; var1 = this.readByte())
-		{
-			var2 = (var2 | var1 & 127) << 7;
-		}
-
-		return var2 | var1;
-	}
-
-	public int readVarInt2()
-	{
-		int value = 0;
-		int bits = 0;
-		int read;
-		do
-		{
-			read = readUnsignedByte();
-			value |= (read & 0x7F) << bits;
-			bits += 7;
-		} while (read > 127);
-		return value;
-	}
-
-	public Map<Integer, Object> readParams()
-	{
-		var out = new HashMap<Integer, Object>();
-		int size = this.readUnsignedByte();
-
-		for (int i = 0; i < size; ++i)
-		{
-			int var4 = this.readUnsignedByte();
-			int paramID = this.readUnsigned24BitInt();
-			Object value;
-			if (var4 == 1)
-			{
-				value = this.readString();
-			}
-			else if (var4 == 2)
-			{
-				value = this.readLong();
-			}
-			else
-			{
-				value = this.readInt();
-			}
-
-			out.put(paramID, value);
-		}
-
-		return out;
-	}
-
-	public byte[] getRemaining()
-	{
-		byte[] b = new byte[buffer.remaining()];
-		buffer.get(b);
-		return b;
-	}
-
-	@Override
-	public int read() throws IOException
-	{
-		return this.readUnsignedByte();
 	}
 }

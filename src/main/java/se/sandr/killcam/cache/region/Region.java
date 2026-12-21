@@ -37,7 +37,6 @@ public class Region
 	public static final int Y = 64;
 	public static final int Z = 4;
 
-	private final int regionID;
 	private final int baseX;
 	private final int baseY;
 
@@ -52,14 +51,11 @@ public class Region
 
 	public Region(int id)
 	{
-		this.regionID = id;
-		this.baseX = ((id >> 8) & 0xFF) << 6; // local coords are in bottom 6 bits (64*64)
-		this.baseY = (id & 0xFF) << 6;
+		this(id >> 8 & 255, id & 255);
 	}
 
 	public Region(int x, int y)
 	{
-		this.regionID = x << 8 | y;
 		this.baseX = x << 6;
 		this.baseY = y << 6;
 	}
@@ -75,35 +71,17 @@ public class Region
 				{
 					Tile tile = tiles[z][x][y];
 
+					int below = z == 0 ? 0 : tileHeights[z - 1][x][y];
+					int height;
 					if (tile.height == null)
 					{
-						if (z == 0)
-						{
-							tileHeights[0][x][y] = -HeightCalc.calculate(baseX + x + 0xe3b7b, baseY + y + 0x87cce) * 8;
-						}
-						else
-						{
-							tileHeights[z][x][y] = tileHeights[z - 1][x][y] - 240;
-						}
+						height = z == 0 ? HeightCalc.calculate(baseX + x + 0xe3b7b, baseY + y + 0x87cce) : 30;
 					}
 					else
 					{
-						int height = tile.getHeight();
-						if (height == 1)
-						{
-							height = 0;
-						}
-
-						if (z == 0)
-						{
-							tileHeights[0][x][y] = -height * 8;
-						}
-						else
-						{
-							tileHeights[z][x][y] = tileHeights[z - 1][x][y] - height * 8;
-						}
+						height = tile.height == 1 ? 0 : tile.height;
 					}
-
+					tileHeights[z][x][y] = below - height * 8;
 					overlayIds[z][x][y] = tile.getOverlayId();
 					overlayPaths[z][x][y] = tile.getOverlayPath();
 					overlayRotations[z][x][y] = tile.getOverlayRotation();
@@ -120,26 +98,11 @@ public class Region
 		for (Location loc : locs.getLocations())
 		{
 			Location newLoc = new Location(loc.getId(), loc.getType(), loc.getOrientation(),
-				new Position(getBaseX() + loc.getPosition().getX(),
-					getBaseY() + loc.getPosition().getY(),
+				new Position(baseX + loc.getPosition().getX(),
+					baseY + loc.getPosition().getY(),
 					loc.getPosition().getZ()));
 			locations.add(newLoc);
 		}
-	}
-
-	public int getRegionID()
-	{
-		return regionID;
-	}
-
-	public int getBaseX()
-	{
-		return baseX;
-	}
-
-	public int getBaseY()
-	{
-		return baseY;
 	}
 
 	public int getTileHeight(int z, int x, int y)
@@ -175,15 +138,5 @@ public class Region
 	public List<Location> getLocations()
 	{
 		return locations;
-	}
-
-	public int getRegionX()
-	{
-		return baseX >> 6;
-	}
-
-	public int getRegionY()
-	{
-		return baseY >> 6;
 	}
 }

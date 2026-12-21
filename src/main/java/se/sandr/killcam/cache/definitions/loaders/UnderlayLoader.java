@@ -26,37 +26,18 @@ package se.sandr.killcam.cache.definitions.loaders;
 
 import se.sandr.killcam.cache.definitions.UnderlayDefinition;
 import se.sandr.killcam.cache.io.InputStream;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 public class UnderlayLoader
 {
-	private static final Logger logger = LoggerFactory.getLogger(UnderlayLoader.class);
-
 	public UnderlayDefinition load(int id, byte[] b)
 	{
 		UnderlayDefinition def = new UnderlayDefinition();
 		InputStream is = new InputStream(b);
 
-		def.setId(id);
-
-		for (;;)
+		for (int opcode; (opcode = is.readUnsignedByte()) != 0;)
 		{
-			int opcode = is.readUnsignedByte();
-			if (opcode == 0)
-			{
-				break;
-			}
-
-			if (opcode == 1)
-			{
-				int color = is.readUnsigned24BitInt();
-				def.setColor(color);
-			}
+			if (opcode == 1) def.setColor(is.readUnsigned24BitInt());
 		}
-
-		def.calculateHsl();
-
 		return def;
 	}
 }

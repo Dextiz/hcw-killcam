@@ -37,7 +37,6 @@ public class HitSplatDefinition
 	private int fontType = -1;
 	private int backgroundSprite = -1;
 	private int varpID = -1;
-	private int useDamage = -1;
 	private int textColor = 0xFFFFFF;
 	private int displayCycles = 70;
 	private int[] multihitsplats;

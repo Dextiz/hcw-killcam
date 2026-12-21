@@ -34,8 +34,6 @@ public class LocationsLoader
 	public LocationsDefinition load(int regionX, int regionY, byte[] b)
 	{
 		LocationsDefinition loc = new LocationsDefinition();
-		loc.setRegionX(regionX);
-		loc.setRegionY(regionY);
 		loadLocations(loc, b);
 		return loc;
 	}

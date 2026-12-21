@@ -29,95 +29,33 @@ import se.sandr.killcam.cache.io.InputStream;
 
 public class SpotAnimLoader
 {
-	public SpotAnimDefinition load(int id, byte[] b)
+	public SpotAnimDefinition load(int id, byte[] data)
 	{
+		InputStream in = new InputStream(data);
 		SpotAnimDefinition def = new SpotAnimDefinition();
-		InputStream is = new InputStream(b);
 		def.id = id;
-
-		while (true)
+		for (int op; (op = in.readUnsignedByte()) != 0;)
 		{
-			int opcode = is.readUnsignedByte();
-			if (opcode == 0)
+			switch (op)
 			{
-				break;
+				case 1: def.modelId = in.readUnsignedShort(); break;
+				case 2: def.animationId = in.readUnsignedShort(); break;
+				case 3: def.modelId = in.readInt(); break;
+				case 4: def.resizeX = in.readUnsignedShort(); break;
+				case 5: def.resizeY = in.readUnsignedShort(); break;
+				case 6: def.rotaton = in.readUnsignedShort(); break;
+				case 7: def.ambient = in.readUnsignedByte(); break;
+				case 8: def.contrast = in.readUnsignedByte(); break;
+				case 9: in.readString(); break;
+				case 40:
+				case 41:
+					int count = in.readUnsignedByte();
+					if (op == 40) KitLoader.readPairs(in, def.recolorToFind = new short[count], def.recolorToReplace = new short[count]);
+					else KitLoader.readPairs(in, def.textureToFind = new short[count], def.textureToReplace = new short[count]);
+					break;
+				case 42: in.readShort(); break;
 			}
-
-			this.decodeValues(opcode, def, is);
 		}
-
 		return def;
-	}
-
-	private void decodeValues(int opcode, SpotAnimDefinition def, InputStream stream)
-	{
-		if (opcode == 1)
-		{
-			def.modelId = stream.readUnsignedShort();
-		}
-		else if (opcode == 2)
-		{
-			def.animationId = stream.readUnsignedShort();
-		}
-		else if (opcode == 3)
-		{
-			def.modelId = stream.readInt();
-		}
-		else if (opcode == 4)
-		{
-			def.resizeX = stream.readUnsignedShort();
-		}
-		else if (opcode == 5)
-		{
-			def.resizeY = stream.readUnsignedShort();
-		}
-		else if (opcode == 6)
-		{
-			def.rotaton = stream.readUnsignedShort();
-		}
-		else if (opcode == 7)
-		{
-			def.ambient = stream.readUnsignedByte();
-		}
-		else if (opcode == 8)
-		{
-			def.contrast = stream.readUnsignedByte();
-		}
-		else if (opcode == 9)
-		{
-			def.debugName = stream.readString();
-		}
-		else if (opcode == 10)
-		{
-			def.clickable = false;
-		}
-		else if (opcode == 40)
-		{
-			int var3 = stream.readUnsignedByte();
-			def.recolorToFind = new short[var3];
-			def.recolorToReplace = new short[var3];
-
-			for (int var4 = 0; var4 < var3; ++var4)
-			{
-				def.recolorToFind[var4] = (short) stream.readUnsignedShort();
-				def.recolorToReplace[var4] = (short) stream.readUnsignedShort();
-			}
-		}
-		else if (opcode == 41)
-		{
-			int var3 = stream.readUnsignedByte();
-			def.textureToFind = new short[var3];
-			def.textureToReplace = new short[var3];
-
-			for (int var4 = 0; var4 < var3; ++var4)
-			{
-				def.textureToFind[var4] = (short) stream.readUnsignedShort();
-				def.textureToReplace[var4] = (short) stream.readUnsignedShort();
-			}
-		}
-		else if (opcode == 42)
-		{
-			def.fullRecolor = (short) stream.readUnsignedShort();
-		}
 	}
 }

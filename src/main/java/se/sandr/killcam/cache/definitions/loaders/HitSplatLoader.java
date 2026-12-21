@@ -76,7 +76,7 @@ public class HitSplatLoader
 					def.setFadeStartCycle(0);
 					break;
 				case 12:
-					def.setUseDamage(stream.readUnsignedByte());
+					stream.readUnsignedByte();
 					break;
 				case 13:
 					def.setTextOffsetY(stream.readShort());
@@ -86,48 +86,22 @@ public class HitSplatLoader
 					break;
 				case 17:
 				case 18:
-					int varbitId = stream.readUnsignedShort();
-
-					if (varbitId == 0xFFFF)
-					{
-						varbitId = -1;
-					}
-					def.setVarbitID(varbitId);
-
-					int varp = stream.readUnsignedShort();
-					if (varp == 0xFFFF)
-					{
-						varp = -1;
-					}
-					def.setVarpID(varp);
-
-					int id = -1;
-					if (opcode == 18)
-					{
-						id = stream.readUnsignedShort();
-						if (id == 0xFFFF)
-						{
-							id = -1;
-						}
-					}
-
-					int length = stream.readUnsignedByte();
-					int[] multihitsplats = new int[length + 2];
-
-					for (int i = 0; i <= length; i++)
-					{
-						multihitsplats[i] = stream.readUnsignedShort();
-						if (multihitsplats[i] == 0xFFFF)
-						{
-							multihitsplats[i] = -1;
-						}
-					}
-
-					multihitsplats[length + 1] = id;
-
-					def.setMultihitsplats(multihitsplats);
+					def.setVarbitID(readId(stream));
+					def.setVarpID(readId(stream));
+					int fallback = opcode == 18 ? readId(stream) : -1;
+					int count = stream.readUnsignedByte() + 1;
+					int[] variants = new int[count + 1];
+					for (int i = 0; i < count; i++) variants[i] = readId(stream);
+					variants[count] = fallback;
+					def.setMultihitsplats(variants);
 					break;
 			}
 		}
+	}
+
+	private static int readId(InputStream stream)
+	{
+		int id = stream.readUnsignedShort();
+		return id == 65535 ? -1 : id;
 	}
 }
