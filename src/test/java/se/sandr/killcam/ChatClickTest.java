@@ -70,6 +70,7 @@ public class ChatClickTest {
     private int rows;
     private int textSlot;
     private boolean hidden, withSender, formatted;
+    private String timestamp = "[17:42:11] ";
     private String rendered;
     private final Map<Integer, ChatLineBuffer> messages = new HashMap<>();
     private final EventBus events = new EventBus(error -> { throw new AssertionError(error); });
@@ -127,7 +128,7 @@ public class ChatClickTest {
         case "getBounds": return new Rectangle(3, 10, 497, 28);
         case "getText":
           if (rendered != null) return rendered;
-          return "[17:42:11] " + (formatted ? text.replace(' ', '\u00a0') : text);
+          return timestamp + (formatted ? text.replace(' ', '\u00a0') : text);
         default: throw new AssertionError(method.getName());
       }
     });
@@ -196,6 +197,7 @@ public class ChatClickTest {
   @Test public void clickWorksWithNonBreakingSpacesOnBothLinesOfAWrappedAnnouncement() throws Exception {
     var box = new ChatBox();
     box.formatted = true;
+    box.timestamp = "<col=aaaaaa>[2026-12-21 05:42:11 PM]</col>\u00a0";
     clickReceivedReplay(true, false, box);
   }
 

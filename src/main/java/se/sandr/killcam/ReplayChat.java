@@ -3,15 +3,22 @@ package se.sandr.killcam;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import net.runelite.api.ChatMessageType;
 import net.runelite.api.Client;
 import net.runelite.api.MessageNode;
+import net.runelite.client.util.Text;
 
 /** Client thread only. One row can receive the public notice and the play link in either order. */
 final class ReplayChat {
   private static final long MATCH_WINDOW = 90_000;
   private static final int CAP = 100;
   private static final String PLAY = " <col=0088cc>Click to play</col>";
+  // RuneLite can prepend a date and a 12-hour clock to the widget only.
+  // Keep this separate from parsing game announcements for the relay.
+  private static final Pattern DISPLAY_TIME = Pattern.compile(
+      "^\\[?(?:\\d{1,4}[-./]\\d{1,2}[-./]\\d{1,4} )?\\d{1,2}:\\d{2}(?::\\d{2})?(?: ?[ap]m)?\\]? +",
+      Pattern.CASE_INSENSITIVE);
   private final Deque<Row> rows = new ArrayDeque<>();
 
   // Keep the chat node identity and replay ID, never the replay bytes.
@@ -134,7 +141,9 @@ final class ReplayChat {
 
   UUID match(String rendered, long now) {
     if (rows.isEmpty() || rendered == null || !rendered.contains("Click")) return null;
-    String plain = DeathBroadcast.plain(rendered);
+    String text = Text.removeTags(rendered).replace('\u00a0', ' ').strip();
+    String plain = DISPLAY_TIME.matcher(text).replaceFirst("");
+    if (plain.startsWith("@")) plain = DeathBroadcast.plain(plain);
     if (!plain.endsWith("Click to play")) return null;
     for (Row row : rows) {
       if (row.id == null || row.expires <= now || !row.plain.equals(plain) || row.node.getId() != row.nodeId) continue;

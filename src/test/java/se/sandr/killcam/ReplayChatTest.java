@@ -159,6 +159,23 @@ public class ReplayChatTest {
     assertNull(chat.match(link, 3000));
   }
 
+  @Test public void customTimestampsKeepTheExactLinkAndRejectOtherPrefixes() {
+    var first = entry(1200,false);
+    var second = entry(105000,false);
+    chat.ready(client,first);
+    chat.ready(client,second);
+    String link = log.get(1).value;
+    for (String time : new String[]{"[5:42 PM]", "05:42:11 am", "[2026-12-21 17:42]",
+        "<col=aaaaaa>[12/21/2026 05:42:11 PM]</col>"}) {
+      assertEquals(first.id, chat.match(time + " " + log.get(0).value, 106000));
+      assertEquals(second.id, chat.match(time + "\u00a0" + link, 106000));
+    }
+    for (String prefix : new String[]{"Someone: ", "[5:42 PM] Someone: ", "[2026-12-21 17:42] [Clan] "})
+      assertNull(chat.match(prefix + link, 106000));
+    log.get(1).id++;
+    assertNull(chat.match("[5:42 PM] " + link, 106000));
+  }
+
   @Test public void burstOfDuplicatesForBothPerspectivesLeavesOneClickableRow() {
     var first = entry(5000, false);
     for (int i=0; i<100; i++) {

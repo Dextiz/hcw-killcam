@@ -15,7 +15,7 @@ final class ReplayCasts {
   static boolean casting(int id) {
     return group(id, SpotanimID.WINDSTRIKE_CASTING, SpotanimID.FIRESTRIKE_CASTING)
         || group(id, SpotanimID.WINDBOLT_CASTING, SpotanimID.EARTHBLAST_CASTING)
-        || group(id, SpotanimID.FIREWAVE_CASTING, SpotanimID.EARTHWAVE_CASTING)
+        || wave(id)
         || group(id, SpotanimID.WINDSURGE_CASTING, SpotanimID.FIRESURGE_CASTING)
         || id >= SpotanimID.WINDSURGE_CASTING_FAST && id <= SpotanimID.FIRESURGE_CASTING_FAST
         || ReplayTrident.cast(id) != null;
@@ -31,6 +31,10 @@ final class ReplayCasts {
 
   private static boolean group(int id, int first, int last) {
     return id >= first && id <= last && (id - first) % 3 == 0;
+  }
+
+  private static boolean wave(int id) {
+    return group(id, SpotanimID.FIREWAVE_CASTING, SpotanimID.EARTHWAVE_CASTING);
   }
 
   static boolean at(Impact effect, ActorData actor) {
@@ -58,7 +62,7 @@ final class ReplayCasts {
       case AnimationID.HUMAN_CASTWAVE_STAFF_WALKMERGE:
         // A trident continues to animate after release. Sampling can skip frame 3.
         if (ReplayTrident.cast(cast.id) != null) return cast.frame >= 3 && cast.frame <= 5;
-        return cast.id >= SpotanimID.FIREWAVE_CASTING && cast.id <= SpotanimID.EARTHWAVE_CASTING && cast.frame == 13;
+        return wave(cast.id) && cast.frame == 13;
       case AnimationID.HUMAN_CAST_SURGE:
       case AnimationID.HUMAN_CAST_SURGE_WALKMERGE:
       case AnimationID.HUMAN_CAST_SURGE_FAST:
@@ -187,6 +191,17 @@ final class ReplayCasts {
     return false;
   }
 
+  // Arena snapshots can skip a target switch and back between release and impact.
+  private static boolean sameNpc(ReplayClip clip, int start, int end, int id) {
+    for (int i = clip.frameAt(start) + 1; i < clip.frames.size(); i++) {
+      var frame = clip.frames.get(i);
+      if (frame.time > end) break;
+      var npc = frame.state.npc;
+      if (!frame.state.visible || npc == null || ReplayImpacts.identity(npc) != id) return false;
+    }
+    return true;
+  }
+
   private static Path match(ReplayClip clip, ActorData caster, Impact cast, int start) {
     int scene = clip.sceneAt(start);
     int until = Math.min(clip.duration, start + (ReplayTrident.cast(cast.id) == null ? 1800 : 2100));
@@ -194,23 +209,32 @@ final class ReplayCasts {
     Path match = null;
     if (npc != null && facing(caster, npc.actor)) {
       int id = ReplayImpacts.identity(npc);
+      // A distant wave can arrive one game tick later. Only accept a single fresh
+      // impact of the right element on the original NPC during that extra tick.
+      int range = Math.max(Math.abs(npc.actor.x - caster.x), Math.abs(npc.actor.y - caster.y));
+      int npcUntil = wave(cast.id) && range >= 8 ? Math.min(clip.duration, start + 2400) : until;
       ActorData previous = npc.actor;
       for (int i = clip.arena.frameAt(start) + 1; i < clip.arena.frames.size(); i++) {
         var f = clip.arena.frames.get(i);
-        if (f.time > until || clip.sceneAt(f.time) != scene) break;
+        if (f.time > npcUntil || clip.sceneAt(f.time) != scene) break;
         var state = clip.frames.get(clip.frameAt(f.time)).state;
         var target = state.npc;
         if (!state.visible || target == null || ReplayImpacts.identity(target) != id) break;
+        boolean late = f.time > until;
         for (Impact hit : f.snapshot.impacts) {
+          if (late && hit.id != cast.id + 2) continue;
           if (f.time - start >= 60 && impact(hit.id, hit.frame, cast) && at(hit, target.actor)
               && !continued(clip.arena.frames.get(i-1), previous, hit)) {
+            if (match != null || late && !sameNpc(clip, start, f.time, id)) return null;
             match = new Path(start, f.time, cast, id, -1, impactHeight(cast, hit.id, hit.height));
-            break;
+            if (!late) break;
           }
         }
-        if (match != null) break;
+        if (match != null && !late) break;
         previous = target.actor;
       }
+      // Also check for a competing player target before accepting a late NPC hit.
+      if (match != null && match.end > until) until = npcUntil;
     }
     int first = clip.crowd.frameAt(start);
     if (first < 0 || clip.sceneAt(clip.crowd.frames.get(first).time) != scene) return match;

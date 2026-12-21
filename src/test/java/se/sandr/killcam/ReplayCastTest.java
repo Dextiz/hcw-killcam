@@ -164,6 +164,98 @@ public class ReplayCastTest {
     assertTrue(ReplayCasts.recover(clip).isEmpty());
   }
 
+  private static ReplayClip wave(int distance) {
+    var clip = clip();
+    for (var frame : clip.frames) {
+      var actor = frame.state.actor;
+      actor.seq = AnimationID.HUMAN_CASTWAVE_STAFF_WALKMERGE;
+      actor.yaw = 0;
+      actor.motion = new MotionData(frame.time < 1400 ? 32 : 64,64,1210,3,true);
+      frame.state.npc.actor.x = X;
+      frame.state.npc.actor.y = Y - distance;
+    }
+    observe(clip,1300,new Impact(SpotanimID.FIREWAVE_CASTING,X*128+32,Y*128+64,92,13));
+    return clip;
+  }
+
+  private static void targetEffect(ReplayClip clip, int time, int spot, int frame) {
+    var actor = clip.frames.get(clip.frameAt(time)).state.npc.actor;
+    observe(clip,time,new Impact(spot,actor.x*128+64,actor.y*128+64,124,frame));
+  }
+
+  @Test public void distantWaveReachesOnlyItsOwnRecordedImpactFromTheMovingCastersHand() throws Exception {
+    var clip = wave(8);
+    targetEffect(clip,3500,SpotanimID.FIREWAVE_IMPACT,1);
+    targetEffect(clip,3600,SpotanimID.FIREWAVE_IMPACT,3);
+    observe(clip,4900,new Impact(SpotanimID.FIREWAVE_CASTING,X*128+64,Y*128+64,92,13));
+    targetEffect(clip,6900,SpotanimID.FIREWAVE_IMPACT,0);
+    var original = ReplayCodec.encode(clip);
+    var paths = ReplayCasts.recover(clip);
+    assertEquals(2,paths.size());
+    var scene = new ReplayScene(clip);
+    scene.prepareFlights();
+    assertTrue(Arrays.stream(scene.assets().effects).anyMatch(e -> e.spot == SpotanimID.FIREWAVE_TRAVEL));
+    for (int i = 0; i < paths.size(); i++) {
+      var shot = flight(clip,paths.get(i));
+      assertEquals(SpotanimID.FIREWAVE_TRAVEL,shot.spot);
+      assertEquals(i == 0 ? 1300 : 4900,shot.start);
+      assertEquals(i == 0 ? 3500 : 6900,shot.start + shot.duration);
+      assertEquals(X + (i == 0 ? .25 : .5) - clip.origin.x + ReplayGround.RADIUS,shot.at(0)[0],.001);
+      assertEquals(217,shot.at(0)[2],.01);
+      assertEquals(Y - 7.5 - clip.origin.y + ReplayGround.RADIUS,shot.at(shot.duration)[1],.001);
+      assertEquals(124,shot.at(shot.duration)[2],.01);
+    }
+    assertArrayEquals(original,ReplayCodec.encode(clip));
+    assertTrue(clip.frames.stream().allMatch(f -> f.state.shot == null && f.state.hit == null));
+    clip.crowd.shots.add(new ReplayCrowd.Shot(1200,SpotanimID.FIREWAVE_TRAVEL,100,2200,X,Y,X,Y-8).tracking(10));
+    var remaining = ReplayCasts.recover(clip);
+    assertEquals(1,remaining.size());
+    assertEquals(4900,remaining.get(0).start);
+  }
+
+  @Test public void lateWaveRequiresRangeSpecificImpactAndOneContinuousTarget() {
+    var near = wave(7);
+    targetEffect(near,3400,SpotanimID.FIREWAVE_IMPACT,1);
+    assertTrue(ReplayCasts.recover(near).isEmpty());
+    var clip = wave(9);
+    targetEffect(clip,3400,SPLASH,0);
+    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    targetEffect(clip,3400,SpotanimID.WATERWAVE_IMPACT,0);
+    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    targetEffect(clip,3400,SpotanimID.FIREWAVE_IMPACT,0);
+    clip.frames.get(clip.frameAt(2200)).state.npc.index++;
+    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    clip.frames.get(clip.frameAt(2200)).state.npc.index--;
+    targetEffect(clip,3500,SpotanimID.FIREWAVE_IMPACT,2);
+    targetEffect(clip,3650,SpotanimID.FIREWAVE_IMPACT,0);
+    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    var stale = wave(9);
+    targetEffect(stale,3800,SpotanimID.FIREWAVE_IMPACT,0);
+    assertTrue(ReplayCasts.recover(stale).isEmpty());
+  }
+
+  @Test public void lateWaveCannotDuplicateAnOutgoingShotOrSelectBetweenNpcAndPlayer() {
+    var clip = wave(8);
+    targetEffect(clip,3300,SpotanimID.FIREWAVE_IMPACT,0);
+    var state = clip.frames.get(clip.frameAt(1300)).state;
+    state.shot = new KillCamRuntime.ShotData();
+    state.shot.id = SpotanimID.FIREWAVE_TRAVEL;
+    state.shot.outgoing = true;
+    state.shot.duration = 2000;
+    state.shot.dy = -8;
+    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    state.shot = null;
+    var before = member(25,0,false);
+    var after = member(25,0,false);
+    before.actor.y = after.actor.y = Y-8;
+    after.actor.spots = new ReplayPrecision.Spot[]{new ReplayPrecision.Spot(SpotanimID.FIREWAVE_IMPACT,0,124)};
+    crowd(clip,1300,before);
+    crowd(clip,3300,after);
+    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    observe(clip,3300);
+    assertTrue(ReplayCasts.recover(clip).isEmpty());
+  }
+
   @Test public void mixedPrecisionUsesTheSameInterpolatedFacingForTheHandAndTheBolt() {
     var clip = clip();
     var current = clip.frames.get(clip.frameAt(1400));
