@@ -138,6 +138,52 @@ public class ReplayRosterTest {
     assertSame(full[51],marked[51]);
   }
 
+  @Test public void firstShotKeepsItsKeyAndStackedShootersNeedAnExplicitSource() {
+    List<Player> players = new ArrayList<>();
+    var view = stub(WorldView.class, method -> {
+      if (method.equals("players")) return stub(IndexedObjectSet.class, m -> players.iterator());
+      if (method.equals("npcs")) return stub(IndexedObjectSet.class, m -> List.of().iterator());
+      return null;
+    });
+    var look = stub(PlayerComposition.class, method -> {
+      if (method.equals("getEquipmentIds")) return new int[12];
+      if (method.equals("getColors")) return new int[5];
+      return null;
+    });
+    var origin = new WorldPoint(3200,3200,0);
+    for (int i = 0; i < 3; i++) {
+      int id = i;
+      players.add(stub(Player.class, method -> {
+        switch (method) {
+          case "getName": return "Test " + id;
+          case "getWorldView": return view;
+          case "getPlayerComposition": return look;
+          case "getWorldLocation": return id == 1 ? new WorldPoint(3201,3200,0) : origin;
+          case "getLocalLocation": return new LocalPoint((id == 1 ? 3201 : 3200)*128,3200*128,0);
+          case "getInteracting": return id == 1 ? null : players.get(0);
+          default: return null;
+        }
+      }));
+    }
+    Player local = players.remove(0), target = players.get(0);
+    var shot = stub(net.runelite.api.Projectile.class, method -> {
+      switch (method) {
+        case "getTargetActor": return target;
+        case "getSourcePoint": return origin;
+        case "getStartCycle": return 100;
+        case "getEndCycle": return 125;
+        case "getId": return 118;
+        default: return null;
+      }
+    });
+    var capture = new ReplayCrowdCapture();
+    var first = capture.shot(shot,local,100,local);
+    assertTrue(first.target >= 0);
+    capture.sample(local,null,1000,100);
+    assertEquals(first.target,capture.key(target));
+    assertNull(capture.shooter(shot,local));
+  }
+
   @Test public void changedEquipmentAndDyesNeverRewriteEarlierAppearances() {
     int[] equipment = new int[12];
     int[] colors = new int[5];

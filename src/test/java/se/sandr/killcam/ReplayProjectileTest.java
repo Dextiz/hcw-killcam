@@ -81,7 +81,7 @@ public class ReplayProjectileTest {
     assertNotNull(shot);
     assertTrue("Source-less orb discarded during public filtering", shot.npcShot);
     var clip = ownDeath();
-    var tracking = KillCamRuntime.playerShot(orb, local, 102, shot);
+    var tracking = KillCamRuntime.playerShot(orb, local, 102, shot, capture.shooter(orb,local));
     assertNotNull(tracking);
     assertEquals(6, tracking.dx);
     assertEquals(1, tracking.dy);
@@ -105,7 +105,7 @@ public class ReplayProjectileTest {
     var egg = projectile(SpotanimID.SNAKEBOSS_EGG, null, null, origin, to);
     var shot = capture.shot(egg, local, 97);
     assertNotNull("Missing tile-targeted projectile", shot);
-    assertNull(KillCamRuntime.playerShot(egg, local, 97, shot));
+    assertNull(KillCamRuntime.playerShot(egg, local, 97, shot, capture.shooter(egg, local)));
     assertTrue(shot.npcShot);
     assertEquals(to.getX(), shot.toX);
     assertEquals(to.getY(), shot.toY);
@@ -116,8 +116,8 @@ public class ReplayProjectileTest {
     var capture = new ReplayCrowdCapture();
     var incoming = projectile(SpotanimID.SNAKEBOSS_DOUBLE_ORB, boss, local, origin, player);
     var outgoing = projectile(55, local, boss, player, origin);
-    var a = KillCamRuntime.playerShot(incoming, local, 97, capture.shot(incoming, local, 97));
-    var b = KillCamRuntime.playerShot(outgoing, local, 97, capture.shot(outgoing, local, 97));
+    var a = KillCamRuntime.playerShot(incoming, local, 97, capture.shot(incoming, local, 97), capture.shooter(incoming, local));
+    var b = KillCamRuntime.playerShot(outgoing, local, 97, capture.shot(outgoing, local, 97), capture.shooter(outgoing, local));
     assertFalse(a.outgoing);
     assertTrue(b.outgoing);
     assertEquals(SpotanimID.SNAKEBOSS_DOUBLE_ORB, a.id);
@@ -141,7 +141,7 @@ public class ReplayProjectileTest {
         projectile(orb, null, local, null, player)
     }) {
       var shot = capture.shot(p, local, 100);
-      assertNull(KillCamRuntime.playerShot(p, local, 100, shot));
+      assertNull(KillCamRuntime.playerShot(p, local, 100, shot, capture.shooter(p, local)));
       if (shot != null) {
         assertFalse(shot.npcShot);
         clip.crowd.shots.add(shot.at(1000));
@@ -165,6 +165,56 @@ public class ReplayProjectileTest {
     assertEquals(SpotanimID.SNAKEBOSS_EGG, shared.crowd.shots.get(0).effect);
     assertNull(shared.crowd.shots.get(0).combatant);
     assertArrayEquals(ReplayCodec.encode(share(clip)), ReplayCodec.encode(shared));
+  }
+
+  @Test public void tileSourceOnOurTileAndActualTargetSurvivesPublicSharing() throws Exception {
+    var capture = new ReplayCrowdCapture();
+    var bolt = projectile(SpotanimID.WINDBOLT_TRAVEL, null, boss, player, origin);
+    var source = capture.shooter(bolt,local);
+    assertSame(local,source);
+    var direct = KillCamRuntime.playerShot(bolt, local, 103, capture.shot(bolt,local,103,source), source);
+    assertTrue(direct.outgoing);
+    assertEquals(-60,direct.delay);
+    var clip = ownDeath();
+    clip.frames.get(clip.frameAt(2600)).state.shot = direct;
+    var shared = share(clip);
+    var saved = shared.frames.get(shared.frameAt(2600)).state.shot;
+    assertEquals(SpotanimID.WINDBOLT_TRAVEL,saved.id);
+    assertEquals(820,saved.duration);
+    assertTrue(saved.outgoing);
+    assertTrue(shared.crowd.shots.isEmpty());
+  }
+
+  @Test public void tileSourceTracksOnlyAnEngagedPlayerAndPreservesExplicitSources() {
+    var capture = new ReplayCrowdCapture();
+    var opponent = stub(Player.class, method -> {
+      switch(method) {
+        case "getName": return "Fighter 0";
+        case "getWorldView": return view;
+        case "getWorldLocation": return origin;
+        default: return null;
+      }
+    });
+    var attacking = stub(Player.class, method -> {
+      switch(method) {
+        case "getInteracting": return opponent;
+        case "getWorldView": return view;
+        case "getWorldLocation": return player;
+        default: return null;
+      }
+    });
+    var bolt = projectile(118,null,opponent,player,origin);
+    assertNull(capture.shooter(bolt,local));
+    assertSame(attacking,capture.shooter(bolt,attacking));
+    var shot = capture.shot(bolt,attacking,97);
+    assertEquals("Fighter 0",shot.combatant);
+    assertTrue(shot.target >= 0);
+    assertEquals(capture.key(opponent),shot.target);
+    assertEquals(60,shot.delay);
+    assertNull(capture.shooter(projectile(118,null,null,player,origin),attacking));
+    assertNull(capture.shooter(projectile(118,null,opponent,origin,player),attacking));
+    assertNull(capture.shooter(projectile(118,null,opponent,new WorldPoint(3223,3218,1),origin),attacking));
+    assertSame(boss,capture.shooter(projectile(118,boss,opponent,player,origin),attacking));
   }
 
   private static ReplayClip ownDeath() {

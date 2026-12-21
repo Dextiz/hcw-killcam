@@ -21,12 +21,13 @@ final class ReplayArenaPlayback {
   private final Map<Integer, CacheRequest.Effect> crowdEffects = new LinkedHashMap<>();
 
   void actorEffects(ReplayPrecision.Spot[] spots, ReplayRaster raster,
-      Map<Integer, ReplayMesh> meshes, Map<Integer, ReplayMesh.Texture> textures, float x, float y, float z) {
+      Map<Integer, ReplayMesh> meshes, Map<Integer, ReplayMesh.Texture> textures, float x, float y, float z, float yaw) {
     if (spots == null) return;
     for (var spot : spots) {
       var effect = crowdEffects.get(spot.id << 16 | spot.frame);
       ReplayMesh mesh = effect == null ? null : meshes.get(effect.id);
-      if (mesh != null) raster.mesh(mesh, null, 0, textures, x, y, z + spot.height, 0, 0);
+      if (mesh != null) raster.mesh(mesh, null, 0, textures, x, y, z + spot.height,
+          ReplayCasts.casting(spot.id) ? yaw : 0, 0);
     }
   }
   private final Map<Integer, CacheRequest.Prop> floorModels = new LinkedHashMap<>();
@@ -198,7 +199,8 @@ final class ReplayArenaPlayback {
   }
 
   void actorsAndImpacts(Frame frame, int time, int scene, ReplayRaster raster, ReplayGround ground,
-      ReplayClip.Location location, Map<Integer, ReplayMesh> meshes, Map<Integer, ReplayMesh.Texture> textures) {
+      ReplayClip.Location location, Map<Integer, ReplayMesh> meshes, Map<Integer, ReplayMesh.Texture> textures,
+      float[] player, float playerYaw) {
     if (frame == null) return;
     int index = clip.arena.frameAt(time) + 1;
     Frame next = index < clip.arena.frames.size() ? clip.arena.frames.get(index) : null;
@@ -223,11 +225,20 @@ final class ReplayArenaPlayback {
       y = tileY(y, location);
       raster.mesh(mesh, tween, t, textures, x, y, height(ground, x, y), yaw, 0);
     }
+    if (frame.snapshot.impacts.isEmpty()) return;
+    var caster = clip.frames.get(clip.frameAt(frame.time)).state.actor;
     for (Impact impact : frame.snapshot.impacts) {
       ReplayMesh mesh = meshes.get(impactModels.get(impactKey(impact)).id);
       if (mesh == null) continue;
       float x = tileX(impact.x, location), y = tileY(impact.y, location);
-      raster.mesh(mesh, null, 0, textures, x, y, height(ground, x, y) + impact.height, 0, 0);
+      float yaw = 0;
+      if (ReplayCasts.onCaster(impact, caster)) {
+        if (player == null) continue;
+        x = player[0];
+        y = player[1];
+        yaw = playerYaw;
+      }
+      raster.mesh(mesh, null, 0, textures, x, y, height(ground, x, y) + impact.height, yaw, 0);
     }
   }
 

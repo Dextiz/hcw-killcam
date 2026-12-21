@@ -1,0 +1,248 @@
+package se.sandr.killcam;
+
+import static org.junit.Assert.*;
+
+import java.util.Arrays;
+import java.util.List;
+import net.runelite.api.gameval.AnimationID;
+import net.runelite.api.gameval.SpotanimID;
+import org.junit.Test;
+import se.sandr.killcam.KillCamRuntime.ActorData;
+import se.sandr.killcam.KillCamRuntime.MotionData;
+import se.sandr.killcam.ReplayArena.Impact;
+import se.sandr.killcam.ReplayCrowd.Member;
+import se.sandr.killcam.ReplayMotion.Flight;
+
+public class ReplayCastTest {
+  private static final int CAST = SpotanimID.WINDBOLT_CASTING;
+  private static final int TRAVEL = SpotanimID.WINDBOLT_TRAVEL;
+  private static final int SPLASH = SpotanimID.FAILEDSPELL_IMPACT;
+  private static final int X = 3223, Y = 3218;
+
+  private static ReplayClip clip() {
+    var clip = ReplayFixture.clip(243);
+    clip.localMotion = clip.rich = true;
+    for (var frame : clip.frames) {
+      var state = frame.state;
+      state.actor.x = X;
+      state.actor.y = Y;
+      state.actor.yaw = 919;
+      state.actor.seq = AnimationID.HUMAN_CASTSTRIKE_STAFF_WALKMERGE;
+      state.npc.index = 35;
+      state.npc.crowdKey = 10;
+      state.npc.actor.x = X - 1;
+      state.npc.actor.y = Y + 3;
+      state.hit = null;
+      state.shot = null;
+    }
+    return clip;
+  }
+
+  private static Impact cast(int frame) {
+    return new Impact(CAST, X * 128 + 64, Y * 128 + 64, 92, frame);
+  }
+
+  private static Impact hit(int id, int frame) {
+    return new Impact(id, (X - 1) * 128 + 64, (Y + 3) * 128 + 64, 124, frame);
+  }
+
+  private static void observe(ReplayClip clip, int time, Impact... effects) {
+    clip.arena.observe(time, new ReplayArena.Snapshot(List.of(),List.of(),List.of(effects)));
+  }
+
+  private static Flight flight(ReplayClip clip, ReplayCasts.Path path) {
+    return new Flight(clip, path, null, new ReplayMotion(clip,false), new ReplayMotion(clip,true),
+        new ReplayCrowdMotion(clip));
+  }
+
+  @Test public void reconstructsThreeRecordedCastsAtSplashTimeWithoutAddingDamageOrBytes() throws Exception {
+    var clip = clip();
+    int[] release = {1440,4440,7465}, end = {1940,4965,7965};
+    for (int i = 0; i < release.length; i++) {
+      observe(clip, release[i] - 200,cast(8));
+      observe(clip, release[i],cast(9));
+      observe(clip, end[i],hit(SPLASH,1));
+      observe(clip, end[i]+120,hit(SPLASH,3));
+    }
+    var original = ReplayCodec.encode(clip);
+    var paths = ReplayCasts.recover(clip);
+    assertEquals(3,paths.size());
+    var scene = new ReplayScene(clip);
+    scene.prepareFlights();
+    assertTrue(Arrays.stream(scene.assets().effects).anyMatch(e -> e.spot == TRAVEL));
+    for (int i = 0; i < paths.size(); i++) {
+      var shot = flight(clip,paths.get(i));
+      assertEquals(TRAVEL,shot.spot);
+      assertEquals(release[i],shot.start);
+      assertEquals(end[i],shot.start + shot.duration);
+      float[] start = shot.at(0), mid = shot.at(shot.duration/2), finish = shot.at(shot.duration);
+      float x = X + .5f - clip.origin.x + ReplayGround.RADIUS;
+      float y = Y + .5f - clip.origin.y + ReplayGround.RADIUS;
+      assertTrue(x > start[0] && start[0] > mid[0] && mid[0] > finish[0]);
+      assertTrue(y < start[1] && start[1] < mid[1] && mid[1] < finish[1]);
+      assertEquals(179,start[2],.01);
+      assertEquals(124,finish[2],.01);
+      assertEquals(x - 1,finish[0],.001);
+      assertEquals(y + 3,finish[1],.001);
+    }
+    assertArrayEquals(original,ReplayCodec.encode(clip));
+    assertTrue(clip.frames.stream().allMatch(f -> f.state.shot == null && f.state.hit == null));
+  }
+
+  @Test public void neverAddsAnotherFlightForARecordedShot() {
+    var clip = clip();
+    observe(clip,1400,cast(9));
+    observe(clip,1900,hit(CAST+2,1));
+    var state = clip.frames.get(clip.frameAt(1100)).state;
+    state.shot = new KillCamRuntime.ShotData();
+    state.shot.outgoing = true;
+    state.shot.id = TRAVEL;
+    state.shot.duration = 500;
+    state.shot.delay = 300;
+    state.shot.dx = -1;
+    state.shot.dy = 3;
+    var recorded = new Flight(clip,clip.frames.get(clip.frameAt(1100)), new ReplayMotion(clip,false),
+        new ReplayMotion(clip,true),null);
+    assertEquals(179,recorded.at(0)[2],.001);
+    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    state.shot = null;
+    clip.crowd.shots.add(new ReplayCrowd.Shot(1200,TRAVEL,200,500,X,Y,X-1,Y+3).tracking(10));
+    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    clip.crowd.shots.clear();
+    var inferred = flight(clip,ReplayCasts.recover(clip).get(0));
+    for (int i = 0; i < 3; i++) assertEquals(recorded.at(0)[i],inferred.at(0)[i],.001);
+  }
+
+  @Test public void fastSurgeUsesOrdinaryTravelAndDoesNotRedirectOtherMagic() {
+    var clip = clip();
+    clip.frames.get(clip.frameAt(1400)).state.actor.seq = AnimationID.HUMAN_CAST_SURGE_FAST;
+    observe(clip,1400,new Impact(SpotanimID.FIRESURGE_CASTING_FAST,X*128+64,Y*128+64,92,9));
+    observe(clip,1900,hit(SpotanimID.FIRESURGE_IMPACT,0));
+    var shot = flight(clip,ReplayCasts.recover(clip).get(0));
+    assertEquals(SpotanimID.FIRESURGE_TRAVEL,shot.spot);
+    assertEquals(130,shot.at(0)[2],.001);
+    var point = new float[]{12,14};
+    assertEquals(90,ReplayCasts.fromHand(clip,new ReplayMotion(clip,false),1400,0,TRAVEL,point));
+    assertArrayEquals(new float[]{12,14},point,0);
+  }
+
+  @Test public void arrowTipAndSpellHeadFaceAlongVelocityOnBothSidesOfTheArc() {
+    var clip = clip();
+    for (int[] direction : new int[][] {{1,0},{-1,0},{0,1},{0,-1},{1,-1}}) {
+      var shot = new ReplayCrowd.Shot(1000,10,0,500,X,Y,X+6*direction[0],Y+6*direction[1]);
+      var arrow = new Flight(clip,shot,null);
+      for (int t : new int[]{0,100,380,460}) {
+        float[] p = arrow.at(t), q = arrow.at(t+10);
+        // The leading end is local -Z. Apply the same yaw and tilt as ReplayRaster.mesh.
+        double yaw = p[3]*ReplayMotion.ANGLE, pitch = p[4];
+        double dx = (q[0]-p[0])*128, dy = (q[1]-p[1])*128, dz = q[2]-p[2];
+        double along = (-dx*Math.sin(yaw) - dy*Math.cos(yaw))*Math.cos(pitch) - dz*Math.sin(pitch);
+        assertTrue("Projectile points backwards",along/Math.sqrt(dx*dx+dy*dy+dz*dz) > .999);
+      }
+    }
+  }
+
+  @Test public void rejectsWrongSpellMissingHitWrongDirectionAndChangedTarget() {
+    var clip = clip();
+    observe(clip,1400,cast(9));
+    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    observe(clip,1900,hit(SpotanimID.WATERBOLT_IMPACT,0));
+    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    observe(clip,1900,hit(SPLASH,0));
+    var actor = clip.frames.get(clip.frameAt(1400)).state.actor;
+    actor.yaw = 0;
+    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    actor.yaw = 919;
+    clip.frames.get(clip.frameAt(1900)).state.npc.index++;
+    assertTrue(ReplayCasts.recover(clip).isEmpty());
+  }
+
+  @Test public void existingSplashCannotBeReusedAsAnotherImpact() {
+    var clip = clip();
+    observe(clip,1400,cast(9),hit(SPLASH,1));
+    observe(clip,1500,hit(SPLASH,2));
+    assertTrue(ReplayCasts.recover(clip).isEmpty());
+  }
+
+  @Test public void mixedPrecisionUsesTheSameInterpolatedFacingForTheHandAndTheBolt() {
+    var clip = clip();
+    var current = clip.frames.get(clip.frameAt(1400));
+    var next = clip.frames.get(clip.frameAt(1500));
+    current.state.actor.yaw = 800;
+    next.state.actor.yaw = 1000;
+    next.state.actor.motion = new MotionData(64,64,-1,0,false);
+    observe(clip,1450,cast(9));
+    observe(clip,1950,hit(SPLASH,1));
+    float[] start = flight(clip,ReplayCasts.recover(clip).get(0)).at(0);
+    assertEquals(X + .5f - clip.origin.x + ReplayGround.RADIUS - Math.sin(900*ReplayMotion.ANGLE)*40/128,
+        start[0],.001);
+    assertEquals(Y + .5f - clip.origin.y + ReplayGround.RADIUS - Math.cos(900*ReplayMotion.ANGLE)*40/128,
+        start[1],.001);
+  }
+
+  private static Member member(int key, int delta, boolean splash) {
+    ActorData other = new ActorData();
+    other.x = X-1;
+    other.y = Y+3;
+    other.motion = new MotionData(64+delta,64,-1,0,false);
+    if (splash) other.spots = new ReplayPrecision.Spot[]{new ReplayPrecision.Spot(SPLASH,1,128)};
+    return new Member(key,~0,other);
+  }
+
+  private static void crowd(ReplayClip clip, int time, Member... members) {
+    clip.crowd.frames.add(new ReplayCrowd.Frame(time,members));
+  }
+
+  @Test public void followsOneMovingPlayerAndRejectsTwoPlausibleVictims() {
+    var clip = clip();
+    for (var f : clip.frames) f.state.npc = null;
+    observe(clip,1400,cast(9));
+    for (int t = 1400; t <= 1900; t += 100)
+      crowd(clip,t,member(25,(t-1400)/10,t == 1900),member(30,0,false));
+    var paths = ReplayCasts.recover(clip);
+    assertEquals(1,paths.size());
+    assertEquals(25,paths.get(0).member);
+    float[] finish = flight(clip,paths.get(0)).at(500);
+    assertEquals(X - 1 + 114/128f - clip.origin.x + ReplayGround.RADIUS,finish[0],.001);
+    assertEquals(128,finish[2],.001);
+    crowd(clip,2000,member(30,0,true));
+    assertTrue(ReplayCasts.recover(clip).isEmpty());
+  }
+
+  @Test public void recordedPvpLaunchUsesSubTilePositionAtReleaseAndTileShotsRemainFixed() {
+    var clip = clip();
+    for (var f : clip.frames)
+      f.state.actor.motion = new MotionData(f.time < 1400 ? 20 : 80,99,-1,0,false);
+    crowd(clip,1400,member(25,0,false));
+    crowd(clip,1900,member(25,50,false));
+    var shot = new ReplayCrowd.Shot(1300,TRAVEL,100,500,X,Y,X-1,Y+3);
+    var fixed = new Flight(clip,shot,null);
+    var live = new Flight(clip,shot.tracking(25),null);
+    assertEquals(X + 80/128f - clip.origin.x + ReplayGround.RADIUS,live.at(0)[0],.001);
+    assertEquals(Y + 99/128f - clip.origin.y + ReplayGround.RADIUS,live.at(0)[1],.001);
+    assertEquals(X - 1 + 114/128f - clip.origin.x + ReplayGround.RADIUS,live.at(500)[0],.001);
+    assertEquals(X - .5f - clip.origin.x + ReplayGround.RADIUS,fixed.at(500)[0],.001);
+  }
+
+  @Test public void outgoingShotFollowsOriginalNpcAfterPlayerSwitchesTargets() {
+    var clip = clip();
+    var start = clip.frames.get(clip.frameAt(1400));
+    var shot = start.state.shot = new KillCamRuntime.ShotData();
+    shot.outgoing = true;
+    shot.id = TRAVEL;
+    shot.dx = -1;
+    shot.dy = 3;
+    shot.duration = 500;
+    for (var frame : clip.frames) {
+      if (frame.time < 1500) continue;
+      frame.state.npc.index = 36;
+      frame.state.npc.crowdKey = 12;
+      frame.state.npc.actor.x = X + 9;
+    }
+    var target = member(10,45,false).actor;
+    crowd(clip,1500,new Member(10,260,target));
+    crowd(clip,1900,new Member(10,260,target));
+    var flight = new Flight(clip,start,new ReplayMotion(clip,false),new ReplayMotion(clip,true),null);
+    assertEquals(X - 1 + 109/128f - clip.origin.x + ReplayGround.RADIUS,flight.at(500)[0],.001);
+  }
+}

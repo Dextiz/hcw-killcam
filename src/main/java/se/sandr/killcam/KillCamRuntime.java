@@ -890,7 +890,7 @@ final class KillCamRuntime {
     }
   }
 
-  private static WorldPoint renderedTile(Actor actor) {
+  static WorldPoint renderedTile(Actor actor) {
     WorldPoint server = actor.getWorldLocation();
     LocalPoint point = actor.getLocalLocation();
     WorldView view = actor.getWorldView();
@@ -1044,7 +1044,8 @@ final class KillCamRuntime {
     if (worker == null || !worker.captureDue(t, death || test || pkSnapshot || hit != null || shot != null || crowdShot != null)) return;
     Player p = client.getLocalPlayer();
     if (p.getPlayerComposition() == null) return;
-    if (p.getInteracting() instanceof NPC) opponent = (NPC) p.getInteracting();
+    // Keep the NPC associated with this shot even when the player has already retargeted.
+    if (shot == null && p.getInteracting() instanceof NPC) opponent = (NPC) p.getInteracting();
     if (opponent != null && p.getWorldLocation().distanceTo(opponent.getWorldLocation()) > 24)
       opponent = null;
     if (opponent == null && p.getWorldView() != null && t >= nextOpponentSearch) {
@@ -1215,8 +1216,8 @@ final class KillCamRuntime {
       if (t >= nextArena) {
         nextArena = t + 100;
         arenaChanged = arena.sample(client, player, opponent);
-        if (ReplayCrowdCapture.zulrah(opponent) || ReplayCrowdCapture.zulrah(player.getInteracting()))
-          checkZulrahProjectiles(player);
+        boolean zulrah = ReplayCrowdCapture.zulrah(opponent) || ReplayCrowdCapture.zulrah(player.getInteracting());
+        if (zulrah || player.getInteracting() != null) checkProjectiles(player, zulrah);
       }
       if (arenaChanged || loot.dirty() || crowd.needsSample(t) || ActorData.from(player, true).changedFrom(lastPlayer)
           || OverheadData.capture(player, opponent).changedFrom(lastOverheads)
@@ -1335,38 +1336,44 @@ final class KillCamRuntime {
     if (eligible()) captureProjectile(e.getProjectile(), client.getLocalPlayer(), client.getGameCycle());
   }
 
-  // Ground-targeted attacks may only emit one move, before the opponent is known.
-  // Recheck the live projectile while in this encounter, using the same identity and launch time.
-  private void checkZulrahProjectiles(Player player) {
+  // The first move can precede interaction or the opponent's roster entry. Recheck only
+  // our attacks and Zulrah's ground attacks, retaining the original game-cycle timing.
+  private void checkProjectiles(Player player, boolean zulrah) {
     int cycle = client.getGameCycle();
     int checked = 0;
+    Actor target = player.getInteracting();
     for (Projectile proj : client.getProjectiles()) {
       if (++checked > 32) break;
-      if (proj.getEndCycle() > cycle && ReplayCrowdCapture.zulrahEffect(proj.getId()))
+      if (proj.getEndCycle() <= cycle || shots.containsKey(proj)) continue;
+      if (zulrah && ReplayCrowdCapture.zulrahEffect(proj.getId())
+          || proj.getSourceActor() == player
+          || target != null && proj.getTargetActor() == target && proj.getSourceActor() == null)
         captureProjectile(proj, player, cycle);
     }
   }
 
   private void captureProjectile(Projectile proj, Player p, int cycle) {
     if (shots.containsKey(proj)) return;
-    ReplayCrowd.Shot crowdShot = crowd.shot(proj, p, cycle);
-    ShotData shot = playerShot(proj, p, cycle, crowdShot);
+    Actor source = crowd.shooter(proj, p);
+    ReplayCrowd.Shot crowdShot = crowd.shot(proj, p, cycle, source);
+    ShotData shot = playerShot(proj, p, cycle, crowdShot, source);
     if (shot == null && crowdShot == null) return;
     // A tile-only source can become identifiable once the NPC roster is sampled.
-    if (shot == null && !crowdShot.npcShot && proj.getSourceActor() == null
-        && ReplayCrowdCapture.zulrahEffect(proj.getId())) return;
+    if (shot == null && !crowdShot.npcShot && source == null
+        && (ReplayCrowdCapture.zulrahEffect(proj.getId()) || proj.getTargetActor() != null && proj.getTargetActor() != p))
+      return;
     shots.put(proj, proj.getEndCycle());
     if (shot == null && !crowd.acceptShot(cycle)) return;
     if (shot != null) {
-      Actor npc = shot.outgoing ? proj.getTargetActor() : proj.getSourceActor();
+      Actor npc = shot.outgoing ? proj.getTargetActor() : source;
       if (npc instanceof NPC) opponent = (NPC) npc;
     }
     observe(null, shot, false, shot == null ? crowdShot : null);
   }
 
-  static ShotData playerShot(Projectile proj, Player p, int cycle, ReplayCrowd.Shot observed) {
-    boolean outgoing = proj.getSourceActor() == p;
-    Actor n = outgoing ? proj.getTargetActor() : proj.getSourceActor();
+  static ShotData playerShot(Projectile proj, Player p, int cycle, ReplayCrowd.Shot observed, Actor source) {
+    boolean outgoing = source == p;
+    Actor n = outgoing ? proj.getTargetActor() : source;
     if (!outgoing && proj.getTargetActor() != p) return null;
     WorldPoint other;
     if (n instanceof NPC) other = renderedTile(n);

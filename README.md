@@ -75,6 +75,8 @@ The plugin keeps a rolling buffer of game state. A confirmed loss or an eligible
 
 The recorder supports up to 50 nearby players and 50 NPCs. It records movement, attacks, changing models, hitsplats, projectiles, scene changes and visible drops. Skills and item snapshots come from the recording. Available boss statistics are captured at the event. Older replays, missing assets and size limits can reduce detail.
 
+If a projectile is missing, playback can reconstruct the flight of an elemental spell from a recorded cast and a matching impact on a single target. This visual estimate leaves the saved replay and damage unchanged.
+
 New clients and a compatible relay support up to **80,000 bytes** per compressed replay. The standard compatibility limit is **20,480 bytes**. The plugin tries stronger compression and can reduce detail to fit. A smaller upload can be attempted after a size rejection. If the replay still cannot fit, it stays local when possible. A synthetic 50-player, 50-NPC test with 700 projectiles used 70,014 bytes before HTTP overhead. Actual size depends on the fight.
 
 The relay returns a compatible timeline to older clients when possible. On HCW, automatic playback checks the game's own death broadcast. On a regular world, an HCW replay needs a matching forwarded announcement for automatic playback. The client matches the victim and, for the PK perspective, the killer. This checks the playback match. It cannot independently verify a reported death.

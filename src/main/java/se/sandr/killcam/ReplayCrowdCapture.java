@@ -92,7 +92,7 @@ final class ReplayCrowdCapture {
 
   ReplayCrowd.Observation[] sample(Player local, NPC primary, long now, int cycle, Player hitByLocal) {
     WorldPoint position = local.getWorldLocation();
-    if (view != local.getWorldView() || center == null || center.distanceTo(position) > RANGE) reset();
+    ensureScene(local, position);
     // Melee and instant attacks need no projectile. A personal hitsplat is combat evidence
     // even when the attack animation or interaction has ended before the impact.
     if (hitByLocal != null) {
@@ -264,8 +264,38 @@ final class ReplayCrowdCapture {
     return false;
   }
 
+  // Allocate a single set of keys even when a projectile arrives before the first roster sample.
+  private void ensureScene(Player local, WorldPoint position) {
+    if (center != null && view == local.getWorldView() && center.distanceTo(position) <= RANGE) return;
+    reset();
+    center = position;
+    view = local.getWorldView();
+  }
+
+  // A tile alone cannot identify a shooter in multi. Require the exact opponent as well,
+  // and prefer dropping an ambiguous shot to assigning another player's attack to us.
+  Actor shooter(Projectile projectile, Player local) {
+    Actor source = projectile.getSourceActor();
+    if (source != null) return source;
+    Actor target = projectile.getTargetActor();
+    if (target == null || target == local || target != local.getInteracting()
+        || target.getWorldView() != local.getWorldView()) return null;
+    WorldPoint origin = projectile.getSourcePoint();
+    if (origin == null || !origin.equals(local.getWorldLocation())
+        && !origin.equals(KillCamRuntime.renderedTile(local))) return null;
+    for (Actor actor : actors) {
+      if (actor == target || actor.getInteracting() != target) continue;
+      if (origin.equals(actor.getWorldLocation()) || origin.equals(KillCamRuntime.renderedTile(actor))) return null;
+    }
+    return local;
+  }
+
   ReplayCrowd.Shot shot(Projectile projectile, Player local, int cycle) {
-    Actor source = projectile.getSourceActor(), target = projectile.getTargetActor();
+    return shot(projectile, local, cycle, shooter(projectile, local));
+  }
+
+  ReplayCrowd.Shot shot(Projectile projectile, Player local, int cycle, Actor source) {
+    Actor target = projectile.getTargetActor();
     boolean bossEffect = zulrahEffect(projectile.getId()) && (target == null || target == local);
     boolean involved = source == local || target == local || keys.containsKey(source) || keys.containsKey(target);
     if (!involved && !(bossEffect && (source == null || zulrah(source)))) return null;
@@ -275,6 +305,7 @@ final class ReplayCrowdCapture {
     if (to == null && target != null) to = target.getWorldLocation();
     if (from == null || to == null || from.distanceTo(position) > PROJECTILE_RANGE
         || to.distanceTo(position) > PROJECTILE_RANGE) return null;
+    if (source == local && target instanceof Player) from = KillCamRuntime.renderedTile(local);
     int delay = (projectile.getStartCycle() - cycle) * 20;
     int duration = (projectile.getEndCycle() - projectile.getStartCycle()) * 20;
     int effect = projectile.getId();
@@ -285,6 +316,7 @@ final class ReplayCrowdCapture {
     if (!involved && !npcShot) return null;
     Actor other = source == local ? target : target == local ? source : null;
     if (other instanceof Player) {
+      ensureScene(local, position);
       projectileFighter = (Player) other;
       if (!keys.containsKey(other)) nextRoster = nextSample = 0;
     }
