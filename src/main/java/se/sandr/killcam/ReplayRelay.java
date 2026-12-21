@@ -7,6 +7,7 @@ import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntConsumer;
+import net.runelite.api.events.ChatMessage;
 import okhttp3.Call;
 import okhttp3.Callback;
 import okhttp3.CookieJar;
@@ -91,6 +92,7 @@ final class ReplayRelay implements AutoCloseable {
   }
 
   synchronized void resetSubscription() {
+    if (publisher != null) publisher.clear();
     if (listening != null) listening.cancel();
     listening = null;
     capabilities = null;
@@ -101,6 +103,21 @@ final class ReplayRelay implements AutoCloseable {
   }
   private int sources = ReplayDetails.HCW;
   private boolean notices;
+  private HcwNoticePublisher publisher;
+
+  synchronized void contributing(boolean eligible) {
+    if (closed || eligible == (publisher != null)) return;
+    if (publisher != null) publisher.clear();
+    publisher = eligible ? new HcwNoticePublisher(http, endpoint) : null;
+    // Keep the replay cursor, but invalidate any late response for the old world or mode.
+    if (listening != null) listening.cancel();
+    listening = null;
+    retryAt = 0;
+  }
+
+  synchronized void forwardAnnouncement(ChatMessage event) {
+    if (!closed && !notices && publisher != null) publisher.offer(event, System.currentTimeMillis());
+  }
 
   synchronized void notices(boolean enabled) {
     if (enabled == notices) return;
@@ -185,12 +202,14 @@ final class ReplayRelay implements AutoCloseable {
   }
 
   synchronized void poll(long now) {
+    if (!closed && publisher != null) publisher.tick(System.currentTimeMillis());
     if (closed || listening != null || packets >= MAX_PACKETS || now < retryAt
-        || sources == 0 && !notices && capabilities != null) return;
+        || sources == 0 && !notices && publisher == null && capabilities != null) return;
     HttpUrl url = endpoint.newBuilder().addQueryParameter("session", session)
         .addQueryParameter("after", Long.toString(cursor)).build();
     Request.Builder reader = request(url);
     if (notices) reader.header(HcwNotice.HEADER, "1");
+    else if (publisher != null) reader.header(HcwNotice.HEADER, HcwNotice.OFFER);
     listening = http.newCall(reader.header(ReplayPrecision.HEADER, "1").header(ReplayDetails.HEADER, Integer.toString(sources)).header(PVP, "1").header(PK, "1").header(RICH, "1").header(ITEMS, "1")
         .header(ReplayNames.HEADER, ReplayNames.WEEK)
         .header(MAX_PAYLOAD, Integer.toString(ReplayCodec.STANDARD_LIMIT))
@@ -241,6 +260,8 @@ final class ReplayRelay implements AutoCloseable {
           synchronized (ReplayRelay.this) {
             if (!closed && listening == call) {
               capabilities = new Capabilities(value);
+              if (!notices && publisher != null)
+                publisher.assignment(value.header(HcwNotice.HEADER), System.currentTimeMillis());
             }
             String published = value.header("HCW-Published");
             complete(call, next, bytes, false, published == null ? 0 : Long.parseLong(published));

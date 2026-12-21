@@ -89,6 +89,19 @@ final class DeathBroadcast {
     return line == null ? null : player(line);
   }
 
+  /** Forward only fresh, public system lines. Never send a chat event or its metadata. */
+  static HcwNotice publicNotice(ChatMessage event, long nowMillis) {
+    if (event == null || !fresh(event, nowMillis)
+        || event.getName() != null && !event.getName().isBlank()
+        || event.getSender() != null && !event.getSender().isBlank()) return null;
+    String line = announcement(event);
+    if (line == null || line.isEmpty()) return null;
+    int split = line.indexOf(" killed ");
+    if (split > 0 && split <= 12 && line.indexOf('_') >= 0)
+      line = line.substring(0,split).replace('_',' ').strip() + line.substring(split);
+    return HcwNotice.parse(line, event.getTimestamp());
+  }
+
   static RecentDeaths.Death matching(String renderedLine, ChatLineBuffer broadcasts, ReplayEngine engine,
       int revision) {
     if (broadcasts == null) return null;

@@ -96,12 +96,25 @@ final class ReplayEngine implements AutoCloseable {
   final ReplayInbox inbox = new ReplayInbox();
   private volatile int sources = ReplayDetails.HCW;
   private volatile boolean regularWorld, notices;
+  private boolean worldKnown;
 
   synchronized void regularWorld(boolean regular) {
-    if (regularWorld == regular) return;
+    if (worldKnown && regularWorld == regular) return;
+    worldKnown = true;
     regularWorld = regular;
     announcements = new ReplayAnnouncements<>();
-    if (relay != null) relay.notices(regular && notices);
+    updateNoticeRole();
+  }
+
+  private void updateNoticeRole() {
+    if (relay == null) return;
+    relay.notices(regularWorld && notices);
+    relay.contributing(worldKnown && !regularWorld && clientRevision > 0 && sending);
+  }
+
+  synchronized void forwardAnnouncement(ChatMessage event) {
+    if (closed || !sending || !worldKnown || regularWorld || clientRevision <= 0 || relay == null) return;
+    relay.forwardAnnouncement(event);
   }
 
   synchronized void notices(boolean enabled) {
@@ -234,7 +247,7 @@ final class ReplayEngine implements AutoCloseable {
     if (endpoint != null) {
       relay = new ReplayRelay(http, endpoint);
       relay.sources(sources);
-      relay.notices(regularWorld && notices);
+      updateNoticeRole();
     }
   }
 
@@ -267,9 +280,10 @@ final class ReplayEngine implements AutoCloseable {
 
   long session() { return sessionVersion; }
 
-  void setClientRevision(int revision) {
+  synchronized void setClientRevision(int revision) {
     clientRevision = revision;
     if (revision == 0) localPlayerName = null;
+    updateNoticeRole();
   }
 
   // This name is used locally to restrict the Share action to the recorded character.
@@ -481,6 +495,8 @@ final class ReplayEngine implements AutoCloseable {
 
   synchronized void clear() {
     if (closed) return;
+    worldKnown = false;
+    updateNoticeRole();
     long version = ++sessionVersion;
     activeShare = null;
     localPlayerName = null;
@@ -505,6 +521,8 @@ final class ReplayEngine implements AutoCloseable {
 
   synchronized void clearAnnouncements() {
     if (closed) return;
+    worldKnown = false;
+    updateNoticeRole();
     if (relay != null) relay.resetSubscription();
     worker.execute(announcements::clear);
   }

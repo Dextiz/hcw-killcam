@@ -68,6 +68,7 @@ final class ReplayHistoryPanel extends PluginPanel {
   private final JToggleButton archiveView = new JToggleButton("Recent Deaths");
   private final JToggleButton localView = new JToggleButton("Local Deaths", true);
   private final JPanel preview = new JPanel(new BorderLayout());
+  private JPanel modeChoices;
   private final JButton moreLocal = new JButton("Show more");
   private int localLimit = ReplayArchiveClient.PAGE_SIZE;
   private boolean onFirstPage = true;
@@ -205,6 +206,45 @@ final class ReplayHistoryPanel extends PluginPanel {
     footer.add(status, BorderLayout.SOUTH);
     add(footer, BorderLayout.SOUTH);
     files.scheduleWithFixedDelay(this::loadDownloads, 0, 1, TimeUnit.MINUTES);
+  }
+
+  // Only live builds can offer an online mode. The local tab and cached downloads stay usable.
+  void offerModes(Runnable share, Runnable view) {
+    if (closed || modeChoices != null) return;
+    modeChoices = new JPanel();
+    modeChoices.setLayout(new BoxLayout(modeChoices, BoxLayout.Y_AXIS));
+    modeChoices.setOpaque(false);
+    modeChoices.setBorder(BorderFactory.createEmptyBorder(15, 8, 14, 8));
+    modeChoices.add(hint("Sharing and viewing are off", new Color(0xe8b863)));
+    modeChoices.add(javax.swing.Box.createVerticalStrut(5));
+    modeChoices.add(hint("Choose how to watch replays.", Color.WHITE));
+    addMode("Accept sharing", "Share replays and HCW notices.", SharingNotice.Style.SHARE, share);
+    addMode("Viewer only", "Watch without auto-sharing.", SharingNotice.Style.VIEWER, view);
+    modeChoices.add(javax.swing.Box.createVerticalStrut(15));
+    modeChoices.add(hint("Both connect to our server,", Color.LIGHT_GRAY));
+    modeChoices.add(hint("which sees your IP address.", Color.LIGHT_GRAY));
+    modeChoices.setVisible(false);
+    cards.add(modeChoices, 0);
+    refresh();
+  }
+
+  private static JLabel hint(String text, Color color) {
+    JLabel label = new JLabel(text);
+    label.setForeground(color);
+    label.setAlignmentX(Component.CENTER_ALIGNMENT);
+    return label;
+  }
+
+  private void addMode(String title, String detail, SharingNotice.Style style, Runnable select) {
+    JButton button = SharingNotice.action(title, style, false);
+    button.addActionListener(event -> {
+      if (!closed && archiveView.isSelected() && replays.archive() == null) select.run();
+    });
+    button.getAccessibleContext().setAccessibleDescription(detail);
+    modeChoices.add(javax.swing.Box.createVerticalStrut(13));
+    modeChoices.add(button);
+    modeChoices.add(javax.swing.Box.createVerticalStrut(3));
+    modeChoices.add(hint(detail, Color.LIGHT_GRAY));
   }
 
   // Dev builds have no relay. Keep examples separate from history, favorites and the upload queue.
@@ -573,8 +613,11 @@ final class ReplayHistoryPanel extends PluginPanel {
 
   private void refresh() {
     updateUploads();
-    archiveControls.setVisible(archiveView.isSelected());
-    archiveOrder.setVisible(archiveView.isSelected());
+    boolean chooseMode = modeChoices != null && archiveView.isSelected() && replays.archive() == null;
+    if (modeChoices != null) modeChoices.setVisible(chooseMode);
+    uploads.setVisible(!chooseMode);
+    archiveControls.setVisible(archiveView.isSelected() && !chooseMode);
+    archiveOrder.setVisible(archiveView.isSelected() && !chooseMode);
     hideDemos.setVisible(localView.isSelected());
     demosPanel.setVisible(localView.isSelected() && !hideDemos.isSelected());
     preview.setVisible(localView.isSelected());
@@ -654,7 +697,8 @@ final class ReplayHistoryPanel extends PluginPanel {
       archiveOrder.setEnabled(false);
       refreshHistory.setEnabled(archiveConnection != null);
       olderHistory.setEnabled(false);
-      status.setText(message != null ? message : offline.isEmpty() ? archiveStatus : "Offline · saved on this device");
+      String empty = modeChoices != null && archiveConnection == null ? " " : archiveStatus;
+      status.setText(message != null ? message : offline.isEmpty() ? empty : "Offline · saved on this device");
       return;
     }
     List<ReplayArchiveClient.Entry> current = archiveEntries.stream().filter(entry -> entry.expiresAt() > now)

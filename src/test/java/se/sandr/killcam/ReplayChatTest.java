@@ -73,6 +73,25 @@ public class ReplayChatTest {
     assertNull(HcwNotice.read(new byte[209],NOW,15));
   }
 
+  @Test public void forwardingNeverAcceptsChatOrOldMessagesAndOnlyIncludesTheGameLine() {
+    String pk="Clip_Tester killed Mega_Hard(1.7k) with a 37 damage hit in the Wilderness.";
+    for (ChatMessageType type : new ChatMessageType[]{ChatMessageType.BROADCAST,ChatMessageType.GAMEMESSAGE}) {
+      var notice = DeathBroadcast.publicNotice(new ChatMessage(null,type,"","<col=ef6b15>"+pk+"</col>","",TIME), NOW);
+      assertNotNull(notice);
+      assertEquals(pk.replace("Clip_Tester","Clip Tester"),notice.text);
+      assertNull(DeathBroadcast.publicNotice(new ChatMessage(null,type,"Sender",pk,"",TIME), NOW));
+      assertNull(DeathBroadcast.publicNotice(new ChatMessage(null,type,"",pk,"Someone",TIME), NOW));
+      assertNull(DeathBroadcast.publicNotice(new ChatMessage(null,type,"",pk,"",TIME-16), NOW));
+      assertNull(DeathBroadcast.publicNotice(new ChatMessage(null,type,"",pk,"",TIME+16), NOW));
+      assertNull(DeathBroadcast.publicNotice(new ChatMessage(null,type,"","[HCW] "+pk,"",TIME), NOW));
+      assertNull(DeathBroadcast.publicNotice(new ChatMessage(null,type,"","Just a normal chat message","",TIME), NOW));
+    }
+    for (var type : ChatMessageType.values()) {
+      if (type != ChatMessageType.BROADCAST && type != ChatMessageType.GAMEMESSAGE)
+        assertNull(DeathBroadcast.publicNotice(new ChatMessage(null,type,"",pk,"",TIME), NOW));
+    }
+  }
+
   @Test public void oneLineWaitsForUploadAndRecoversIfLateWithoutFeedingTheRecorder() {
     chat.announcement(client,NOTICE,0);
     chat.announcement(client,NOTICE,100);
@@ -86,31 +105,100 @@ public class ReplayChatTest {
     chat.ready(client,entry);
     chat.ready(client,entry);
     chat.ready(client,entry(26000,true));
-    assertEquals(2,log.size());
+    assertEquals(1,log.size());
     assertFalse(log.get(0).value.contains("available yet"));
-    String button=log.get(1).value;
-    assertEquals("New Kill Cam for Example - Click to play",DeathBroadcast.plain(button));
+    String button=log.get(0).value;
+    assertEquals("[HCW] "+LINE+" Click to play",DeathBroadcast.plain(button));
     assertEquals(entry.id,chat.match("[17:09:10] "+button,30000));
     assertNull(chat.match(button,3600000));
-    log.get(1).id++;
+    log.get(0).id++;
     assertNull(chat.match(button,31000));
     chat.clear();
     assertNull(chat.match(button,31000));
   }
 
   @Test public void eitherOrderWorksAndRecycledNodesAreNeverOverwritten() {
-    var entry=entry(1200,true);
+    var entry=entry(1200,false);
     chat.ready(client,entry);
+    assertEquals("New Kill Cam for Example - Click to play",DeathBroadcast.plain(log.get(0).value));
     chat.announcement(client,NOTICE,1300);
+    chat.announcement(client,NOTICE,1500);
     chat.tick(client,25000);
-    assertEquals(2,log.size());
-    assertFalse(log.get(1).value.contains("available yet"));
+    assertEquals(1,log.size());
+    assertEquals("[HCW] "+LINE+" Click to play",DeathBroadcast.plain(log.get(0).value));
     assertEquals(entry.id, chat.match(log.get(0).value,25000));
     chat.clear();
     chat.announcement(client,NOTICE,0);
-    log.get(2).id++;
-    log.get(2).value="Unrelated game message";
+    log.get(1).id++;
+    log.get(1).value="Unrelated game message";
     chat.tick(client,25000);
-    assertEquals("Unrelated game message",log.get(2).value);
+    assertEquals("Unrelated game message",log.get(1).value);
+  }
+
+  @Test public void burstOfDuplicatesForBothPerspectivesLeavesOneClickableRow() {
+    var first = entry(5000, false);
+    for (int i=0; i<100; i++) {
+      chat.announcement(client, HcwNotice.parse(LINE.replace("Example",i%2==0?"Example":"EXAMPLE"), TIME+i%2), i);
+      chat.ready(client, first);
+      chat.ready(client, entry(5500+i, true));
+      chat.ready(client, entry(5600+i, false));
+    }
+    chat.tick(client, 21000);
+    assertEquals(1, log.size());
+    assertEquals(first.id, chat.match(log.get(0).value, 21000));
+    assertEquals("[HCW] "+LINE+" Click to play", DeathBroadcast.plain(log.get(0).value));
+  }
+
+  @Test public void unrelatedAndLaterDeathsRemainSeparateAndNotificationNeverConfirmsLoss() {
+    chat.announcement(client,NOTICE,0);
+    chat.announcement(client,HcwNotice.parse("Second(901) was killed in Karamja.",TIME),20);
+    var one=entry(3000,false);
+    chat.ready(client,one);
+    chat.tick(client,21000);
+    assertEquals(2,log.size());
+    assertTrue(log.get(1).value.contains("No Kill Cam available yet."));
+    assertNull(chat.match(log.get(1).value,21000));
+    assertNull(DeathBroadcast.announcement(new ChatMessage(null,ChatMessageType.GAMEMESSAGE,"",log.get(0).value,"",TIME)));
+    chat.tick(client,100000);
+    chat.announcement(client,HcwNotice.parse(LINE.replace("45 damage","12 damage"),TIME+100),100000);
+    var two=entry(103000,false);
+    chat.ready(client,two);
+    assertEquals(3,log.size());
+    assertEquals(one.id,chat.match(log.get(0).value,104000));
+    assertEquals(two.id,chat.match(log.get(2).value,104000));
+  }
+
+  @Test public void normalWorldIronmanReplayWithSameNameIsNotMerged() {
+    chat.announcement(client, NOTICE, 0);
+    var clip=ReplayFixture.clip(243);
+    clip.name="Example";
+    clip.kind=ReplayDetails.HCGIM;
+    var iron=new RecentDeaths.Death(UUID.randomUUID(),clip,new byte[]{1},NOW+5000,3_600_000,true);
+    chat.ready(client,iron);
+    chat.tick(client,21000);
+    assertEquals(2,log.size());
+    assertTrue(log.get(0).value.contains("No Kill Cam available yet."));
+    assertEquals(iron.id,chat.match(log.get(1).value,21000));
+  }
+
+  @Test public void aDifferentKillerCannotBorrowTheAnnouncementInEitherOrder() {
+    for (boolean first : new boolean[]{true,false}) {
+      chat.clear();
+      log.clear();
+      var wrong = entry(1200,true);
+      if (first) chat.ready(client, wrong);
+      String text = "Correct PK killed Example(1k) with a 10 damage hit in the Wilderness.";
+      chat.announcement(client, HcwNotice.parse(text,TIME), 1300);
+      if (!first) chat.ready(client, wrong);
+      assertEquals(1,log.size());
+      assertNull(chat.match(log.get(0).value,1400));
+      var clip=ReplayFixture.clip(243);
+      clip.pkVictim="Example";
+      clip.name="Correct_PK";
+      var correct=new RecentDeaths.Death(UUID.randomUUID(),clip,new byte[]{1},NOW+6000,3_600_000,true);
+      chat.ready(client, correct);
+      assertEquals(1,log.size());
+      assertEquals(correct.id,chat.match(log.get(0).value,6200));
+    }
   }
 }

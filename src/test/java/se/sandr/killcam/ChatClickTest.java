@@ -62,6 +62,7 @@ public class ChatClickTest {
 
   private static final class ChatBox {
     private String text;
+    private int rows;
     private Point cursor = new Point(35, 90);
     private Consumer<MenuEntry> action;
     private final MenuEntry entry = mock(MenuEntry.class, this::configure);
@@ -105,7 +106,9 @@ public class ChatClickTest {
         case "getWidget": return chat;
         case "getMouseCanvasPosition": return cursor;
         case "getMenu": return menu;
+        case "refreshChat": return null;
         case "addChatMessage":
+          rows++;
           assertEquals(ChatMessageType.GAMEMESSAGE, args[0]);
           assertEquals(false, args[4]);
           text = (String)args[2];
@@ -113,6 +116,8 @@ public class ChatClickTest {
             switch (m.getName()) {
               case "getId": return 42;
               case "getValue": return text;
+              case "getRuneLiteFormatMessage": return null;
+              case "setValue": text = (String)a[0]; return null;
               default: throw new AssertionError(m.getName());
             }
           });
@@ -122,13 +127,25 @@ public class ChatClickTest {
   }
 
   @Test public void manualLinkPlaysTheReceivedClipOnRegularWorldWithAnnouncementsAndAlertsOff() throws Exception {
+    clickReceivedReplay(false, false);
+  }
+
+  @Test public void lateReplayMakesTheExistingNoticePlayableAfterTheWait() throws Exception {
+    clickReceivedReplay(true, false);
+  }
+
+  @Test public void lateAnnouncementKeepsTheOriginalLinkPlayable() throws Exception {
+    clickReceivedReplay(true, true);
+  }
+
+  private void clickReceivedReplay(boolean merged, boolean replayFirst) throws Exception {
     var runtime = new KillCamRuntime();
     var box = new ChatBox();
     try (var engine = new ReplayEngine(listener)) {
       engine.setClientRevision(243);
       engine.display(KillCamConfig.Display.NONE);
       engine.regularWorld(true);
-      engine.notices(false);
+      engine.notices(merged);
       var clip = ReplayFixture.clip(243);
       receive(engine, new ReplayRelay.Event(ReplayCodec.encodeForRelay(clip), null, 0));
       var death = links.poll(5, TimeUnit.SECONDS);
@@ -145,7 +162,23 @@ public class ChatClickTest {
       client.set(runtime, box.client);
       var chat = KillCamRuntime.class.getDeclaredField("replayChat");
       chat.setAccessible(true);
-      ((ReplayChat)chat.get(runtime)).ready(box.client, death);
+      ReplayChat rows = (ReplayChat)chat.get(runtime);
+      if (merged) {
+        int time = (int)(death.receivedAt / 1000);
+        var notice = HcwNotice.parse("HCW Demo(975) was killed in Varlamore.", time);
+        assertNotNull(notice);
+        if (replayFirst) rows.ready(box.client, death);
+        // Announcement timestamps use wall time. The chat timer uses the client's monotonic clock.
+        long start = KillCamRuntime.now();
+        rows.announcement(box.client, notice, start);
+        rows.tick(box.client, start + 21_000);
+        if (!replayFirst) assertTrue(box.text.contains("No Kill Cam available yet"));
+      }
+      rows.ready(box.client, death);
+      assertEquals(1, box.rows);
+      assertEquals(merged, box.text.contains("Varlamore"));
+      assertTrue(box.text.contains("Click to play"));
+      assertFalse(box.text.contains("No Kill Cam available yet"));
 
       runtime.onPostMenuSort(new PostMenuSort());
       assertNull("Mouse is over another line", box.action);

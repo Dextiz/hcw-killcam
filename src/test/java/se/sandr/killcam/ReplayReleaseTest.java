@@ -534,6 +534,46 @@ public class ReplayReleaseTest {
     assertTrue("Could not click " + button + " for " + label, clicked.get());
   }
 
+  @Test public void disconnectedRecentTabOffersBothModesAndLeavesLocalDemosAlone() throws Exception {
+    var folder = new org.junit.rules.TemporaryFolder();
+    folder.create();
+    var root = net.runelite.client.util.Filepath.Unchecked.getRooted(folder.getRoot().toPath());
+    try (var engine = new ReplayEngine(new Listener())) {
+      AtomicInteger share = new AtomicInteger(), view = new AtomicInteger();
+      SwingUtilities.invokeAndWait(() -> {
+        var panel = new ReplayHistoryPanel(engine, new FavoriteReplays(() -> root),
+            new DownloadedReplays(() -> root, System::currentTimeMillis), null, null, null,
+            demo -> {}, () -> false, hidden -> {});
+        try {
+          panel.offerModes(share::incrementAndGet, view::incrementAndGet);
+          panel.onActivate();
+          assertNotNull(visibleText(panel, "Sharing and viewing are off"));
+          assertNotNull(visibleText(panel, "which sees your IP address."));
+          assertNull(visibleText(panel, "Refresh"));
+          assertNull(visibleText(panel, "Next page"));
+          assertNull(visibleText(panel, "No recent downloads"));
+          assertNull(engine.archive());
+          JButton accept = (JButton)visibleText(panel, "Accept sharing");
+          JButton viewer = (JButton)visibleText(panel, "Viewer only");
+          assertEquals(new java.awt.Color(0xe8b863), accept.getBackground());
+          assertEquals(new java.awt.Color(0xd2d2d2), viewer.getBackground());
+          assertEquals(new java.awt.Color(0x202020), viewer.getForeground());
+          accept.doClick(0);
+          assertEquals(1,share.get());
+          assertEquals(0,view.get());
+          assertNull(engine.archive());
+          ((javax.swing.AbstractButton)visibleText(panel, "Local Deaths")).doClick(0);
+          assertNull(visibleText(panel, "Viewer only"));
+          assertNotNull(visibleText(panel, "Demo CG"));
+          ((javax.swing.AbstractButton)visibleText(panel, "Recent Deaths")).doClick(0);
+          ((JButton)visibleText(panel, "Viewer only")).doClick(0);
+          assertEquals(1,view.get());
+          assertEquals(1,share.get());
+        } finally { panel.close(); }
+      });
+    } finally { folder.delete(); }
+  }
+
   @Test public void devPreviewNeverQueuesAReplayOrRevivesAnUpload() throws Exception {
     try (ReplayEngine engine = new ReplayEngine(new Listener())) {
       SwingUtilities.invokeAndWait(() -> {

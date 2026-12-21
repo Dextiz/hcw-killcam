@@ -1,13 +1,13 @@
 package se.sandr.killcam;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
+import net.runelite.api.events.ChatMessage;
 import okhttp3.Call;
 import okhttp3.Callback;
-import okhttp3.CookieJar;
 import okhttp3.HttpUrl;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -15,82 +15,73 @@ import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
 
-/** The single provisioned installation can send public HCW notices. A viewer never gets a key. */
+/** A short-lived assignment on an existing poll. No persistent ID, file, or secret in the plugin. */
 final class HcwNoticePublisher {
   private static final MediaType TYPE = MediaType.parse(HcwNotice.TYPE);
+  private static final Pattern GRANT = Pattern.compile(HcwNotice.LEASE + "[a-f0-9]{32}");
   private final OkHttpClient http;
   private final HttpUrl endpoint;
-  private final String authorization;
   private final Deque<HcwNotice> pending = new ArrayDeque<>();
+  private final Deque<HcwNotice> recent = new ArrayDeque<>();
   private Call sending;
-  private boolean enabled;
-  private long retryAt;
+  private String lease;
+  private long validUntil, retryAt;
 
-  static HcwNoticePublisher provisioned(KillCamRuntime.PluginDirectory dir, OkHttpClient http, HttpUrl relay) {
-    if (relay == null) return null;
-    try {
-      // Deliberately outside RuneLite profiles, normal settings and all distributed jars.
-      var file = dir.get().joinSegment("hcw-announcements.key");
-      if (!file.exists() || file.size() > 66) return null;
-      try (var input = file.openInputStream()) {
-        String key = new String(input.readNBytes(67), StandardCharsets.US_ASCII).strip();
-        if (key.matches("[a-f0-9]{64}")) return new HcwNoticePublisher(http,relay,key);
-      }
-    } catch (IOException | SecurityException unavailable) {
-      // A missing private source must never interrupt replay recording or viewing.
-    }
-    return null;
-  }
-
-  private HcwNoticePublisher(OkHttpClient http, HttpUrl relay, String key) {
-    this.http = http.newBuilder().cookieJar(CookieJar.NO_COOKIES).followRedirects(false)
-        .followSslRedirects(false).retryOnConnectionFailure(false).callTimeout(4,TimeUnit.SECONDS).build();
+  HcwNoticePublisher(OkHttpClient http, HttpUrl relay) {
+    // The parent client already disables cookies, redirects and automatic connection retries.
+    this.http = http.newBuilder().callTimeout(4, TimeUnit.SECONDS).build();
     endpoint = relay.newBuilder().query(HcwNotice.QUERY).build();
-    authorization = "Bearer " + key;
   }
 
-  synchronized void enable(boolean sharing) {
-    enabled = sharing;
-    if (!sharing) clear();
+  synchronized void assignment(String header, long now) {
+    if (header == null || !GRANT.matcher(header).matches()) {
+      clear();
+      return;
+    }
+    if (!header.equals(lease)) clear();
+    lease = header;
+    validUntil = now + 40_000;
   }
 
   synchronized void clear() {
     pending.clear();
+    recent.clear();
     if (sending != null) sending.cancel();
     sending = null;
+    lease = null;
     retryAt = 0;
   }
 
-  synchronized void offer(String line, int seconds, long now) {
-    if (!enabled || pending.size() >= 16 || line == null) return;
-    // Game names can use underscores for spaces. Normalize only the killer prefix,
-    // preserving the victim spelling used by the local replay matcher.
-    HcwNotice notice = HcwNotice.parse(line,seconds);
-    if (notice == null && line.indexOf('_') >= 0) {
-      int split = line.indexOf(" killed ");
-      if (split > 0 && split <= 12) {
-        line = line.substring(0,split).replace('_',' ').strip() + line.substring(split);
-        notice = HcwNotice.parse(line,seconds);
-      }
-    }
-    if (notice == null || Math.abs(now/1000 - seconds) > 15) return;
-    for (HcwNotice old : pending) if (old.text.equals(line)) return;
+  synchronized void offer(ChatMessage event, long now) {
+    if (lease == null || now >= validUntil || pending.size() >= 16) return;
+    HcwNotice notice = DeathBroadcast.publicNotice(event, now);
+    if (notice == null) return;
+    String key = notice.key();
+    for (HcwNotice old : recent) if (old.key().equals(key)) return;
+    if (recent.size() >= 64) recent.removeFirst();
+    recent.addLast(notice);
     pending.addLast(notice);
     tick(now);
   }
 
   synchronized void tick(long now) {
-    if (!enabled || sending != null || now < retryAt) return;
-    while (!pending.isEmpty() && Math.abs(now/1000 - pending.getFirst().timestamp) > 15) pending.removeFirst();
+    if (lease == null) return;
+    if (now >= validUntil) { clear(); return; }
+    while (!recent.isEmpty() && now / 1000 - recent.getFirst().timestamp > 30) recent.removeFirst();
+    if (sending != null || now < retryAt) return;
+    while (!pending.isEmpty() && Math.abs(now / 1000 - pending.getFirst().timestamp) > 15) {
+      pending.removeFirst();
+      retryAt = 0;
+    }
     if (pending.isEmpty()) return;
-    Request request = new Request.Builder().url(endpoint).header("Authorization",authorization)
-        .header("Cache-Control","no-store").put(RequestBody.create(TYPE,pending.getFirst().bytes())).build();
+    Request request = new Request.Builder().url(endpoint).header(HcwNotice.HEADER, lease)
+        .header("Cache-Control", "no-store").put(RequestBody.create(TYPE, pending.getFirst().bytes())).build();
     sending = http.newCall(request);
     sending.enqueue(new Callback() {
       @Override public void onFailure(Call call, IOException failed) { complete(call, true); }
       @Override public void onResponse(Call call, Response response) {
         try (Response reply = response) {
-          complete(call, reply.code()==408 || reply.code()==429 || reply.code()>=500);
+          complete(call, reply.code() == 408 || reply.code() == 429 || reply.code() >= 500);
         }
       }
     });

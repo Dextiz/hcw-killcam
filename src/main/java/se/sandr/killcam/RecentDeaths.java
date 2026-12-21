@@ -33,6 +33,7 @@ final class RecentDeaths {
     boolean estimatedTime, cacheQueued, chatLinked;
     final long expiresAt;
     final boolean pk;
+    final String pkKiller;
     final ReplayStats stats;
     final byte[] data, trackSelection;
     final boolean fromRelay;
@@ -57,6 +58,7 @@ final class RecentDeaths {
       revision = clip.revision;
       kind = clip.kind;
       pk = clip.pkVictim != null;
+      pkKiller = pk && clip.name != null ? playerKey(clip.name) : null;
       stats = ReplayStats.forClip(clip);
       filterTotal = !pk && stats != null ? stats.total : clip.archiveTotalLevel;
       this.receivedAt = receivedAt;

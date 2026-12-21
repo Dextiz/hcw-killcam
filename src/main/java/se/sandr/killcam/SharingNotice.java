@@ -1,12 +1,19 @@
 package se.sandr.killcam;
 
+import java.awt.Color;
+import java.awt.Component;
 import java.awt.Container;
+import java.awt.Dimension;
 import java.awt.FlowLayout;
+import java.awt.Font;
+import java.awt.GridLayout;
+import java.awt.Insets;
 import java.awt.Window;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JDialog;
 import javax.swing.JLabel;
+import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JToggleButton;
 import javax.swing.SwingUtilities;
@@ -20,24 +27,85 @@ final class SharingNotice {
 
   private SharingNotice() {}
 
-  static String[] choices(boolean initial) {
-    return initial ? new String[]{"Accept sharing"} : new String[]{"Accept sharing", "Cancel"};
+  static String acceptanceKey(boolean live) {
+    // Neither the old replay-only agreement nor the local test can enable forwarding.
+    return live ? "replayAndHcwNotices120Accepted" : "localRecording120Accepted";
   }
 
-  static Object[] content(boolean initial, boolean live, boolean source) {
+  static String[] choices(boolean initial, boolean live) {
+    String action = live ? "Accept sharing" : "Enable local test";
+    return initial ? new String[]{action} : new String[]{action, "Cancel"};
+  }
+
+  enum Style {
+    SHARE(0xe8b863, 0x23180d), VIEWER(0xd2d2d2, 0x202020), CANCEL(0x356683, 0xffffff);
+
+    final Color background, foreground;
+    Style(int background, int foreground) {
+      this.background = new Color(background);
+      this.foreground = new Color(foreground);
+    }
+  }
+
+  static JButton action(String title, Style style, boolean large) {
+    JButton button = new JButton(title);
+    button.setOpaque(true);
+    button.setBackground(style.background);
+    button.setForeground(style.foreground);
+    button.setFont(button.getFont().deriveFont(Font.BOLD, large ? 16f : 14f));
+    button.setMargin(new Insets(large ? 9 : 7, 8, large ? 9 : 7, 8));
+    button.setAlignmentX(Component.CENTER_ALIGNMENT);
+    button.setMaximumSize(new Dimension(Integer.MAX_VALUE, button.getPreferredSize().height));
+    return button;
+  }
+
+  // Use the entire dialog width, including the space below the information icon.
+  static final class Prompt {
+    final JOptionPane pane;
+    final JButton accept, cancel;
+    final JPanel footer = new JPanel(new GridLayout(1, 0, 8, 0));
+
+    Prompt(boolean initial, boolean live) {
+      pane = new JOptionPane(content(initial, live), JOptionPane.INFORMATION_MESSAGE,
+          JOptionPane.DEFAULT_OPTION, null, new Object[0], null);
+      String[] options = choices(initial, live);
+      accept = action(options[0], Style.SHARE, initial);
+      accept.setDefaultCapable(false);
+      accept.addActionListener(event -> pane.setValue(JOptionPane.OK_OPTION));
+      footer.setBorder(BorderFactory.createEmptyBorder(0, 12, 12, 12));
+      footer.add(accept);
+      cancel = initial ? null : action(options[1], Style.CANCEL, false);
+      if (cancel != null) {
+        cancel.addActionListener(event -> pane.setValue(JOptionPane.CANCEL_OPTION));
+        footer.add(cancel);
+      }
+    }
+
+    boolean show(Component owner, String title) {
+      JDialog dialog = pane.createDialog(owner, title);
+      try {
+        dialog.getContentPane().add(footer, java.awt.BorderLayout.SOUTH);
+        dialog.getRootPane().setDefaultButton(cancel);
+        dialog.pack();
+        dialog.setLocationRelativeTo(owner);
+        dialog.setVisible(true);
+        return Integer.valueOf(JOptionPane.OK_OPTION).equals(pane.getValue());
+      } finally {
+        dialog.dispose();
+      }
+    }
+  }
+
+  static Object[] content(boolean initial, boolean live) {
     String viewer = initial
-        ? "<b>Prefer Viewer only?</b> Switch anytime in<br><b>Settings &gt; Recording &amp; sharing</b>.<br>"
-        : "You can turn sharing off anytime in settings.<br>";
-    String operator = source ? "<br><br><b>HCW source:</b> Accepting also forwards public HCW death "
-        + "announcements with names, damage and location. No other chat is forwarded." : "";
+        ? "<b>Prefer Viewer only?</b> Choose it in <b>Recent Deaths</b><br>or <b>Settings &gt; Recording &amp; sharing</b>."
+        : "Switch to <b>Viewer only</b> anytime in settings.";
     String summary = live
-        ? "<b>Auto-share</b> up to 14s of game events. No video.<br>"
-            + "<b>ONLY</b> if you lose a hardcore life or get an HCW kill.<br><br>"
-            + "Replays are public for up to <b>7 days</b> and may show your name, location, stats, gear, "
-            + "inventory and bank estimate.<br><br>"
-            + viewer + "Our server sees your IP." + operator
-        : "<b>Local test</b> saves replays on this device. Nothing is uploaded. Your choice here "
-            + "does not authorize live sharing.";
+        ? "<b>Auto-share replays</b> (up to 14s, no video) <b>ONLY</b> for your hardcore deaths or HCW kills.<br>"
+            + "Public for up to <b>7 days</b>. May show names, stats, gear, inventory, location and bank estimate.<br><br>"
+            + "<b>On HCW</b> we also relay public death announcements with names, damage and location. No other chat.<br><br>"
+            + viewer + "<br>Our server sees your IP."
+        : "<b>Local test</b> saves replays on this device. Nothing is uploaded. This does not enable live sharing.";
     summary += "<br><br><i>But since you never die, this doesn’t matter… Right?</i>";
 
     JLabel more = new JLabel(INTRO + "<b>When</b> · Losing HCW or HCIM status, a confirmed HCGIM life loss "
@@ -45,9 +113,12 @@ final class SharingNotice {
         + "<b>Replay data</b> · Player names and combat levels, skills, total level, game mode, items and "
         + "quantities, including ground items. Auto-sharing requests boss KC and rank once. "
         + "Our server also sees a random session ID.<br><br>"
+        + "<b>HCW broadcasts</b> · Selected sharing clients relay the game's public death lines, "
+        + "including other players' names, total levels, killers, damage and regions. "
+        + "Viewers on regular worlds can opt in. No private, friends or clan chat.<br><br>"
         + "<b>Storage</b> · Downloads stay for up to 7 days. Your deaths and favorites stay until unstarred. "
         + "Other viewers can keep copies.<br><br>"
-        + "<b>Viewer only NEVER</b> uploads automatically. It saves your PKs locally too. "
+        + "<b>Viewer only NEVER</b> forwards announcements or uploads automatically. It saves your PKs locally too. "
         + "You can confirm a one-time share without your bank estimate." + END);
     more.setBorder(BorderFactory.createEmptyBorder(8, 0, 0, 0));
     more.setVisible(false);

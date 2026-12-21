@@ -57,11 +57,13 @@ Click **New Kill Cam → Click to play**, choose **Play Kill Cam** on a matching
 
 ### HCW on regular worlds
 
-Enable this option to receive public Hardcore Worlds death announcements in chat while playing on a regular world. **Viewer only** is enough. On a Hardcore World the game already shows the announcement, so the plugin does not request another copy. Switching worlds updates the subscription. The option never forwards your own chat.
+Turn on **Extra → HCW on regular worlds** to see public Hardcore Worlds death announcements while playing on a regular world. **Viewer only** is enough. The option is off by default. On a Hardcore World the game already shows the announcement, so the plugin stops requesting copies when you switch there.
 
-An announcement can arrive without a replay. After about 20 seconds the same line shows **No Kill Cam available yet.** A matching replay arriving later can clear that message. A replay can also arrive first. On regular worlds you can open a valid received HCW replay from chat even if the announcement feed is off. A manual link alone does not trigger an automatic popup.
+The announcement and a matching replay share one chat line, whichever arrives first. After about 20 seconds without a replay, the line shows **No Kill Cam available yet.** A match within 90 seconds can replace that text with **Click to play**. You can still open received replays from chat with announcements off. A manual link alone does not trigger an automatic popup.
 
-The relay accepts announcements only from a separately authorized installation of the same plugin. It must be on a Hardcore World and explicitly accept forwarding public game death announcements, which can include names, damage and location. The public package contains no publishing credential. If that source is offline, standalone announcements may be missing. Announcement messages are transient and do not create an archive entry.
+When you **Accept sharing** and play on a Hardcore World, the relay can select your client to forward the game's public death announcements. These can include other players' names, total levels, killers, damage, regions and the time of the announcement. The plugin accepts only recognized public game messages. It does not forward private, clan, friends or player chat. **Viewer only** never forwards announcements.
+
+The relay selects up to eight sharing sessions at a time. Two distinct sessions must report the same announcement within 15 seconds before the relay forwards it. A session does not prove a player's identity. Announcements can be missed if too few players are reporting. Repeated reports are combined and standalone announcements do not create replay archive entries.
 
 ## How it works
 
@@ -75,7 +77,9 @@ The relay returns a compatible timeline to older clients when possible. On HCW, 
 
 ## Sharing and privacy
 
-On first use, select **Accept sharing** to send eligible recordings to our HTTPS relay automatically. If you prefer to watch, close the prompt and enable **Viewer only** under **Settings → Recording & sharing**. Closing the prompt leaves uploading off. Your viewing filters do not limit who can see a replay you choose to share.
+Select **Accept sharing** to upload eligible recordings automatically and help forward public HCW death announcements. An earlier replay-only agreement does not enable this. The plugin asks again on startup if neither online mode is active. Closing the prompt leaves the plugin offline. You can still play local demos and saved replays.
+
+To watch without automatic uploads, choose **Viewer only** in **Recent Deaths** or **Settings → Recording & sharing**. Your viewing filters do not limit who can see a replay you choose to share.
 
 | Event | Automatic upload requires |
 | --- | --- |
@@ -95,7 +99,7 @@ Ordinary deaths and unconfirmed losses are ineligible for automatic sharing. A c
 
 ### Viewer only
 
-**Viewer only never uploads replays automatically.** Your confirmed deaths and your announced HCW PKs are saved on this device. Choose **Share** and confirm to send one recording without your bank estimate. The next recording stays private. You must be logged in as the character that recorded it.
+**Viewer only never uploads replays automatically or forwards announcements.** Your confirmed deaths and your announced HCW PKs are saved on this device. Choose **Share** and confirm to send one recording without your bank estimate. The next recording stays private. You must be logged in as the character that recorded it.
 
 ### Storage and delivery
 
@@ -111,6 +115,8 @@ Build and run the automated tests with JDK 17.
 ./gradlew build
 ./gradlew run
 ```
+
+**Enable local test** only saves replays on this device. It does not grant consent for live sharing.
 
 Run `./gradlew --continuous publishDevBundle` in a second terminal to rebuild and reload the plugin after source changes. The development launcher watches the last successful build. To share builds between development clients, start them with the same `-PhcwDevBundle` path. `-PhcwDevHome` selects an existing development profile directory when launching a client.
 

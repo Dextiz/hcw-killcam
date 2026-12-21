@@ -7,6 +7,8 @@ import java.util.regex.Pattern;
 /** Only the two public HCW game-message layouts. No free-form chat, formatting or replay data. */
 final class HcwNotice {
   static final String HEADER = "HCW-Announcements";
+  static final String OFFER = "report-v1";
+  static final String LEASE = OFFER + " ";
   static final String TYPE = "application/vnd.hcw.announcement";
   static final int LIMIT = 208;
   static final String QUERY = "announcement=1";
@@ -36,6 +38,11 @@ final class HcwNotice {
     }
     String victim = match.group(1).strip();
     return victim.isEmpty() ? null : new HcwNotice(line, victim, seconds);
+  }
+
+  // Ignore differences in the game's rendering of character spaces and case.
+  String key() {
+    return text.replace('_', ' ').toLowerCase(java.util.Locale.ROOT);
   }
 
   byte[] bytes() {

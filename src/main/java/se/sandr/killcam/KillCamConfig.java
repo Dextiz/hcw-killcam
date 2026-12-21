@@ -29,7 +29,7 @@ public interface KillCamConfig extends Config {
   @ConfigSection(name = "Types of deaths", description = "Choose what you receive. These settings never enable sharing.",
       position = 1, closedByDefault = true)
   String SOURCES = "deathSources";
-  @ConfigSection(name = "Recording & sharing", description = "Choose whether to share your own recordings.",
+  @ConfigSection(name = "Recording & sharing", description = "Choose whether to share replays and public HCW announcements.",
       position = 2, closedByDefault = true)
   String SHARING = "recording";
   @ConfigSection(name = "Extra", description = "Filter by total level, customize sound and receive HCW announcements.",
@@ -81,7 +81,8 @@ public interface KillCamConfig extends Config {
       keyName = SHARING_KEY,
       name = "Death Replay Sharing",
       description = "Keep your hardcore deaths locally and share them and your announced PKs automatically. "
-          + "Replays include names, location, skills, inventory, equipment and stack sizes. Your death can include a bank estimate.",
+          + "Replays can include names, location, skills, inventory, gear and bank estimate. On HCW this can also "
+          + "relay the game's public death announcements with names, damage and location. No other chat.",
       warning = RELAY_WARNING,
       section = SHARING, position = 0)
   default boolean shareDeathReplays() {
@@ -92,7 +93,7 @@ public interface KillCamConfig extends Config {
       keyName = VIEWER_ONLY_KEY,
       name = "Viewer only",
       description = "Watch shared replays. Your HCW deaths and announced PKs stay on this device until you remove them. "
-          + "Sharing requires confirmation.",
+          + "No announcements are forwarded. Sharing one replay requires confirmation.",
       warning = RELAY_WARNING,
       section = SHARING, position = 1)
   default boolean viewerOnly() {

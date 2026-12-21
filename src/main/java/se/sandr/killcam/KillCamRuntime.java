@@ -53,10 +53,8 @@ final class KillCamRuntime {
   // configuration profile must never turn that choice into an upload consent.
   private static final String MODE_PROMPT_SEEN_KEY = LIVE_RELAY == null
       ? "localModePromptSeen" : "replayModePromptSeen";
-  private static final String SHARING_ACCEPTED_KEY = LIVE_RELAY == null
-      ? "localRecording120Accepted" : "replaySharing120Accepted";
-  private static final String SOURCE_ACCEPTED_KEY = "publicHcwSourceAccepted";
-  private static final String SHARING_TITLE = "Death Replay Sharing";
+  private static final String SHARING_ACCEPTED_KEY = SharingNotice.acceptanceKey(LIVE_RELAY != null);
+  private static final String SHARING_TITLE = LIVE_RELAY == null ? "Local replay test" : "Death Replay Sharing";
   private static final String POSITION_KEY = "replayLocation";
   private static final String CAMERA_POSITION_KEY = "cameraIconLocation";
   private static final String HIDE_DEMOS_KEY = "hideDemos";
@@ -85,7 +83,6 @@ final class KillCamRuntime {
   private enum ReplayMode { LOCAL, SHARE, VIEWER_ONLY }
   private volatile ReplayMode replayMode = ReplayMode.LOCAL;
   private final ReplayChat replayChat = new ReplayChat();
-  private volatile HcwNoticePublisher noticeSource;
   private boolean writingReplayMode;
   private volatile KillCamConfig.Audience audience = KillCamConfig.Audience.ALL;
   private long nextAudienceRefresh;
@@ -128,7 +125,6 @@ final class KillCamRuntime {
           hasCustomSound ? KillCamConfig.ReplaySound.CUSTOM_FILE : KillCamConfig.ReplaySound.ICE_BARRAGE);
     }
     favorites = new FavoriteReplays(pluginDirectory);
-    noticeSource = HcwNoticePublisher.provisioned(pluginDirectory, http, LIVE_RELAY);
     customSound = new CustomReplaySound(pluginDirectory, audioPlayer);
     window =
         new ReplayWindow(
@@ -243,7 +239,7 @@ final class KillCamRuntime {
       }
     });
     createHistory(engine, favorites, new DownloadedReplays(pluginDirectory, System::currentTimeMillis));
-    restoreReplayMode();
+    restoreReplayMode(true);
     if (DEVELOPMENT_CAPTURE)
       org.slf4j.LoggerFactory.getLogger(KillCamRuntime.class).info("HCW Kill Cam development capture ready");
   }
@@ -259,6 +255,9 @@ final class KillCamRuntime {
           () -> Boolean.parseBoolean(settings.getConfiguration(CONFIG_GROUP, HIDE_DEMOS_KEY)),
           hidden -> settings.setConfiguration(CONFIG_GROUP, HIDE_DEMOS_KEY, hidden));
       ironOptions.refresh();
+      if (LIVE_RELAY != null)
+        history.offerModes(() -> chooseFromHistory(worker, ReplayMode.SHARE),
+            () -> chooseFromHistory(worker, ReplayMode.VIEWER_ONLY));
       if (DEVELOPMENT_CAPTURE)
         history.addUploadPreview(() -> playFromHistory(worker, revision -> worker.playDemo(ReplayDemo.first(), revision)));
       historyButton = NavigationButton.builder()
@@ -367,7 +366,7 @@ final class KillCamRuntime {
     viewer.setProfile(id, stats, ReplayStats.icon(sprites, stats.skill), ReplayStats.icon(sprites, stats.boss));
   }
 
-  private synchronized void restoreReplayMode() {
+  private synchronized void restoreReplayMode(boolean startup) {
     if (window == null) return;
     long change = ++modeChange;
     ReplayMode saved = config.viewerOnly() ? ReplayMode.VIEWER_ONLY
@@ -376,33 +375,31 @@ final class KillCamRuntime {
     if (renewConsent) saved = ReplayMode.LOCAL;
     applyReplayMode(saved);
     if ((LIVE_RELAY != null || DEVELOPMENT_CAPTURE) && saved == ReplayMode.LOCAL
-        && (renewConsent || !Boolean.parseBoolean(settings.getConfiguration(CONFIG_GROUP, MODE_PROMPT_SEEN_KEY)))) {
+        && (renewConsent || startup && LIVE_RELAY != null || !oldFlag(MODE_PROMPT_SEEN_KEY))) {
       ReplayWindow viewer = window;
       SwingUtilities.invokeLater(() -> askInitialSharingConsent(viewer, change));
     }
   }
 
-  private Object[] sharingContent(boolean initial) {
-    return SharingNotice.content(initial, LIVE_RELAY != null, noticeSource != null);
+  private synchronized void chooseFromHistory(ReplayEngine worker, ReplayMode choice) {
+    if (worker != engine || window == null || LIVE_RELAY == null || replayMode != ReplayMode.LOCAL) return;
+    ReplayWindow viewer = window;
+    long change = ++modeChange;
+    if (choice == ReplayMode.VIEWER_ONLY) completeModeChange(viewer, change, choice);
+    else SwingUtilities.invokeLater(() -> askSharingConsent(viewer, change));
   }
 
   private void askInitialSharingConsent(ReplayWindow viewer, long change) {
     if (!currentModeChange(viewer, change)) return;
-    Object[] message = sharingContent(true);
-    String[] choices = SharingNotice.choices(true);
-    int answer = JOptionPane.showOptionDialog(client.getCanvas(), message, SHARING_TITLE,
-        JOptionPane.DEFAULT_OPTION, JOptionPane.INFORMATION_MESSAGE, null, choices, null);
+    boolean accepted = new SharingNotice.Prompt(true, LIVE_RELAY != null).show(client.getCanvas(), SHARING_TITLE);
     // Closing the window is not consent. The settings remain available in local mode.
-    completeModeChange(viewer, change, answer == 0 ? ReplayMode.SHARE : ReplayMode.LOCAL);
+    completeModeChange(viewer, change, accepted ? ReplayMode.SHARE : ReplayMode.LOCAL);
   }
 
   private void askSharingConsent(ReplayWindow viewer, long change) {
     if (!currentModeChange(viewer, change)) return;
-    String[] choices = SharingNotice.choices(false);
-    Object[] message = sharingContent(false);
-    int answer = JOptionPane.showOptionDialog(client.getCanvas(), message, SHARING_TITLE,
-        JOptionPane.DEFAULT_OPTION, JOptionPane.INFORMATION_MESSAGE, null, choices, choices[1]);
-    if (answer == 0) completeModeChange(viewer, change, ReplayMode.SHARE);
+    boolean accepted = new SharingNotice.Prompt(false, LIVE_RELAY != null).show(client.getCanvas(), SHARING_TITLE);
+    if (accepted) completeModeChange(viewer, change, ReplayMode.SHARE);
   }
 
   private synchronized boolean currentModeChange(ReplayWindow viewer, long change) {
@@ -414,26 +411,24 @@ final class KillCamRuntime {
     ++modeChange;
     if (mode == ReplayMode.SHARE) {
       settings.setConfiguration(CONFIG_GROUP, SHARING_ACCEPTED_KEY, true);
-      if (noticeSource != null) settings.setConfiguration(CONFIG_GROUP, SOURCE_ACCEPTED_KEY, true);
     }
     settings.setConfiguration(CONFIG_GROUP, MODE_PROMPT_SEEN_KEY, true);
     applyReplayMode(mode);
   }
 
   private boolean sharingAccepted() {
-    return Boolean.parseBoolean(settings.getConfiguration(CONFIG_GROUP, SHARING_ACCEPTED_KEY))
-        && (noticeSource == null || Boolean.parseBoolean(settings.getConfiguration(CONFIG_GROUP, SOURCE_ACCEPTED_KEY)));
+    return oldFlag(SHARING_ACCEPTED_KEY);
   }
 
   private void applyReplayMode(ReplayMode mode) {
     boolean share = mode == ReplayMode.SHARE;
     boolean watch = mode == ReplayMode.VIEWER_ONLY;
     replayMode = mode;
-    if (noticeSource != null) noticeSource.enable(share && sharingAccepted());
     hiscores.cancel();
     ReplayEngine worker = engine;
     if (worker != null) {
       worker.setRelayMode(http, mode == ReplayMode.LOCAL ? null : LIVE_RELAY, share, favorites);
+      refreshArchive();
       game.invokeLater(() -> {
         if (engine == worker && replayMode == mode) {
           clearCapture();
@@ -478,7 +473,6 @@ final class KillCamRuntime {
     }
     if (replayMode == ReplayMode.SHARE && (!enabled || changed == ReplayMode.VIEWER_ONLY)) {
       settings.unsetConfiguration(CONFIG_GROUP, SHARING_ACCEPTED_KEY);
-      settings.unsetConfiguration(CONFIG_GROUP, SOURCE_ACCEPTED_KEY);
     }
     applyReplayMode(enabled ? changed : ReplayMode.LOCAL);
     settings.setConfiguration(CONFIG_GROUP, MODE_PROMPT_SEEN_KEY, true);
@@ -503,9 +497,10 @@ final class KillCamRuntime {
     if (worker != null && viewer != null) {
       updateDisplay(viewer, worker);
       updateFilters(worker);
-      refreshArchive();
+      worker.notices(config.hcwAnnouncements());
+      game.invokeLater(replayChat::stopAnnouncements);
     }
-    restoreReplayMode();
+    restoreReplayMode(false);
   }
 
   @FunctionalInterface
@@ -514,8 +509,6 @@ final class KillCamRuntime {
   }
 
   synchronized void stop() {
-    if (noticeSource != null) noticeSource.enable(false);
-    noticeSource = null;
     replayChat.clear();
     if (ironOptions != null) SwingUtilities.invokeLater(ironOptions::stop);
     ReplayWindow viewer = window;
@@ -1137,9 +1130,6 @@ final class KillCamRuntime {
   @Subscribe
   public void onGameTick(GameTick e) {
     replayChat.tick(client,now());
-    HcwNoticePublisher source = noticeSource;
-    if (source != null && client.getWorldType().contains(WorldType.HARDCORE_MAIN))
-      source.tick(System.currentTimeMillis());
     skillUpdate = true;
     updateIron();
     ReplayEngine worker = engine;
@@ -1454,14 +1444,12 @@ final class KillCamRuntime {
     }
     DeathBroadcast.Death death = DeathBroadcast.parse(line);
     if (death == null) return;
-    HcwNoticePublisher source = noticeSource;
-    if (source != null && replayMode == ReplayMode.SHARE && client.getWorldType().contains(WorldType.HARDCORE_MAIN)
-        && (event.getName() == null || event.getName().isBlank())
-        && (event.getSender() == null || event.getSender().isBlank()))
-      source.offer(line,event.getTimestamp(),System.currentTimeMillis());
     Player player = client.getLocalPlayer();
     String name = player == null ? null : player.getName();
     ReplayMode mode = replayMode;
+    if (player != null && state == GameState.LOGGED_IN && mode == ReplayMode.SHARE
+        && client.getWorldType().contains(WorldType.HARDCORE_MAIN))
+      worker.forwardAnnouncement(event);
     worker.onBroadcast(death, event.getTimestamp(), mode == ReplayMode.SHARE ? name : null);
     if (name == null || name.isBlank() || RecentDeaths.playerKey(name).equals(RecentDeaths.playerKey(death.player))) {
       observeLoss(DeathConfirmation.Signal.ANNOUNCEMENT, death.player);
@@ -1477,10 +1465,6 @@ final class KillCamRuntime {
     if (gs == GameState.LOGGED_IN && engine != null)
       engine.regularWorld(!client.getWorldType().contains(WorldType.HARDCORE_MAIN));
     if (gs == GameState.LOGIN_SCREEN) replayChat.clear();
-    HcwNoticePublisher source = noticeSource;
-    if (source != null && (gs == GameState.HOPPING || gs == GameState.CONNECTION_LOST
-        || gs == GameState.LOGIN_SCREEN || gs == GameState.LOGGED_IN && !client.getWorldType().contains(WorldType.HARDCORE_MAIN)))
-      source.clear();
     if (gs == GameState.HOPPING || gs == GameState.CONNECTION_LOST) replayChat.stopAnnouncements();
     if (engine != null) engine.setClientRevision(gs == GameState.LOGGED_IN ? client.getRevision() : 0);
     if (gs != GameState.LOGGED_IN) {
