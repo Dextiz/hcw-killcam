@@ -19,7 +19,8 @@ final class ReplayLand {
       top = new int[SIZE][SIZE],
       shape = new int[SIZE][SIZE],
       texture = new int[SIZE][SIZE];
-  private final int[][] lowerHeights = new int[SIZE + 1][SIZE + 1];
+  private final boolean[] bridges = new boolean[SIZE * SIZE];
+  private final int[][] bridgeHeights = new int[SIZE + 1][SIZE + 1];
   private final boolean[] paintsBelow = new boolean[SIZE * SIZE];
   final List<Scenery> scenery = new ArrayList<>();
   private final Map<Integer, Region> regions = new HashMap<>();
@@ -47,7 +48,7 @@ final class ReplayLand {
     int id, type, rotation, x, y, templateRotation, contour = -1;
     double centerX, centerY, shadow;
     Integer mesh;
-    boolean absent, below;
+    boolean absent, below, bridge;
   }
 
   private Region region(int wx, int wy) {
@@ -123,11 +124,15 @@ final class ReplayLand {
         if (t == null) continue;
         Region region = region(t[0], t[1]);
         if (region == null) continue;
-        int x = t[0] & 63, y = t[1] & 63, plane = t[2], z = plane;
-        if (z < 3 && (region.getTileSetting(1, x, y) & 2) != 0) z++;
-        heights[i][j] = -region.getTileHeight(z, x, y);
-        lowerHeights[i][j] = -region.getTileHeight(plane, x, y);
+        int x = t[0] & 63, y = t[1] & 63, plane = t[2];
+        // Bridge flags belong to tiles. A shared corner needs both physical heights,
+        // even at the edge of a map square (e.g. the pillars on Zulrah's island).
+        heights[i][j] = -region.getTileHeight(plane, x, y);
+        bridgeHeights[i][j] = -region.getTileHeight(Math.min(3, plane + 1), x, y);
         if (i == SIZE || j == SIZE) continue;
+        boolean bridge = plane < 3 && (region.getTileSetting(1, x, y) & 2) != 0;
+        bridges[i * SIZE + j] = bridge;
+        int z = bridge ? plane + 1 : plane;
         boolean paintReady = paintTile(region, x, y, z, i, j, t[3]);
         boolean showsBelow = z != plane && floor[i][j] == -1 && top[i][j] == -1 && texture[i][j] == -1;
         paintsBelow[i * SIZE + j] = showsBelow;
@@ -205,6 +210,7 @@ final class ReplayLand {
       prop.rotation = location.getOrientation();
       prop.templateRotation = tile[3];
       prop.below = below;
+      prop.bridge = plane != tile[2];
       scenery.add(prop);
     }
   }
@@ -256,8 +262,8 @@ final class ReplayLand {
 
   static class Terrain {
     int index;
-    int[] heights, lowerHeights, floor, top, shape, texture;
-    boolean[] paintsBelow;
+    int[] heights, bridgeHeights, floor, top, shape, texture;
+    boolean[] bridges, paintsBelow;
     List<TerrainProp> props = new ArrayList<>();
   }
 
@@ -265,7 +271,7 @@ final class ReplayLand {
     final int mesh, yaw, contour;
     final ReplayArena.PropKey key;
     final float x, y, shadow;
-    final boolean below;
+    final boolean below, bridge;
 
     TerrainProp(Scenery prop, int startX, int startY) {
       mesh = prop.mesh;
@@ -276,6 +282,7 @@ final class ReplayLand {
       y = (float) prop.centerY;
       shadow = (float) prop.shadow;
       below = prop.below;
+      bridge = prop.bridge;
     }
   }
 
@@ -287,7 +294,8 @@ final class ReplayLand {
     Terrain t = new Terrain();
     t.index = index;
     t.heights = flatten(heights);
-    t.lowerHeights = flatten(lowerHeights);
+    t.bridgeHeights = flatten(bridgeHeights);
+    t.bridges = bridges.clone();
     t.paintsBelow = paintsBelow.clone();
     t.floor = flatten(floor);
     t.top = flatten(top);

@@ -58,7 +58,7 @@ public class ReplayTerrainTest {
         Arrays.stream(raster.rgb).anyMatch(pixel -> pixel != background));
     assertEquals(64, ground.triangles.get(0).points[0][2], 0);
     assertEquals(120, ground.height(center, center), 0);
-    assertEquals(64, ground.height(center, center, true), 0);
+    assertEquals(64, ground.surfaceHeight(center, center, false), 0);
   }
 
   @Test public void rendersTheAvailableFloorWhenAnAdjacentMapGroupIsAbsent() throws Exception {
@@ -165,7 +165,8 @@ public class ReplayTerrainTest {
     ReplayLand.Terrain terrain = new ReplayLand.Terrain();
     int count = ReplayGround.SIDE * ReplayGround.SIDE;
     terrain.heights = new int[ReplayGround.GRID * ReplayGround.GRID];
-    terrain.lowerHeights = terrain.heights;
+    terrain.bridgeHeights = terrain.heights;
+    terrain.bridges = new boolean[count];
     terrain.paintsBelow = new boolean[count];
     terrain.floor = new int[count];
     terrain.top = new int[count];

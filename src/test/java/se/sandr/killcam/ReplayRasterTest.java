@@ -237,7 +237,8 @@ public class ReplayRasterTest {
     ReplayLand.Terrain map = new ReplayLand.Terrain();
     int tiles = ReplayGround.SIDE * ReplayGround.SIDE;
     map.heights = new int[ReplayGround.GRID * ReplayGround.GRID];
-    map.lowerHeights = map.heights;
+    map.bridgeHeights = map.heights;
+    map.bridges = new boolean[tiles];
     map.paintsBelow = new boolean[tiles];
     map.floor = new int[tiles];
     Arrays.fill(map.floor, -1);

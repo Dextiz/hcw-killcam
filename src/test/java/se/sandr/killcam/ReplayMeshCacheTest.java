@@ -39,7 +39,8 @@ public class ReplayMeshCacheTest {
     for (int i = 0; i < scene.ground.length; i++) {
       ReplayLand.Terrain map = new ReplayLand.Terrain();
       int tiles = ReplayGround.SIDE * ReplayGround.SIDE;
-      map.heights = map.lowerHeights = new int[ReplayGround.GRID * ReplayGround.GRID];
+      map.heights = map.bridgeHeights = new int[ReplayGround.GRID * ReplayGround.GRID];
+      map.bridges = new boolean[tiles];
       map.paintsBelow = new boolean[tiles];
       map.floor = map.top = map.texture = new int[tiles];
       java.util.Arrays.fill(map.floor, -1);

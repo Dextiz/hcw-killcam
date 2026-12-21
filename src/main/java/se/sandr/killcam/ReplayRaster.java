@@ -169,7 +169,8 @@ final class ReplayRaster {
 
   boolean scenery(ReplayMesh mesh, Map<Integer, Texture> textures, float x, float y,
       ReplayGround ground, ReplayLand.TerrainProp prop, float[][] subject) {
-    float h = prop.contour < 0 ? ground.height(x, y, prop.below) : ground.contourHeight(x, y, prop.below);
+    // A wide model must stay on the plane of its origin, including its outlying vertices.
+    float h = prop.contour < 0 ? ground.surfaceHeight(x, y, prop.bridge) : ground.contourHeight(x, y, prop.bridge);
     return mesh(mesh, null, 0, textures, x, y, h, prop.yaw, 0, subject, ground, prop, false);
   }
 
@@ -200,7 +201,7 @@ final class ReplayRaster {
       if (prop != null && prop.contour >= 0) {
         float weight = prop.contour == 0 ? 1
             : Math.max(0, 1 + vy * 65536 / (Math.max(1, mesh.height) * prop.contour));
-        worldZ += weight * (ground.contourHeight(worldX / 128, worldY / 128, prop.below) - h);
+        worldZ += weight * (ground.contourHeight(worldX / 128, worldY / 128, prop.bridge) - h);
       }
       project(worldX, worldY, worldZ, projected[i]);
     }

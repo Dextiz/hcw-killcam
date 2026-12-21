@@ -66,8 +66,8 @@ final class ReplayGround {
   ReplayGround(ReplayLand.Terrain map, ReplayClip.Location location) {
     this.map = map;
     float[] shadows = shadows(location);
-    int[] upper = lighting(map.heights, shadows);
-    int[] lower = null;
+    int[] lower = lighting(map.heights, shadows);
+    int[] upper = null;
     Map<Integer, UnderlayDefinition> floors = new HashMap<>();
     Map<Integer, Integer> overlays = new HashMap<>();
     UnderlayDefinition[] materials = new UnderlayDefinition[map.floor.length];
@@ -86,11 +86,11 @@ final class ReplayGround {
         int texture = map.texture[tile];
         boolean overlay = map.top[tile] >= 0 || texture >= 0;
         if (!overlay && materials[tile] == null) continue;
-        int[] heights = map.heights, lights = upper;
-        if (map.paintsBelow[tile]) {
-          if (lower == null) lower = lighting(map.lowerHeights, shadows);
-          heights = map.lowerHeights;
-          lights = lower;
+        int[] heights = map.heights, lights = lower;
+        if (paintedBridge(tile)) {
+          if (upper == null) upper = lighting(map.bridgeHeights, shadows);
+          heights = map.bridgeHeights;
+          lights = upper;
         }
         Corner[] corners = {corner(0, 0, i, heights, lights, tint), corner(1, 0, i + GRID, heights, lights, tint),
             corner(1, 1, i + GRID + 1, heights, lights, tint), corner(0, 1, i + 1, heights, lights, tint)};
@@ -260,21 +260,29 @@ final class ReplayGround {
     }
   }
 
-  float height(float x, float y) { return height(x, y, false); }
+  private boolean paintedBridge(int tile) {
+    return map.bridges[tile] && !map.paintsBelow[tile];
+  }
 
-  float height(float x, float y, boolean below) {
+  // Actors can stand on a transparent bridge even when only the lower floor is drawn.
+  float height(float x, float y) {
+    int tile = (int) clamp(x, 0, SIDE - .001f) * SIDE + (int) clamp(y, 0, SIDE - .001f);
+    return surfaceHeight(x, y, map.bridges[tile]);
+  }
+
+  float surfaceHeight(float x, float y, boolean bridge) {
     x = clamp(x, 0, SIDE - .001f);
     y = clamp(y, 0, SIDE - .001f);
     int i = (int) x, j = (int) y;
     float u = x - i, v = y - j;
-    int[] heights = below ? map.lowerHeights : map.heights;
+    int[] heights = bridge ? map.bridgeHeights : map.heights;
     int corner = i * GRID + j;
     float sw = heights[corner], se = heights[corner + GRID];
     float nw = heights[corner + 1], ne = heights[corner + GRID + 1];
     if (sw == se && sw == nw && sw == ne) return sw;
     // Keep feet and contact shadows on the triangle that was drawn, including split slopes.
     int tile = i * SIDE + j;
-    if (map.paintsBelow[tile] == below && map.shape[tile] >= 4) {
+    if (paintedBridge(tile) == bridge && map.shape[tile] >= 4) {
       for (int k = tileStart[tile]; k < tileStart[tile + 1]; k++) {
         float[][] face = triangles.get(k).points;
         float[] a = face[0], b = face[1], c = face[2];
@@ -290,12 +298,12 @@ final class ReplayGround {
     return ne * (u + v - 1) + se * (1 - v) + nw * (1 - u);
   }
 
-  float contourHeight(float x, float y, boolean below) {
+  float contourHeight(float x, float y, boolean bridge) {
     x = clamp(x, 0, SIDE - .001f);
     y = clamp(y, 0, SIDE - .001f);
     int i = (int) x, j = (int) y;
     int corner = i * GRID + j;
-    int[] heights = below ? map.lowerHeights : map.heights;
+    int[] heights = bridge ? map.bridgeHeights : map.heights;
     float south = mix(heights[corner], heights[corner + GRID], x - i);
     float north = mix(heights[corner + 1], heights[corner + GRID + 1], x - i);
     return mix(south, north, y - j);
