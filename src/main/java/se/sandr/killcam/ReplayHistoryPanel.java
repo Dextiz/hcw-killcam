@@ -698,7 +698,8 @@ final class ReplayHistoryPanel extends PluginPanel {
       refreshHistory.setEnabled(archiveConnection != null);
       olderHistory.setEnabled(false);
       String empty = modeChoices != null && archiveConnection == null ? " " : archiveStatus;
-      status.setText(message != null ? message : offline.isEmpty() ? empty : "Offline · saved on this device");
+      String local = archiveConnection == null ? "Saved on this device" : "History unavailable · local copies";
+      status.setText(message != null ? message : offline.isEmpty() ? empty : local);
       return;
     }
     List<ReplayArchiveClient.Entry> current = archiveEntries.stream().filter(entry -> entry.expiresAt() > now)

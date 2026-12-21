@@ -92,21 +92,31 @@ public class ReplayChatTest {
     }
   }
 
-  @Test public void oneLineWaitsForUploadAndRecoversIfLateWithoutFeedingTheRecorder() {
+  @Test public void aStandaloneNoticeStaysUnchangedEvenAfterTheMatchingWindow() {
+    chat.announcement(client, NOTICE, 0);
+    String original = log.get(0).value;
+    for (long time : new long[]{20_000, 89_999, 90_000, 90_001, 600_000}) {
+      chat.expire(time);
+      assertEquals(1, log.size());
+      assertEquals(original, log.get(0).value);
+      assertNull(chat.match(original, time));
+    }
+  }
+
+  @Test public void lateReplayAddsOnlyThePlayLinkWithoutFeedingTheRecorder() {
     chat.announcement(client,NOTICE,0);
     chat.announcement(client,NOTICE,100);
-    chat.tick(client,19999);
+    chat.expire(19999);
     assertEquals(1,log.size());
     assertEquals("[HCW] "+LINE,DeathBroadcast.plain(log.get(0).value));
     assertNull(DeathBroadcast.announcement(new ChatMessage(null,ChatMessageType.GAMEMESSAGE,"",log.get(0).value,"",TIME)));
-    chat.tick(client,20000);
-    assertTrue(log.get(0).value.contains("No Kill Cam available yet."));
+    chat.expire(20000);
+    assertEquals("[HCW] "+LINE,DeathBroadcast.plain(log.get(0).value));
     var entry=entry(25000,false);
     chat.ready(client,entry);
     chat.ready(client,entry);
     chat.ready(client,entry(26000,true));
     assertEquals(1,log.size());
-    assertFalse(log.get(0).value.contains("available yet"));
     String button=log.get(0).value;
     assertEquals("[HCW] "+LINE+" Click to play",DeathBroadcast.plain(button));
     assertEquals(entry.id,chat.match("[17:09:10] "+button,30000));
@@ -123,7 +133,7 @@ public class ReplayChatTest {
     assertEquals("New Kill Cam for Example - Click to play",DeathBroadcast.plain(log.get(0).value));
     chat.announcement(client,NOTICE,1300);
     chat.announcement(client,NOTICE,1500);
-    chat.tick(client,25000);
+    chat.expire(25000);
     assertEquals(1,log.size());
     assertEquals("[HCW] "+LINE+" Click to play",DeathBroadcast.plain(log.get(0).value));
     assertEquals(entry.id, chat.match(log.get(0).value,25000));
@@ -131,7 +141,7 @@ public class ReplayChatTest {
     chat.announcement(client,NOTICE,0);
     log.get(1).id++;
     log.get(1).value="Unrelated game message";
-    chat.tick(client,25000);
+    chat.expire(25000);
     assertEquals("Unrelated game message",log.get(1).value);
   }
 
@@ -143,7 +153,7 @@ public class ReplayChatTest {
       chat.ready(client, entry(5500+i, true));
       chat.ready(client, entry(5600+i, false));
     }
-    chat.tick(client, 21000);
+    chat.expire(21000);
     assertEquals(1, log.size());
     assertEquals(first.id, chat.match(log.get(0).value, 21000));
     assertEquals("[HCW] "+LINE+" Click to play", DeathBroadcast.plain(log.get(0).value));
@@ -154,12 +164,12 @@ public class ReplayChatTest {
     chat.announcement(client,HcwNotice.parse("Second(901) was killed in Karamja.",TIME),20);
     var one=entry(3000,false);
     chat.ready(client,one);
-    chat.tick(client,21000);
+    chat.expire(21000);
     assertEquals(2,log.size());
-    assertTrue(log.get(1).value.contains("No Kill Cam available yet."));
+    assertEquals("[HCW] Second(901) was killed in Karamja.",DeathBroadcast.plain(log.get(1).value));
     assertNull(chat.match(log.get(1).value,21000));
     assertNull(DeathBroadcast.announcement(new ChatMessage(null,ChatMessageType.GAMEMESSAGE,"",log.get(0).value,"",TIME)));
-    chat.tick(client,100000);
+    chat.expire(100000);
     chat.announcement(client,HcwNotice.parse(LINE.replace("45 damage","12 damage"),TIME+100),100000);
     var two=entry(103000,false);
     chat.ready(client,two);
@@ -175,9 +185,9 @@ public class ReplayChatTest {
     clip.kind=ReplayDetails.HCGIM;
     var iron=new RecentDeaths.Death(UUID.randomUUID(),clip,new byte[]{1},NOW+5000,3_600_000,true);
     chat.ready(client,iron);
-    chat.tick(client,21000);
+    chat.expire(21000);
     assertEquals(2,log.size());
-    assertTrue(log.get(0).value.contains("No Kill Cam available yet."));
+    assertEquals("[HCW] "+LINE,DeathBroadcast.plain(log.get(0).value));
     assertEquals(iron.id,chat.match(log.get(1).value,21000));
   }
 

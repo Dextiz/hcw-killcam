@@ -1,0 +1,4 @@
+# Replay data must remain byte-identical across checkouts.
+*.hcw binary
+*.hcc binary
+*.pk binary

@@ -17,6 +17,8 @@ Open **Death replays → Local Deaths** and press **Play** beside a demo. Or typ
 - **Replay details** include recorded skill levels, inventory, equipment, ground items, NPCs and players. New recordings can include larger fights and more projectile paths.
 - **Sharing requires your choice.** If you previously enabled automatic uploads, review the new notice before they resume. Open **What's shared?** to see the details without accepting.
 
+**Upgrading from 1.1.3?** Open **Local Deaths** to find your favorites, even before you choose a sharing mode. They stay in the same RuneLite data folder until you unstar them. Unstarred downloads from 1.1.3 keep their original 24-hour limit. If you use another computer or a separate RuneLite data folder, your favorites stay in the original folder.
+
 ## Obor demo
 
 ![The Obor death replay in RuneLite with its timeline and playback controls visible.](docs/media/latest-replay.webp)
@@ -59,7 +61,7 @@ Click **New Kill Cam → Click to play**, choose **Play Kill Cam** on a matching
 
 Turn on **Extra → HCW on regular worlds** to see public Hardcore Worlds death announcements while playing on a regular world. **Viewer only** is enough. The option is off by default. On a Hardcore World the game already shows the announcement, so the plugin stops requesting copies when you switch there.
 
-The announcement and a matching replay share one chat line, whichever arrives first. After about 20 seconds without a replay, the line shows **No Kill Cam available yet.** A match within 90 seconds can replace that text with **Click to play**. You can still open received replays from chat with announcements off. A manual link alone does not trigger an automatic popup.
+An announcement stays on its own unless a matching replay arrives. A match within 90 seconds adds **Click to play** to the same line, whichever arrives first. You can still open received replays from chat with announcements off. A manual link alone does not trigger an automatic popup.
 
 When you **Accept sharing** and play on a Hardcore World, the relay can select your client to forward the game's public death announcements. These can include other players' names, total levels, killers, damage, regions and the time of the announcement. The plugin accepts only recognized public game messages. It does not forward private, clan, friends or player chat. **Viewer only** never forwards announcements.
 

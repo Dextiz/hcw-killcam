@@ -1129,7 +1129,7 @@ final class KillCamRuntime {
 
   @Subscribe
   public void onGameTick(GameTick e) {
-    replayChat.tick(client,now());
+    replayChat.expire(now());
     skillUpdate = true;
     updateIron();
     ReplayEngine worker = engine;

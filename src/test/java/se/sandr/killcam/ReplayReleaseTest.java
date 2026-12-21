@@ -406,6 +406,7 @@ public class ReplayReleaseTest {
           SwingUtilities.invokeAndWait(() -> {
             Component label = visibleText(panel.get(), "Downloaded");
             if (label == null) return;
+            assertNotNull(visibleText(panel.get(), "Saved on this device"));
             var button = (JButton) visibleText(label.getParent().getParent(), "Play");
             assertNotNull(button);
             if (!button.isEnabled()) return;
@@ -424,6 +425,64 @@ public class ReplayReleaseTest {
         SwingUtilities.invokeAndWait(panel.get()::close);
       }
     } finally {
+      folder.delete();
+    }
+  }
+
+  @Test public void historyFailureDoesNotLabelTheWholePluginOfflineAndRefreshRestoresTheList() throws Exception {
+    var folder = new org.junit.rules.TemporaryFolder();
+    folder.create();
+    var root = net.runelite.client.util.Filepath.Unchecked.getRooted(folder.getRoot().toPath());
+    var downloads = new DownloadedReplays(() -> root, System::currentTimeMillis);
+    byte[] data = ReplayCodec.encodeForRelay(ReplayFixture.clip(243), true);
+    ReplayClip clip = ReplayCodec.decode(data);
+    clip.fromRelay = true;
+    downloads.save(new RecentDeaths.Death(new java.util.UUID(0, 42), clip, data,
+        System.currentTimeMillis() - 1000, 0, true));
+    var attempts = new AtomicInteger();
+    var http = new OkHttpClient.Builder().addInterceptor(chain -> {
+      var request = chain.request();
+      boolean history = request.url().queryParameter("history") != null;
+      int code = history ? (attempts.incrementAndGet() == 1 ? 503 : 200) : 204;
+      return new Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+          .code(code).message("Mock").header("HCW-Cursor", "1").header(ReplayArchiveClient.HEADER, "1")
+          .body(ResponseBody.create(null, new byte[0])).build();
+    }).build();
+    try (var engine = new ReplayEngine(new Listener())) {
+      var favorites = new FavoriteReplays(() -> root);
+      engine.setRelayMode(http, HttpUrl.get("https://relay.example.test/events"), false, favorites);
+      var ref = new java.util.concurrent.atomic.AtomicReference<ReplayHistoryPanel>();
+      SwingUtilities.invokeAndWait(() -> {
+        ref.set(new ReplayHistoryPanel(engine, favorites, downloads,
+            entry -> java.util.concurrent.CompletableFuture.completedFuture(true),
+            death -> {}, entry -> {}, demo -> {}, () -> true, hidden -> {}));
+        ref.get().onActivate();
+      });
+      try {
+        var panel = ref.get();
+        for (String expected : List.of("History unavailable · local copies", "No matching shared replays")) {
+          long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+          var shown = new java.util.concurrent.atomic.AtomicBoolean();
+          while (!shown.get() && System.nanoTime() < deadline) {
+            SwingUtilities.invokeAndWait(() -> {
+              if (visibleText(panel, expected) == null) return;
+              shown.set(true);
+              if (attempts.get() == 1) {
+                assertNotNull(visibleText(panel, "Downloaded"));
+                ((JButton)visibleText(panel, "Refresh")).doClick(0);
+              }
+            });
+            if (!shown.get()) TimeUnit.MILLISECONDS.sleep(20);
+          }
+          assertTrue(expected, shown.get());
+        }
+        assertEquals(2, attempts.get());
+      } finally {
+        SwingUtilities.invokeAndWait(ref.get()::close);
+      }
+    } finally {
+      http.dispatcher().executorService().shutdownNow();
+      http.connectionPool().evictAll();
       folder.delete();
     }
   }

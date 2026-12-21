@@ -9,10 +9,8 @@ import net.runelite.api.MessageNode;
 
 /** Client thread only. One row can receive the public notice and the play link in either order. */
 final class ReplayChat {
-  private static final long WAIT_FOR_UPLOAD = 20_000;
   private static final long MATCH_WINDOW = 90_000;
   private static final int CAP = 100;
-  private static final String NONE = " <col=808080>No Kill Cam available yet.</col>";
   private static final String PLAY = " <col=0088cc>Click to play</col>";
   private final Deque<Row> rows = new ArrayDeque<>();
 
@@ -24,7 +22,6 @@ final class ReplayChat {
     String message;
     String announcement;
     long broadcast, created;
-    boolean missing;
     UUID id;
     long received, expires;
     int kind = ReplayDetails.HCW;
@@ -141,14 +138,8 @@ final class ReplayChat {
     return null;
   }
 
-  void tick(Client client, long now) {
+  void expire(long now) {
     rows.removeIf(row -> row.id != null ? row.expires <= now : now - row.created > MATCH_WINDOW);
-    for (Row row : rows) {
-      if (row.id == null && !row.missing && now - row.created >= WAIT_FOR_UPLOAD) {
-        row.missing = true;
-        row.update(client, row.announcement + NONE);
-      }
-    }
   }
 
   void stopAnnouncements() { rows.removeIf(row -> row.id == null); }

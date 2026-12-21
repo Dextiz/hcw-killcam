@@ -79,7 +79,7 @@ final class FavoriteReplays {
           UUID id = UUID.fromString(name.group(2));
           long at = Long.parseLong(name.group(1));
           Entry entry = readLabel(folder, id, at);
-          if (!entry.starred && entry.expired(now)) remove(entry);
+          if (!entry.starred && entry.expired(now)) expire(entry);
           else result.add(entry);
         } catch (IllegalArgumentException e) {
           LOG.debug("Ignoring invalid saved replay filename", e);
@@ -92,7 +92,7 @@ final class FavoriteReplays {
 
   private static Entry readLabel(Filepath folder, UUID id, long at) throws IOException {
     Entry entry = metadata(folder, id, at);
-    entry.starred = !folder.joinSegment(entry.basename()+".temporary").exists();
+    entry.starred = !folder.joinSegment(entry.basename()+".temporary").isFile();
     return entry;
   }
 
@@ -200,7 +200,7 @@ final class FavoriteReplays {
     Entry entry = label(death);
     Filepath folder = directory();
     if (entry.fromRelay || !folder.joinSegment(entry.basename() + ".hcw").isFile()) return null;
-    entry.starred = !folder.joinSegment(entry.basename() + ".temporary").exists();
+    entry.starred = !folder.joinSegment(entry.basename() + ".temporary").isFile();
     writeLabel(folder, entry);
     return entry;
   }
@@ -210,7 +210,7 @@ final class FavoriteReplays {
     if (!entry.shareable() || !folder.joinSegment(entry.basename() + ".hcw").isFile()) return null;
     Entry updated = new Entry(entry.id, entry.receivedAt, entry.displayName, entry.pk, false,
         status, entry.ownTotal, entry.ownerName);
-    updated.starred = !folder.joinSegment(entry.basename() + ".temporary").exists();
+    updated.starred = !folder.joinSegment(entry.basename() + ".temporary").isFile();
     writeLabel(folder, updated);
     return updated;
   }
@@ -258,15 +258,15 @@ final class FavoriteReplays {
     boolean changed = false;
     try (var files = folder.walk(1)) {
       for (var paths = files.iterator(); paths.hasNext(); ) {
-        String name = paths.next().getFileName();
-        if (!name.endsWith(".temporary")) continue;
+        Filepath marker = paths.next();
+        String name = marker.getFileName();
+        if (!name.endsWith(".temporary") || !marker.isFile()) continue;
         var match = FILE.matcher(name.substring(0, name.length() - 10) + ".hcw");
         if (!match.matches()) continue;
         try {
           Entry entry = new Entry(UUID.fromString(match.group(2)), Long.parseLong(match.group(1)), null, false);
           if (entry.expired(now) && name.equals(entry.basename() + ".temporary")) {
-            remove(entry);
-            changed = true;
+            changed |= expire(entry);
           }
         } catch (IllegalArgumentException ignored) {
           // Unrelated files are never removed.
@@ -274,6 +274,18 @@ final class FavoriteReplays {
       }
     }
     return changed;
+  }
+
+  // Keep the marker until all other files are gone, so the next sweep can retry.
+  // A locked file must not prevent unrelated favorites from loading.
+  private boolean expire(Entry entry) {
+    try {
+      remove(entry);
+      return true;
+    } catch (IOException | java.io.UncheckedIOException e) {
+      LOG.debug("Could not remove an expired replay", e);
+      return false;
+    }
   }
 
   synchronized void remove(Entry entry) throws IOException {

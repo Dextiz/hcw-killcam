@@ -171,14 +171,13 @@ public class ChatClickTest {
         // Announcement timestamps use wall time. The chat timer uses the client's monotonic clock.
         long start = KillCamRuntime.now();
         rows.announcement(box.client, notice, start);
-        rows.tick(box.client, start + 21_000);
-        if (!replayFirst) assertTrue(box.text.contains("No Kill Cam available yet"));
+        rows.expire(start + 21_000);
+        if (!replayFirst) assertEquals("[HCW] " + notice.text, DeathBroadcast.plain(box.text));
       }
       rows.ready(box.client, death);
       assertEquals(1, box.rows);
       assertEquals(merged, box.text.contains("Varlamore"));
       assertTrue(box.text.contains("Click to play"));
-      assertFalse(box.text.contains("No Kill Cam available yet"));
 
       runtime.onPostMenuSort(new PostMenuSort());
       assertNull("Mouse is over another line", box.action);
