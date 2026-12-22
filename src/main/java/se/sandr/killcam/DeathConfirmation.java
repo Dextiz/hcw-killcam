@@ -82,7 +82,13 @@ final class DeathConfirmation {
   }
 
   void marked(long time) {
-    if (marker < 0) marker = time;
+    marked(time, false);
+  }
+
+  void marked(long time, boolean observedZero) {
+    if (marker >= 0) return;
+    marker = time;
+    sawZero = observedZero;
   }
 
   long ready(long now) {

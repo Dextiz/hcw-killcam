@@ -127,7 +127,7 @@ final class KillCamRuntime {
   private final DeathConfirmation loss = new DeathConfirmation();
   private String lastHcwName;
   private int lastHcwWorld, lastHcwRevision;
-  private long lastHcwAt;
+  private long lastHcwAt, lastHcwZeroAt = -1;
   private boolean loadDeath;
   private String recordingDeathPlayer;
   private long recordingDeathUntil;
@@ -628,6 +628,7 @@ final class KillCamRuntime {
   private void clearCapture(boolean loading) {
     if (!loading) {
       lastHcwName = null;
+      lastHcwZeroAt = -1;
       loadDeath = false;
     }
     if (preview != null) {
@@ -1139,24 +1140,34 @@ final class KillCamRuntime {
     s.arena = arena.current();
     s.loot = loot.sample(p.getWorldView(), s.plane);
     if (worker.observe(t, s, pk == null ? null : pk.player)) {
-      lastHcwName = s.hcw ? s.name : null;
-      lastHcwWorld = s.world;
-      lastHcwRevision = s.revision;
-      lastHcwAt = t;
-      if (s.death || !s.deathDuringLoad) loadDeath = false;
+      acceptedHcwSample(t, s);
       if (preview != null) preview.lastHp = s.ordinaryDev() ? hp : -1;
       if (s.death && !s.ordinaryDev()) {
         recordingDeathPlayer = s.name;
         recordingDeathUntil = t + ReplayClip.AFTER;
-        if (s.hcw) loss.marked(t);
-        else iron.marked(t);
+        if (!s.hcw) iron.marked(t);
       }
-      if (s.hcw) loss.health(s.name, s.world, hp);
       lastPlayer = d.actor;
       lastOverheads = s.overheads;
       lastOpponent = d.npc == null ? null : d.npc.actor;
       lastOpponentId = d.npc == null ? -1 : d.npc.id;
     }
+  }
+
+  void acceptedHcwSample(long t, Sample s) {
+    if (s.death || !s.deathDuringLoad) loadDeath = false;
+    if (!s.hcw || !s.name.equals(lastHcwName) || s.world != lastHcwWorld || s.revision != lastHcwRevision)
+      lastHcwZeroAt = -1;
+    lastHcwName = s.hcw ? s.name : null;
+    if (!s.hcw) return;
+    lastHcwWorld = s.world;
+    lastHcwRevision = s.revision;
+    lastHcwAt = t;
+    // A real zero may precede the marker if the first frame back already shows the next life.
+    if (s.state.hp == 0) lastHcwZeroAt = t;
+    if (s.death) loss.marked(t, lastHcwZeroAt >= 0 && t >= lastHcwZeroAt
+        && t - lastHcwZeroAt <= ReplayRecorder.LOAD_GRACE_MS);
+    loss.health(s.name, s.world, s.state.hp);
   }
 
   static ReplayItems captureItems(Client client) {

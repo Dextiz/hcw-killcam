@@ -142,6 +142,78 @@ public class KillCamRuntimeLifecycleTest {
     }
   }
 
+  @Test public void secondLossConfirmsTheNewFightWhenFirstMarkerFollowedRespawn() throws Exception {
+    var loss = (DeathConfirmation) field("loss").get(runtime);
+    var recorder = new ReplayRecorder();
+    int d = ReplayFixture.DEATH;
+    for (int time = 0; time <= d; time += 100) {
+      var s = ReplayFixture.sample(time, 243);
+      s.death = false;
+      recorder.sample(time, s);
+      runtime.acceptedHcwSample(time, s);
+    }
+    change(GameState.LOADING);
+    recorder.loading(d + 1);
+    loss.signal("HCW Demo", 300, DeathConfirmation.Signal.DEATH, d + 250);
+    for (int offset : new int[]{400, 500}) {
+      var s = ReplayFixture.sample(d + offset, 243);
+      s.deathDuringLoad = true;
+      s.death = offset == 500;
+      s.state.actor.y = 5725;
+      s.state.hp = 50;
+      assertEquals(s.death, recorder.sample(d + offset, s));
+      runtime.acceptedHcwSample(d + offset, s);
+    }
+    assertNull(recorder.finish(d + 5000));
+    loss.signal("HCW Demo", 300, DeathConfirmation.Signal.DEATH, d + 5200, false);
+    assertFalse(loss.needsMarker(d + 5200));
+    int next = d + 16_000;
+    for (int time = next - d; time < next; time += 100) {
+      var s = ReplayFixture.sample(time - next + d, 243);
+      recorder.sample(time, s);
+      runtime.acceptedHcwSample(time, s);
+    }
+    loss.signal("HCW Demo", 300, DeathConfirmation.Signal.DEATH, next);
+    assertTrue(loss.needsMarker(next));
+    var second = ReplayFixture.sample(d, 243);
+    second.rich = true;
+    assertTrue(recorder.sample(next, second));
+    runtime.acceptedHcwSample(next, second);
+    loss.signal("HCW Demo", 300, DeathConfirmation.Signal.CHOICE, next + 100);
+    assertEquals(next, loss.ready(next + 100));
+    recorder.confirm(next + 100, loss.ready(next + 100));
+    var clip = recorder.finish(next + ReplayClip.AFTER);
+    assertNotNull(clip);
+    assertTrue(clip.sceneChanges.isEmpty());
+    var shared = ReplayCodec.decode(BattleReplayTest.send(clip, ReplayCodec.STANDARD_LIMIT));
+    assertTrue(ReplayCodec.validRelayPayload(shared));
+    assertEquals(0, shared.availableFrom);
+    assertTrue(shared.frames.stream().anyMatch(f -> f.state.shot != null));
+    assertNull(recorder.finish(next + 5000));
+  }
+
+  @Test public void previousZeroCannotProveRecoveryAcrossSessionsOrAfterExpiry() throws Exception {
+    var loss = (DeathConfirmation) field("loss").get(runtime);
+    int d = ReplayFixture.DEATH;
+    for (String mismatch : new String[]{"player", "world", "revision", "hop", "expired"}) {
+      var before = ReplayFixture.sample(d, 243);
+      before.death = false;
+      if (mismatch.equals("player")) before.name = "Other";
+      if (mismatch.equals("world")) before.world++;
+      if (mismatch.equals("revision")) before.revision++;
+      runtime.acceptedHcwSample(d, before);
+      change(mismatch.equals("hop") ? GameState.HOPPING : GameState.LOADING);
+      long mark = d + (mismatch.equals("expired") ? ReplayRecorder.LOAD_GRACE_MS + 1 : 500);
+      var arrival = ReplayFixture.sample(d, 243);
+      arrival.state.hp = 50;
+      loss.signal(arrival.name, arrival.world, DeathConfirmation.Signal.DEATH, mark);
+      runtime.acceptedHcwSample(mark, arrival);
+      loss.signal(arrival.name, arrival.world, DeathConfirmation.Signal.DEATH, mark + 5000);
+      assertFalse(mismatch, loss.needsMarker(mark + 5000));
+      change(GameState.HOPPING);
+    }
+  }
+
   @Test public void liveClientKeepsFightThroughLoadBeforeLateDeathSignal() throws Exception {
     var saved = new CountDownLatch(1);
     try (var engine = engine(saved)) {
