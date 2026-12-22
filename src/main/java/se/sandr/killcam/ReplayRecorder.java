@@ -28,13 +28,14 @@ final class ReplayRecorder {
   private Deque<Observation> beforeLoad;
   private long loadingAt;
   private boolean devDeath;
-  private static final long LOAD_GRACE_MS = 3000;
+  static final long LOAD_GRACE_MS = 3000;
+  private long restoredSignal = -1;
   private CompletableFuture<ReplayStats> ranking;
 
   // Only for confirmed events during automatic sharing. Never delay the local save for Hiscores.
   void requestRanking(Function<String, CompletableFuture<ReplayStats>> lookup) {
     if (ranking != null || marker == null || marker.sample.stats == null || marker.sample.test
-        || marker.sample.devCapture || !marker.sample.rich || (confirmedAt != marker.time && pkVictim == null)) return;
+        || marker.sample.devCapture || !marker.sample.rich || (confirmedAt != signalTime() && pkVictim == null)) return;
     try {
       ranking = lookup.apply(marker.sample.name).exceptionally(failed -> null);
     } catch (RuntimeException unavailable) {
@@ -56,6 +57,7 @@ final class ReplayRecorder {
     final long time;
     final Sample sample;
     final State state;
+    final boolean sceneCut; // A synthetic frame reuses the last sample without repeating its events.
 
     boolean sameSession(Sample other) {
       return other.world == sample.world && other.revision == sample.revision && other.name.equals(sample.name);
@@ -81,9 +83,14 @@ final class ReplayRecorder {
     }
   }
 
+  // After a respawn the client acknowledges the signal, but playback uses the last frame in the fight.
+  private long signalTime() {
+    return restoredSignal < 0 ? marker.time : restoredSignal;
+  }
+
   void confirm(long now, long death) {
     if (now >= death && now - death <= CONFIRM_WINDOW
-        && ((marker != null && marker.time == death)
+        && ((marker != null && signalTime() == death)
             || (pendingDeath != null && pendingAt == death))) confirmedAt = death;
   }
 
@@ -107,6 +114,7 @@ final class ReplayRecorder {
     beforeLoad = null;
     devDeath = false;
     marker = null;
+    restoredSignal = -1;
     ranking = null;
     pkVictim = null;
     pkVictimTotal = 0;
@@ -143,12 +151,21 @@ final class ReplayRecorder {
     expireLoad(now);
     if (beforeLoad == null) return;
     Observation last = beforeLoad.getLast();
-    if (history.isEmpty() && now >= loadingAt && last.sameSession(sample)
-        && last.sample.hcw == sample.hcw && last.sample.kind == sample.kind
-        && last.sample.devCapture == sample.devCapture && last.sameMap(sample)) {
+    boolean same = now >= loadingAt && last.sameSession(sample) && last.sample.hcw == sample.hcw
+        && last.sample.kind == sample.kind && last.sample.devCapture == sample.devCapture;
+    if (same && history.isEmpty() && last.sameMap(sample)) {
       history = beforeLoad;
       beforeLoad = null;
-    } else if (!last.sample.ordinaryDev()) resetCapture(); // Only offline dev can mark a death after respawn.
+    } else if (!last.sample.ordinaryDev()) {
+      // Keep the new scene separate while a personal death signal may still arrive.
+      // The new position can arrive a tick before HP recovers.
+      boolean respawn = sample.state.hp > 0 ? last.state.hp == 0 || sample.deathDuringLoad
+          : last.state.hp == 0 && sample.deathDuringLoad;
+      if (same && now > last.time && sample.hcw && !sample.test && !last.sample.test && respawn
+          && (history.isEmpty() || history.getLast().sameMap(sample))) return;
+      beforeLoad = null;
+      holdPkHistoryUntil = 0;
+    }
   }
 
   boolean localDeath(long now, int world, String name) {
@@ -158,6 +175,11 @@ final class ReplayRecorder {
     if (last == null || !last.sample.ordinaryDev() || last.sample.world != world
         || name != null && !name.equals(last.sample.name) || now < last.time
         || now - last.time > LOAD_GRACE_MS) return false;
+    restoreDeath(last, now, true);
+    return true;
+  }
+
+  private void restoreDeath(Observation last, long now, boolean local) {
     Deque<Observation> afterLoad = null;
     if (beforeLoad != null) {
       afterLoad = history;
@@ -165,14 +187,17 @@ final class ReplayRecorder {
       beforeLoad = null;
     }
     history.removeLast();
-    marker = new Observation(last.time, last.sample, snapshot(last.state, 0, true, false));
+    marker = new Observation(last.time, last.sample, snapshot(last.state, 0, true, false), false);
     history.addLast(marker);
-    devDeath = true;
+    devDeath = local;
+    if (!local) {
+      restoredSignal = now;
+      pendingDeath = null;
+    }
     leave(Math.max(last.time + 1, afterLoad == null ? now : loadingAt));
     if (afterLoad != null) {
       for (Observation event : afterLoad) sample(event.time, event.sample);
     }
-    return true;
   }
 
   void leave(long now) {
@@ -182,7 +207,7 @@ final class ReplayRecorder {
     } else if (!left) {
       Observation last = history.peekLast();
       if (last != null)
-        history.addLast(new Observation(now, last.sample, snapshot(last.state, last.state.hp, false, true)));
+        history.addLast(new Observation(now, last.sample, snapshot(last.state, last.state.hp, false, true), true));
       left = true;
     }
   }
@@ -236,7 +261,10 @@ final class ReplayRecorder {
     resumeMap(now, sample);
     boolean normalCapture = sample.hcw || sample.devCapture || sample.kind != ReplayDetails.HCW;
     if (!normalCapture && marker == null) return false;
-    if (beforeLoad != null) {
+    boolean restored = beforeLoad != null && sample.hcw && sample.death && !beforeLoad.getLast().sample.ordinaryDev();
+    if (restored) {
+      restoreDeath(beforeLoad.getLast(), now, false);
+    } else if (beforeLoad != null && beforeLoad.getLast().sample.ordinaryDev()) {
       Observation prior = beforeLoad.peekLast();
       if (!sample.ordinaryDev() || !prior.sameSession(sample)) beforeLoad = null;
       else if (sample.death && sample.state.hp > 0 && (sample.plane != prior.sample.plane
@@ -262,14 +290,14 @@ final class ReplayRecorder {
     if (ordinary && marker != null && marker.sample.test && marker.sample.devCapture
         && !marker.sample.hcw && sceneChanges.isEmpty() && !left) marker = null;
     if (ordinary && devDeath) return false;
-    boolean death = sample.death && (sample.hcw || sample.kind != ReplayDetails.HCW || ordinary);
+    boolean death = !restored && sample.death && (sample.hcw || sample.kind != ReplayDetails.HCW || ordinary);
     boolean test = sample.test && sample.devCapture;
     State state = death ? snapshot(sample.state, 0, sample.state.visible, false) : sample.state;
-    Observation event = new Observation(now, sample, state);
+    Observation event = new Observation(now, sample, state, false);
     if (left) {
       if (marker == null || now <= marker.time || now > marker.time + AFTER
-          || !sample.name.equals(marker.sample.name) || sample.revision != marker.sample.revision
-          || state.hp == 0 || sceneChanges.size() >= ReplayClip.MAX_SCENE_CHANGES) return false;
+          || !marker.sameSession(sample)
+          || state.hp == 0 || sceneChanges.size() >= ReplayClip.MAX_SCENE_CHANGES) return restored;
       int time = (int) (now - marker.time + BEFORE);
       if (!sceneChanges.isEmpty() && sceneChanges.get(sceneChanges.size() - 1).time == time)
         sceneChanges.remove(sceneChanges.size() - 1);
@@ -319,7 +347,7 @@ final class ReplayRecorder {
       }
     }
     history.addLast(event);
-    return marker == event;
+    return restored || marker == event;
   }
 
   boolean recordingEvent() { return marker != null; }
@@ -343,7 +371,7 @@ final class ReplayRecorder {
       }
     }
     if (marker == null || now < marker.time + AFTER) return null;
-    long death = marker.time, start = death - BEFORE, end = death + AFTER;
+    long death = marker.time, signal = signalTime(), start = death - BEFORE, end = death + AFTER;
     ReplayClip clip = new ReplayClip();
     clip.tenFour = true;
     clip.name = marker.sample.name;
@@ -409,13 +437,13 @@ final class ReplayRecorder {
         || clip.frames.stream().anyMatch(frame -> frame.state.actor.motion != null
             || frame.state.npc != null && frame.state.npc.actor.motion != null));
     resetCapture();
-    if (clip.test || clip.pkVictim != null || confirmedAt == death) {
+    if (clip.test || clip.pkVictim != null || confirmedAt == signal) {
       confirmedAt = -1;
       return withKiller(clip, death);
     }
-    if (now - death <= CONFIRM_WINDOW) {
+    if (now - signal <= CONFIRM_WINDOW) {
       pendingDeath = clip;
-      pendingAt = death;
+      pendingAt = signal;
     }
     return null;
   }
@@ -427,9 +455,9 @@ final class ReplayRecorder {
     State state = event.state;
     if (event.time < start) state = snapshot(state, state.hp, state.visible, true);
     clip.frames.add(new ReplayClip.Frame(time, outfit, state));
-    ReplayLevels.State levels = event.sample.levels;
+    ReplayLevels.State levels = event.sceneCut ? null : event.sample.levels;
     ReplayLevels.State previous = clip.levels.at(time);
-    if (clip.devDeath && levels != null && time == clip.eventTime() && levels.current(1) != 0) {
+    if (clip.pkVictim == null && state.hp == 0 && levels != null && time == clip.eventTime() && levels.current(1) != 0) {
       byte[] values = levels.levels.clone();
       values[3] = 0;
       levels = new ReplayLevels.State(values, levels.total);
@@ -517,7 +545,7 @@ final class ReplayRecorder {
       if (record && frames.size() < ReplayCrowd.MAX_SNAPSHOTS)
         frames.add(new ReplayCrowd.Frame(time, members.toArray(new Member[0])));
     }
-    if (event.time >= start && event.sample.crowdShot != null && clip.crowd.shots.size() < ReplayCrowd.MAX_SHOTS)
+    if (!event.sceneCut && event.time >= start && event.sample.crowdShot != null && clip.crowd.shots.size() < ReplayCrowd.MAX_SHOTS)
       clip.crowd.shots.add(event.sample.crowdShot.at(time));
     return current;
   }

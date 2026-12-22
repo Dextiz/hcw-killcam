@@ -4,10 +4,16 @@ import static org.junit.Assert.*;
 import com.google.gson.Gson;
 import java.awt.image.BufferedImage;
 import java.lang.reflect.Field;
+import java.lang.reflect.Proxy;
+import java.util.EnumSet;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import javax.swing.SwingUtilities;
+import net.runelite.api.ChatMessageType;
+import net.runelite.api.Client;
 import net.runelite.api.GameState;
+import net.runelite.api.WorldType;
+import net.runelite.api.events.ChatMessage;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.vars.AccountType;
 import net.runelite.client.callback.ClientThread;
@@ -48,9 +54,8 @@ public class KillCamRuntimeLifecycleTest {
     }
   }
 
-  @Test public void liveClientKeepsFightThroughLoadBeforeLateDeathSignal() throws Exception {
-    var saved = new CountDownLatch(1);
-    try (var engine = new ReplayEngine(new ReplayEngine.Listener() {
+  private static ReplayEngine engine(CountDownLatch saved) {
+    return new ReplayEngine(new ReplayEngine.Listener() {
       public void historyChanged() { saved.countDown(); }
       public void loadAssets(ReplayEngine.Assets assets, CacheRequest request, ReplayClip clip) {}
       public void open(int id, ReplayClip clip, boolean cached) {}
@@ -58,7 +63,88 @@ public class KillCamRuntimeLifecycleTest {
       public void end() {}
       public void death() {}
       public void notice(String notice) { fail(notice); }
-    })) {
+    });
+  }
+
+  private void loadingClient(ReplayEngine engine, boolean hcw) throws ReflectiveOperationException {
+    field("engine").set(runtime, engine);
+    field("client").set(runtime, Proxy.newProxyInstance(Client.class.getClassLoader(),
+        new Class<?>[]{Client.class}, (proxy, method, args) -> {
+          switch (method.getName()) {
+            case "getGameState": return GameState.LOADING;
+            case "getLocalPlayer": return null;
+            case "getWorld": return 655;
+            case "getRevision": return 243;
+            case "getWorldType": return hcw ? EnumSet.of(WorldType.HARDCORE_MAIN) : EnumSet.noneOf(WorldType.class);
+            case "getBoostedSkillLevel": return 0;
+            default: throw new AssertionError(method);
+          }
+        }));
+  }
+
+  private void loadAfter(String name, int world, int revision, long age) throws ReflectiveOperationException {
+    field("lastHcwName").set(runtime, name);
+    field("lastHcwWorld").setInt(runtime, world);
+    field("lastHcwRevision").setInt(runtime, revision);
+    field("lastHcwAt").setLong(runtime, KillCamRuntime.now() - age);
+    change(GameState.LOADING);
+  }
+
+  private void chat(ChatMessageType type, String message) {
+    runtime.onChatMessage(new ChatMessage(null, type, "", message, "", (int) (System.currentTimeMillis() / 1000)));
+  }
+
+  @Test public void missingPlayerDuringLoadRequiresOwnBroadcastToConfirmDeath() throws Exception {
+    var loss = (DeathConfirmation) field("loss").get(runtime);
+    try (var engine = engine(new CountDownLatch(1))) {
+      loadingClient(engine, true);
+      for (boolean own : new boolean[]{false, true}) {
+        loadAfter("test_hero", 655, 243, 100);
+        chat(ChatMessageType.GAMEMESSAGE, "Oh dear, you are dead!");
+        assertTrue(field("loadDeath").getBoolean(runtime));
+        assertTrue(loss.matches("Test Hero", 655));
+        assertTrue(loss.needsMarker(KillCamRuntime.now()));
+        chat(ChatMessageType.BROADCAST, own ? DeathBroadcastTest.RAW_LOSS
+            : DeathBroadcastTest.RAW_LOSS.replace("Hero", "Hero2"));
+        assertTrue(loss.matches("Test Hero", 655));
+        // The recorder can only supply a marker once the player is available again.
+        long marker = KillCamRuntime.now();
+        loss.marked(marker);
+        assertEquals(own ? marker : -1, loss.ready(marker));
+        change(GameState.HOPPING);
+        assertFalse(field("loadDeath").getBoolean(runtime));
+        assertNull(field("lastHcwName").get(runtime));
+      }
+    }
+  }
+
+  private void assertLoadIgnored() throws ReflectiveOperationException {
+    chat(ChatMessageType.GAMEMESSAGE, "Oh dear, you are dead!");
+    chat(ChatMessageType.BROADCAST, DeathBroadcastTest.RAW_LOSS);
+    assertFalse(field("loadDeath").getBoolean(runtime));
+    assertFalse(((DeathConfirmation) field("loss").get(runtime)).active(KillCamRuntime.now()));
+  }
+
+  @Test public void missingPlayerDuringLoadCannotUseStaleOrUnrelatedIdentity() throws Exception {
+    try (var engine = engine(new CountDownLatch(1))) {
+      loadingClient(engine, true);
+      loadAfter(null, 655, 243, 100);
+      assertLoadIgnored();
+      loadAfter("Test Hero", 656, 243, 100);
+      assertLoadIgnored();
+      loadAfter("Test Hero", 655, 242, 100);
+      assertLoadIgnored();
+      loadAfter("Test Hero", 655, 243, ReplayRecorder.LOAD_GRACE_MS + 1);
+      assertLoadIgnored();
+      loadingClient(engine, false);
+      loadAfter("Test Hero", 655, 243, 100);
+      assertLoadIgnored();
+    }
+  }
+
+  @Test public void liveClientKeepsFightThroughLoadBeforeLateDeathSignal() throws Exception {
+    var saved = new CountDownLatch(1);
+    try (var engine = engine(saved)) {
       field("engine").set(runtime, engine);
       long start = KillCamRuntime.now() - ReplayFixture.DEATH;
       for (int t = 0; t <= ReplayFixture.DEATH - 200; t += 100)

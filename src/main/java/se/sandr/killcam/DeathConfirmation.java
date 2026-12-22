@@ -9,12 +9,12 @@ final class DeathConfirmation {
   private String player;
   private int world;
   private long death = -1, choice = -1, announcement = -1, marker = -1;
-  private boolean confirmed;
+  private boolean confirmed, sawZero, recovered;
 
   void reset() {
     player = null;
     death = choice = announcement = marker = -1;
-    confirmed = false;
+    confirmed = sawZero = recovered = false;
   }
 
   boolean active(long now) {
@@ -43,9 +43,23 @@ final class DeathConfirmation {
     return true;
   }
 
+  // Use observed HP, never the zero forced into a replay's death frame.
+  void health(String name, int world, int hp) {
+    if (marker < 0 || confirmed || recovered || !matches(name, world)) return;
+    if (hp == 0) sawZero = true;
+    else if (hp > 0 && sawZero) recovered = true;
+  }
+
   void signal(String name, int world, Signal signal, long now) {
-    if (!matches(name, world) || marker >= 0 && (now - marker > ReplayRecorder.CONFIRM_WINDOW
-        || !confirmed && signal == Signal.DEATH && now - marker > ReplayClip.AFTER)) {
+    signal(name, world, signal, now, true);
+  }
+
+  void signal(String name, int world, Signal signal, long now, boolean canStartNextLife) {
+    // ActorDeath and game chat may straddle the end of the post-roll. Keep a
+    // corroborated marker even if the worker has not yet admitted its confirmation.
+    boolean nextDeath = signal == Signal.DEATH && canStartNextLife && recovered
+        && !confirmed && now - marker > ReplayClip.AFTER && ready(now) < 0;
+    if (!matches(name, world) || nextDeath || marker >= 0 && now - marker > ReplayRecorder.CONFIRM_WINDOW) {
       reset();
       player = RecentDeaths.playerKey(name);
       this.world = world;

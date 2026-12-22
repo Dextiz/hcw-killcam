@@ -13,6 +13,7 @@ Open **Death replays → Local Deaths** and press **Play** beside a demo. Or typ
 ## What's new in 1.2.1
 
 - **Recording** keeps the lead-up to a death or PK across a map reload when the same character returns to the same world and area within three seconds of the last recorded frame.
+- **Hardcore Worlds** keeps the original fight when a second death notice arrives late. If the character has already respawned after a short map load, the replay can still start in the fight and show the respawn separately.
 - **Recent Deaths** keeps the list visible while checking for new replays. If the connection drops, the open tab retries automatically. Downloaded copies remain playable.
 - **Replay controls** let you press **−** beside the player's name to hide the profile, Inventory, Equipment and Stats. Press **+** to bring them back.
 - **HCW chat announcements** use a darker orange for better contrast on light chat backgrounds.

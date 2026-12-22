@@ -125,6 +125,10 @@ final class KillCamRuntime {
   }
 
   private final DeathConfirmation loss = new DeathConfirmation();
+  private String lastHcwName;
+  private int lastHcwWorld, lastHcwRevision;
+  private long lastHcwAt;
+  private boolean loadDeath;
   private String recordingDeathPlayer;
   private long recordingDeathUntil;
   private long lastPulse, nextMotion, nextArena, nextOpponentSearch;
@@ -493,7 +497,7 @@ final class KillCamRuntime {
       filtersChanged();
       game.invokeLater(() -> {
         if (engine == worker && replayMode == mode) {
-          clearCapture();
+          clearCapture(false);
           loss.reset();
           iron.reset();
           recordingDeathPlayer = null;
@@ -604,7 +608,7 @@ final class KillCamRuntime {
     game.invokeLater(() -> {
       if (engine == null) {
         bankValue.stop();
-        clearCapture();
+        clearCapture(false);
         loss.reset();
         recordingDeathPlayer = null;
       }
@@ -621,7 +625,11 @@ final class KillCamRuntime {
     loot.reset();
   }
 
-  private void clearCapture() {
+  private void clearCapture(boolean loading) {
+    if (!loading) {
+      lastHcwName = null;
+      loadDeath = false;
+    }
     if (preview != null) {
       preview.lastHp = -1;
       preview.itemsChanged = true;
@@ -977,7 +985,7 @@ final class KillCamRuntime {
     int pkVictimTotalLevel;
     String fallenOpponent; // Local timing hint only. The broadcast still has to confirm the killer.
     LocalBankValue.Report bank;
-    boolean hcw, death;
+    boolean hcw, death, deathDuringLoad;
     int kind = ReplayDetails.HCW;
     ReplayLevels.State levels;
   }
@@ -1083,6 +1091,7 @@ final class KillCamRuntime {
     s.revision = client.getRevision();
     s.plane = p.getWorldLocation().getPlane();
     s.hcw = onHcw();
+    s.deathDuringLoad = loadDeath && s.hcw && loss.matches(s.name, s.world) && loss.needsMarker(t);
     s.devCapture = preview != null;
     s.rich = true;
     int ironKind = iron.source(s.name,s.world,t);
@@ -1092,7 +1101,8 @@ final class KillCamRuntime {
     if (s.ordinaryDev() && hp == 0 && preview.lastHp > 0) death = true;
     s.death = death && (s.hcw || ironKind != 0 || s.ordinaryDev());
     if (skills == null || skillUpdate || death || s.test || pkSnapshot) {
-      skills = SkillTab.capture(client,skills,s.death);
+      // The recorder sets zero on the actual HCW death frame, which can precede this respawn.
+      skills = SkillTab.capture(client,skills,s.death && !s.hcw);
       skillUpdate = false;
     }
     s.levels = skills;
@@ -1129,6 +1139,11 @@ final class KillCamRuntime {
     s.arena = arena.current();
     s.loot = loot.sample(p.getWorldView(), s.plane);
     if (worker.observe(t, s, pk == null ? null : pk.player)) {
+      lastHcwName = s.hcw ? s.name : null;
+      lastHcwWorld = s.world;
+      lastHcwRevision = s.revision;
+      lastHcwAt = t;
+      if (s.death || !s.deathDuringLoad) loadDeath = false;
       if (preview != null) preview.lastHp = s.ordinaryDev() ? hp : -1;
       if (s.death && !s.ordinaryDev()) {
         recordingDeathPlayer = s.name;
@@ -1136,6 +1151,7 @@ final class KillCamRuntime {
         if (s.hcw) loss.marked(t);
         else iron.marked(t);
       }
+      if (s.hcw) loss.health(s.name, s.world, hp);
       lastPlayer = d.actor;
       lastOverheads = s.overheads;
       lastOpponent = d.npc == null ? null : d.npc.actor;
@@ -1456,19 +1472,31 @@ final class KillCamRuntime {
   }
 
   private void observeLoss(DeathConfirmation.Signal signal, String announcedPlayer) {
+    observeLoss(signal, announcedPlayer, true);
+  }
+
+  private void observeLoss(DeathConfirmation.Signal signal, String announcedPlayer, boolean canStartNextLife) {
     ReplayEngine worker = engine;
     if (worker == null) return;
     long time = now();
     int world = client.getWorld();
     Player player = client.getLocalPlayer();
     String name = player == null ? null : player.getName();
+    boolean loading = client.getGameState() == LOADING;
+    // The local player may be absent during a map load. Never use a broadcast as the identity.
+    if (loading && (name == null || name.isBlank()) && lastHcwName != null
+        && lastHcwWorld == world && lastHcwRevision == client.getRevision()
+        && time - lastHcwAt <= ReplayRecorder.LOAD_GRACE_MS) name = lastHcwName;
     if (name == null || name.isBlank()) {
       if (!loss.duringLoad(world, signal, announcedPlayer, time)) return;
     } else {
+      if (signal == DeathConfirmation.Signal.ANNOUNCEMENT
+          && !RecentDeaths.playerKey(name).equals(RecentDeaths.playerKey(announcedPlayer))) return;
       if (!onHcw()
           && !(loss.matches(name, world) && loss.pending(world, time))) return;
-      loss.signal(name, world, signal, time);
+      loss.signal(name, world, signal, time, canStartNextLife);
     }
+    if (loading && loss.needsMarker(time)) loadDeath = true;
     advanceLoss(worker);
   }
 
@@ -1530,7 +1558,7 @@ final class KillCamRuntime {
         if (!iron.marked()) observe(true);
       } else if (DEVELOPMENT_CAPTURE && !onHcw()) {
         localDeathSignal();
-      } else observeLoss(DeathConfirmation.Signal.DEATH);
+      } else observeLoss(DeathConfirmation.Signal.DEATH, null, client.getBoostedSkillLevel(Skill.HITPOINTS) == 0);
       return;
     }
     DeathBroadcast.Death death = DeathBroadcast.parse(line);
@@ -1576,7 +1604,7 @@ final class KillCamRuntime {
       if (worker != null) worker.clear();
     }
     if (logout || disconnect || state == LOADING) {
-      clearCapture();
+      clearCapture(state == LOADING);
       if (worker != null) {
         if (disconnect) worker.clearAnnouncements();
         worker.leave(now(), state == LOADING);

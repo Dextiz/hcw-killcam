@@ -436,6 +436,8 @@ final class ReplayEngine implements AutoCloseable {
     if (!captureDue(now, marker || sample.crowdShot != null || sample.state.hit != null || sample.state.shot != null)) return false;
     boolean accepted = submit(() -> {
       if (version != modeVersion) return;
+      // A genuine second death can arrive before the first post-roll's next timer pulse.
+      if (sample.death && recorder.recordingEvent()) finish(now, version);
       for (ReplayRecorder pk : pkRecorders) pk.sample(now, sample);
       if (pkVictim != null && (sending || (viewerOnly() && favorites != null))
           && pkRecorders.size() < MAX_PK_RECORDINGS
