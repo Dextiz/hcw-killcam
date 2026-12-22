@@ -153,13 +153,26 @@ final class ReplayCrowdCapture {
         if (combatant != null) markCombat(player, now);
       }
       var data = KillCamRuntime.ActorData.from(actor, actor instanceof Player);
-      if (actor instanceof Player) data.spots = effects(actor, cycle);
+      if (actor instanceof Player) {
+        data.spots = effects(actor, cycle);
+        Player player = (Player) actor;
+        if (combatant != null || player == local.getInteracting() || player.getInteracting() == local
+            || recentlyFought(player, now)) data.playerBar = visibleBar(player);
+      }
       observed.add(new Observation(keys.get(actor), npc, look, data,
           combatant, now, label, combatLevel));
     }
     projectileFighter = null;
     snapshot = observed.toArray(new Observation[0]);
     return snapshot;
+  }
+
+  static int visibleBar(Player player) {
+    int ratio = player.getHealthRatio();
+    if (ratio < 0) return -1;
+    int scale = player.getHealthScale();
+    if (scale <= 0 || ratio > scale) return -1;
+    return Math.max(ratio > 0 ? 1 : 0, (int) (ratio * (long) ReplayPrecision.BAR_WIDTH / scale));
   }
 
   // Keep the exact time of a shot for PK attribution, without sampling 100 poses again.
@@ -169,10 +182,12 @@ final class ReplayCrowdCapture {
     for (int i = 0; i < snapshot.length; i++) {
       var old = snapshot[i];
       if (old.key != fighter || old.look == null) continue;
+      int fill = visibleBar(projectileFighter);
+      var pose = fill == old.actor.playerBar ? old.actor : old.actor.withBar(fill, 0, -1);
       markCombat(projectileFighter, now);
-      if (old.observedAt != now || old.combatant == null) {
+      if (old.observedAt != now || old.combatant == null || pose != old.actor) {
         snapshot = snapshot.clone();
-        snapshot[i] = new Observation(fighter, old.npc, old.look, old.actor,
+        snapshot[i] = new Observation(fighter, old.npc, old.look, pose,
             old.localLabel, now, old.localLabel, old.combatLevel);
       }
       projectileFighter = null;

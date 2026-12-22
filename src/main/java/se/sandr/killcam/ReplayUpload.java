@@ -59,6 +59,7 @@ final class ReplayUpload {
     if (bytes[0] != ReplayNames.SHARED) throw new IOException("Missing seven-day agreement");
     if (!known.precision) details.omitPrecision();
     bytes = details.wrap(bytes, true, known.limit);
+    if (!known.playerBars) bytes = ReplayPrecision.withoutBars(bytes);
     details = null;
   }
 
@@ -92,6 +93,7 @@ final class ReplayUpload {
             true, ReplayCodec.LIMIT));
         if (full.pkVictim != null && !known.pk) return Action.REJECTED;
         bytes = ReplayCodec.standardCopy(full);
+        if (!known.playerBars) bytes = ReplayPrecision.withoutBars(bytes);
         if (!known.details) {
           bytes = ReplayCodec.previousTrack(bytes);
           if (!known.names) bytes = ReplayNames.withoutNames(bytes);
@@ -128,6 +130,9 @@ final class ReplayUpload {
       try {
         if (bytes.length > ReplayCodec.STANDARD_LIMIT) {
           bytes = ReplayCodec.standardCopy(ReplayCodec.decode(bytes));
+        } else if (ReplayPrecision.hasBars(bytes)) {
+          // Thin the already public actors and their health together on a smaller retry.
+          bytes = ReplayCodec.standardCopy(ReplayCodec.decode(bytes), budget);
         } else if (bytes[0] == ReplayDetails.SHARED) {
           byte[] inner = ReplayDetails.inner(bytes);
           ReplayClip original = ReplayCodec.decode(bytes);

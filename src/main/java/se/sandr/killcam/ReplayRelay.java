@@ -140,7 +140,7 @@ final class ReplayRelay implements AutoCloseable {
   private final Deque<Upload> uploads = new ArrayDeque<>();
 
   static final class Capabilities {
-    final boolean pk, pvp, rich, items, names, details, precision;
+    final boolean pk, pvp, rich, items, names, details, precision, playerBars;
     final int limit;
 
     Capabilities(Response response) {
@@ -151,6 +151,7 @@ final class ReplayRelay implements AutoCloseable {
       names = items && ReplayNames.WEEK.equals(response.header(ReplayNames.HEADER));
       details = names && "7".equals(response.header(ReplayDetails.HEADER));
       precision = details && "1".equals(response.header(ReplayPrecision.HEADER));
+      playerBars = precision && "1".equals(response.header(ReplayPrecision.BARS_HEADER));
       limit = details && Integer.toString(ReplayCodec.LIMIT).equals(response.header(ReplayCodec.BATTLE_HEADER))
           ? ReplayCodec.LIMIT : Integer.toString(ReplayCodec.STANDARD_LIMIT).equals(response.header(MAX_PAYLOAD))
           ? ReplayCodec.STANDARD_LIMIT : ReplayCodec.LEGACY_RELAY_LIMIT;
@@ -178,6 +179,7 @@ final class ReplayRelay implements AutoCloseable {
   static Request.Builder request(HttpUrl url, int mask) {
     Request.Builder request = new Request.Builder().url(url).header("Cache-Control", "no-store")
         .header(ReplayPrecision.HEADER, "1").header(ReplayDetails.HEADER, Integer.toString(mask))
+        .header(ReplayPrecision.BARS_HEADER, "1")
         .header(RICH, "1").header(ITEMS, "1").header(ReplayNames.HEADER, ReplayNames.WEEK)
         .header(MAX_PAYLOAD, Integer.toString(ReplayCodec.STANDARD_LIMIT))
         .header(ReplayCodec.BATTLE_HEADER, Integer.toString(ReplayCodec.LIMIT));

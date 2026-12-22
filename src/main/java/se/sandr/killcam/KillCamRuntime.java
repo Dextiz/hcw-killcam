@@ -867,8 +867,24 @@ final class KillCamRuntime {
 
   static class ActorData {
     int x, y, yaw, seq, frame;
+    // Visible green pixels in the ordinary 30-unit player bar. -1 means no bar.
+    int playerBar = -1;
+    int barDelay, previousBar;
     MotionData motion;
     ReplayPrecision.Spot[] spots;
+
+    int barAt(int elapsed) { return elapsed < barDelay ? previousBar : playerBar; }
+
+    // Poses are shared by the recorder, ongoing PKs and the base replay decoder.
+    ActorData withBar(int fill, int delay, int before) {
+      ActorData a = new ActorData();
+      a.x = x; a.y = y; a.yaw = yaw; a.seq = seq; a.frame = frame;
+      a.motion = motion; a.spots = spots;
+      a.playerBar = fill;
+      a.barDelay = delay;
+      a.previousBar = before;
+      return a;
+    }
 
     static ActorData from(Actor a) {
       return from(a, false);
@@ -1131,6 +1147,9 @@ final class KillCamRuntime {
       d.npc = n;
     }
     if (opponent != null && opponentModel != lastOpponentId) crowd.sampleChanged();
+    // Personal hits refresh the fighter in sample(). A third-party hit can also
+    // change the visible bar, but must never count as our own combat evidence.
+    if (hitPlayer != null && !ownHit) crowd.sampleChanged();
     s.crowd = crowd.sample(p, opponent, t, client.getGameCycle(), ownHit ? hitPlayer : null);
     if (hitPlayer != null) {
       d.hitPlayer = crowd.playerTarget(hitPlayer, s.crowd);
@@ -1528,6 +1547,7 @@ final class KillCamRuntime {
           && replayMode != ReplayMode.LOCAL && target.getName() != null) {
         Sample sample = newSample();
         sample.fallenOpponent = RecentDeaths.playerKey(target.getName());
+        crowd.sampleChanged();
         observe(sample, null, null, false);
       }
       return;

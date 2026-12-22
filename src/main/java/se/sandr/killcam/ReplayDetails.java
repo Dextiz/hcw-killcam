@@ -17,6 +17,7 @@ final class ReplayDetails {
   private static final int SHOT_BYTES = 16;
   private byte[] overflow = new byte[0];
   private byte[] targets = new byte[0];
+  private byte[] bars;
   private int targetCount;
   private ReplayClip source;
   private boolean withPrecision = true;
@@ -51,6 +52,8 @@ final class ReplayDetails {
   void targets(ReplayClip clip) throws IOException {
     var shots = clip.crowd.shots;
     source = clip;
+    // Reserve visible HP on the final roster before spending any room on motion or optional detail.
+    bars = ReplayPrecision.encodeBars(clip, kind);
     targetCount = shots.size();
     if (shots.size() > ReplayCrowd.MAX_SHOTS) throw new IOException("Too many projectiles");
     overflow = new byte[0];
@@ -104,8 +107,8 @@ final class ReplayDetails {
   }
 
   int reserve() {
-    return kind == HCW && profile.length == 0 && levels.length == 0 && targets.length == 0 && overflow.length == 0
-        ? 0 : 4 + profile.length + snapshot.length + targets.length + overflow.length;
+    int bytes = profile.length + snapshot.length + targets.length + overflow.length + bars.length;
+    return kind == HCW && bytes == 0 && levels.length == 0 ? 0 : 4 + bytes;
   }
 
   static boolean known(int kind) { return kind == HCW || kind == HCIM || kind == HCGIM; }
@@ -119,6 +122,7 @@ final class ReplayDetails {
   }
 
   byte[] wrap(byte[] events, boolean shared, int budget) throws IOException {
+    if (bars.length != 0 && source.publicTrack != shared) throw new IOException("Mismatched player bar source");
     ReplayClip decoded = null;
     if (shared && (targets.length > 0 || overflow.length > 0)) {
       decoded = ReplayCodec.decode(events);
@@ -130,21 +134,27 @@ final class ReplayDetails {
     byte[] combat = (shared ? publicNames : localNames).combatBlock(events);
     boolean precise = withPrecision && source.publicTrack == shared && !source.crowd.frames.isEmpty();
     if (!precise && reserve() == 0 && loot.drops.isEmpty() && combat.length == 0) return events;
-    int spare = Math.min(65535, budget - events.length - 4) - profile.length - targets.length - overflow.length;
+    int spare = Math.min(65535, budget - events.length - 4) - profile.length - targets.length - overflow.length
+        - bars.length;
     byte[] timeline = levels.length <= spare ? levels : snapshot;
     if (combat.length > spare - timeline.length) combat = new byte[0];
     byte[] piles = loot.encode(spare - timeline.length - combat.length);
     int extra = spare - timeline.length - piles.length - combat.length;
     byte[] motion = precise ? ReplayPrecision.encode(source, kind, extra) : new byte[0];
-    if (motion.length != 0 && !sameRoster(source, decoded != null ? decoded : ReplayCodec.decode(events)))
+    if ((motion.length != 0 || bars.length != 0)
+        && !sameRoster(source, decoded != null ? decoded : ReplayCodec.decode(events))) {
       motion = new byte[0];
+      if (bars.length != 0) throw new IOException("Changed player roster");
+    }
+    int tag = bars.length == 0 ? (motion.length == 0 ? kind : ReplayPrecision.MOTION)
+        : (motion.length == 0 ? ReplayPrecision.BARS : ReplayPrecision.BARS_AND_MOTION);
     if (reserve() == 0 && piles.length == 0 && combat.length == 0 && motion.length == 0) return events;
     int length = profile.length + timeline.length + targets.length + overflow.length + piles.length + combat.length
-        + motion.length;
+        + motion.length + bars.length;
     return ByteBuffer.allocate(4 + length + events.length).put(shared ? SHARED : PRIVATE)
-        .put((byte)((motion.length == 0 ? kind : 7) | (profile.length > 0 ? PROFILE : 0) | (targets.length > 0 ? TARGETS : 0)
+        .put((byte)(tag | (profile.length > 0 ? PROFILE : 0) | (targets.length > 0 ? TARGETS : 0)
             | (overflow.length > 0 ? OVERFLOW : 0) | (piles.length > 0 ? LOOT : 0))).putShort((short)length)
-        .put(motion).put(profile).put(overflow).put(targets).put(piles).put(combat).put(timeline).put(events).array();
+        .put(bars).put(motion).put(profile).put(overflow).put(targets).put(piles).put(combat).put(timeline).put(events).array();
   }
 
   // A negotiated downgrade can thin or remap the roster after the optional data was prepared.
@@ -177,7 +187,8 @@ final class ReplayDetails {
     kind &= ~(PROFILE | TARGETS | OVERFLOW | LOOT);
     boolean unconfirmed = !shared && (kind & 128) != 0;
     if (unconfirmed) kind &= 127;
-    boolean precise = kind == 7 && ReplayPrecision.present(wire);
+    int tag = kind;
+    boolean precise = (kind & 128) == 0 && ReplayPrecision.present(wire);
     if (precise) kind = wire[4] & 255;
     if (!known(kind) || n+6 > wire.length || (shared ? wire[4+n] != ReplayNames.SHARED :
         (wire[4+n] != ReplayNames.PRIVATE && !ReplayCodec.baseTrack(wire[4+n])))) throw new IOException("Bad replay details");
@@ -188,7 +199,7 @@ final class ReplayDetails {
     clip.unconfirmed = unconfirmed;
     if (kind != HCW) clip.normalWorld = true;
     ByteBuffer details = ByteBuffer.wrap(wire,4,n);
-    if (precise) ReplayPrecision.read(details, clip);
+    if (precise) ReplayPrecision.read(details, clip, tag);
     if (hasProfile) clip.profile = RecordedProfile.read(details);
     if (hasOverflow) readOverflow(details,clip);
     if (hasTargets) readTargets(details,clip);

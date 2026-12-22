@@ -332,7 +332,12 @@ final class ReplayCodec {
   // Project only an already filtered public recording. Never promote private names or bystanders.
   // Keep the original keys so that attacks cannot be redirected to a different participant.
   static byte[] standardCopy(ReplayClip clip) throws IOException {
+    return standardCopy(clip, STANDARD_LIMIT);
+  }
+
+  static byte[] standardCopy(ReplayClip clip, int limit) throws IOException {
     check(clip.rich && validRelayPayload(clip), "not a public battle");
+    check(limit > 0 && limit <= STANDARD_LIMIT, "invalid standard budget");
     ReplayDetails info = new ReplayDetails(clip);
     info.omitPrecision();
     for (int stride = 1; stride <= ReplayClip.MAX_FRAMES; stride *= 2) {
@@ -370,8 +375,10 @@ final class ReplayCodec {
       mapPlayerHits(clip, copy, Map.of());
       info.targets(copy);
       trimLegacyShots(copy);
-      byte[] base = fitRelay(copy, STANDARD_LIMIT - clip.sharedNames.bytes() - info.reserve());
-      if (base != null) return info.wrap(clip.sharedNames.share(base,STANDARD_LIMIT),true,STANDARD_LIMIT);
+      int room = limit - clip.sharedNames.bytes() - info.reserve();
+      if (room <= 0) continue;
+      byte[] base = fitRelay(copy, room);
+      if (base != null) return info.wrap(clip.sharedNames.share(base,limit),true,limit);
     }
     throw new IOException("battle cannot fit the standard client");
   }

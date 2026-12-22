@@ -511,13 +511,22 @@ final class ReplayRecorder {
           || clip.sceneAt(last) != clip.sceneAt(time);
       // The first hit can arrive between roster samples. Include the newly observed
       // player in this bucket without using an extra frame per hit.
-      int newTarget = !record && event.state.hitPlayer >= 0
-          && clip.crowd.playerIndex(frames.size() - 1, event.state.hitPlayer) < 0 ? event.state.hitPlayer : -1;
       List<Member> members = record ? new ArrayList<>(current.length) : null;
       for (ReplayCrowd.Observation observation : current) {
         if (observation.look != null && time <= clip.eventTime() && observation.foughtBetween(start, event.time))
           clip.combatants.put(observation.key, playerKey(observation.combatant));
-        if (!record && (newTarget < 0 || newTarget != observation.key || observation.look == null)) continue;
+        if (!record) {
+          if (observation.look == null || observation.key != event.state.hitPlayer) continue;
+          int index = clip.crowd.playerIndex(frames.size() - 1, observation.key);
+          if (index >= 0) {
+            Member[] prior = frames.get(frames.size() - 1).members;
+            Member old = prior[index];
+            int fill = observation.actor.playerBar;
+            if (fill >= 0 && fill != old.actor.playerBar)
+              prior[index] = new Member(old.key, old.model, old.actor.withBar(fill, time - last, old.actor.barAt(0)));
+            continue;
+          }
+        }
         int model = observation.npc;
         if (observation.look != null) {
           int index = outfit(clip, observation.look, ReplayClip.MAX_LOOKS - ReplayClip.LEGACY_MAX_LOOKS);
@@ -525,7 +534,9 @@ final class ReplayRecorder {
           model = ~index;
           clip.names.remember(observation.key, observation.localLabel, observation.combatLevel);
         }
-        Member member = new Member(observation.key, model, observation.actor);
+        ActorData actor = observation.actor;
+        if (!record && actor.playerBar >= 0) actor = actor.withBar(actor.playerBar, time - last, -1);
+        Member member = new Member(observation.key, model, actor);
         if (record) members.add(member);
         else {
           Member[] prior = frames.get(frames.size()-1).members;

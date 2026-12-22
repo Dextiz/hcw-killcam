@@ -41,6 +41,11 @@ final class ReplayScene {
   final Map<Integer, ReplaySprites.Style> hitsplats = new HashMap<>();
   private final int[] lastHit;
   private final int[] hitSlots = new int[ReplayCrowd.ACTOR_LIMIT + 2];
+  // Scratch positions for the overhead pass. Model and bar use the same tween and floor.
+  private final float[][] barPositions = new float[ReplayCrowd.PLAYER_LIMIT][2];
+  private final float[] barHeights = new float[ReplayCrowd.PLAYER_LIMIT];
+  private final int[] barFills = new int[ReplayCrowd.PLAYER_LIMIT];
+  private int playerBars;
   double brightness = ReplayRaster.DEFAULT_BRIGHTNESS;
   private final Map<Integer, Effect> effects = new LinkedHashMap<>();
   private final List<Flight> flights = new ArrayList<>();
@@ -436,6 +441,7 @@ final class ReplayScene {
     float[][] subject = a.state.visible ? playerDepthSamples(raster, land, xy, time) : null;
     float playerHeight = 175, npcHeight = 175;
     do {
+      playerBars = 0;
       if (land != null) {
         raster.ground(land, textures);
         arenaPlayback.floor(arenaFrame, raster, land, location, meshes, textures);
@@ -470,6 +476,9 @@ final class ReplayScene {
           a.state.visible ? xy : null, playerYaw);
     } while (raster.repeatForTransparency());
     raster.drawTranslucentFaces();
+    for (int bar = 0; bar < playerBars; bar++)
+      ReplayDecoration.overheads(raster, sprites, barPositions[bar], barHeights[bar], null,
+          barFills[bar], ReplayPrecision.BAR_WIDTH);
     if (a.state.visible) {
       OverheadData icons = clip.overheadAt(time);
       ReplayDecoration.overheads(raster, sprites, xy, height(land, xy[0], xy[1]) + playerHeight,
@@ -572,13 +581,23 @@ final class ReplayScene {
       String label = member.model < 0 ? ReplayTargets.member(clip, member.key) : null;
       ReplayNames names = clip.publicTrack || clip.fromRelay ? clip.sharedNames : clip.names;
       raster.targets.actor(member.model, label, x, y, member.model < 0 ? names.combat(member.key) : 0);
+      float modelHeight = 175;
       if (mesh == null) {
         raster.dot(raster.project(x * 128, y * 128, z + 80), 7, member.model >= 0 ? 0x97a64b : 0x68b4d7);
       } else {
         if (land != null) raster.contactShadow(land, x, y);
         ReplayMesh tween = target(mesh, pose);
-        raster.crowdMesh(mesh, tween, pose.fraction(time), textures, x, y, z, yaw, denseCrowd);
+        float fraction = pose.fraction(time);
+        modelHeight = tween == null ? mesh.height : mix(mesh.height, tween.height, fraction);
+        raster.crowdMesh(mesh, tween, fraction, textures, x, y, z, yaw, denseCrowd);
         arenaPlayback.actorEffects(member.actor.spots, raster, meshes, textures, x, y, z, yaw);
+      }
+      int fill = member.actor.barAt(time - frame.time);
+      if (member.model < 0 && fill >= 0 && playerBars < barFills.length) {
+        barPositions[playerBars][0] = x;
+        barPositions[playerBars][1] = y;
+        barHeights[playerBars] = z + modelHeight;
+        barFills[playerBars++] = fill;
       }
       raster.targets.current = 0;
     }
