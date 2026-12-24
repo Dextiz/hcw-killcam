@@ -446,7 +446,9 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
       return e;
     }
     if (!open || released == null) return e;
-    Action hovered = hit(pointer, e.getButton(), e.isAltDown());
+    // Click actions require release over the original control. Drag and seek always finish.
+    if (released != Action.MOVE && released != Action.RESET && released != Action.RESIZE && released != Action.SEEK
+        && hit(pointer, e.getButton(), e.isAltDown()) != released) return e;
     switch (released) {
       case MOVE:
         if (moved) saveLocation.accept(replayLocation);
@@ -465,32 +467,26 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
         seek(pointer);
         break;
       case PLAY:
-        if (hovered == released) command('p', 0, 0);
+        command('p', 0, 0);
         break;
       case PROFILE:
-        if (hovered == released) {
-          profile.minimized = !profile.minimized;
-          if (profile.minimized) itemPanel.clearBounds();
-        }
+        profile.minimized = !profile.minimized;
+        if (profile.minimized) itemPanel.clearBounds();
         break;
       case STATS:
-        if (hovered == released) itemPanel.select(3);
+        itemPanel.select(3);
         break;
       case INVENTORY:
       case EQUIPMENT:
-        if (hovered == released) itemPanel.toggle(released == Action.EQUIPMENT);
+        itemPanel.toggle(released == Action.EQUIPMENT);
         break;
       case HELP:
-        if (hovered == released) {
-          helpOpen = !helpOpen;
-          if (!helpOpen) guideBounds.setBounds(0, 0, 0, 0);
-        }
+        helpOpen = !helpOpen;
+        if (!helpOpen) guideBounds.setBounds(0, 0, 0, 0);
         break;
       case CLOSE:
-        if (hovered == released) {
-          command('x', 0, 0);
-          end();
-        }
+        command('x', 0, 0);
+        end();
         break;
       default:
         break;
@@ -631,8 +627,10 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     open = true;
   }
 
+  private boolean currentScene(int id) { return open && sceneId == id; }
+
   synchronized void setProfile(int id, ReplayStats stats, BufferedImage skill, BufferedImage boss) {
-    if (!open || sceneId != id) return;
+    if (!currentScene(id)) return;
     displayedProfile = stats;
     displayedSkill = skill;
     displayedBoss = boss;
@@ -649,15 +647,15 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
   }
 
   synchronized void configureItems(int id, SpriteManager sprites, Runnable load) {
-    if (open && sceneId == id) itemPanel.configure(sprites, load);
+    if (currentScene(id)) itemPanel.configure(sprites, load);
   }
 
   synchronized boolean loadItems(int id, SpriteManager sprites, ItemManager items, int count) {
-    return !open || sceneId != id || itemPanel.loadBatch(sprites, items, count);
+    return !currentScene(id) || itemPanel.loadBatch(sprites, items, count);
   }
 
   synchronized void setCoinIcon(int id, BufferedImage coins) {
-    if (open && sceneId == id) displayedCoins = coins;
+    if (currentScene(id)) displayedCoins = coins;
   }
 
   // Frames arrive serially from the replay worker. Scale there, never while holding
@@ -677,7 +675,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     Frame next;
     int width, height;
     synchronized (this) {
-      if (!open || id != sceneId) return;
+      if (!currentScene(id)) return;
       next = spare;
       spare = null;
       width = bounds.width - 4;
@@ -686,7 +684,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     if (next == null) next = new Frame();
     next.prepare(frame, source, width, height);
     synchronized (this) {
-      if (!open || id != sceneId) return;
+      if (!currentScene(id)) return;
       // Frames may arrive faster than RuneLite paints. Only the overlay can change the visible hit map.
       if (source != null) {
         ReplayTargets recycled = queuedTargets;
@@ -795,7 +793,8 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
       grip = new Rectangle(width - gripSize, height - gripSize, gripSize, gripSize);
     }
 
-    int trackStart() { return timeline.x + min(8, timeline.width / 2); }
-    int trackWidth() { return max(0, timeline.width - 2 * min(8, timeline.width / 2)); }
+    int trackInset() { return min(8, timeline.width / 2); }
+    int trackStart() { return timeline.x + trackInset(); }
+    int trackWidth() { return max(0, timeline.width - 2 * trackInset()); }
   }
 }

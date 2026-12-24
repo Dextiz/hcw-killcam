@@ -132,7 +132,7 @@ final class ReplayProfileCard {
     draw(g, text, x, baseline, color);
   }
 
-  private static void draw(Graphics2D g, String text, int x, int baseline, Color color) {
+  static void draw(Graphics2D g, String text, int x, int baseline, Color color) {
     g.setColor(Color.BLACK);
     g.drawString(text, x + 1, baseline + 1);
     g.setColor(color);

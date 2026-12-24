@@ -1,5 +1,6 @@
 package se.sandr.killcam;
 
+import lombok.RequiredArgsConstructor;
 import net.runelite.api.gameval.SoundEffectID;
 import net.runelite.client.config.*;
 
@@ -14,11 +15,11 @@ public interface KillCamConfig extends Config {
           + "Hold Alt to move the camera icon. Nothing turns off popup, icon and sound. New replays always have a chat link.")
   default Display display() { return Display.CAMERA; }
 
+  @RequiredArgsConstructor
   enum Display {
     POPUP("Automatic popup"), CAMERA("Camera icon"), SOUND("Sound only"), NONE("Nothing");
 
     private final String label;
-    Display(String label) { this.label = label; }
     @Override public String toString() { return label; }
 
     static Display migrate(boolean auto, boolean paused, boolean camera) {
@@ -40,17 +41,13 @@ public interface KillCamConfig extends Config {
       description = "Filter by the player who died. Friends / clan matches either group.")
   default Audience audience() { return Audience.ALL; }
 
+  @RequiredArgsConstructor
   enum Audience {
     ALL("All deaths", false, false), FRIENDS("Friends only", true, false),
     CLAN("Clan only", false, true), BOTH("Friends/clan only", true, true);
 
-    final boolean friends, clan;
     private final String label;
-    Audience(String label, boolean friends, boolean clan) {
-      this.label = label;
-      this.friends = friends;
-      this.clan = clan;
-    }
+    final boolean friends, clan;
     @Override public String toString() { return label; }
 
     static Audience from(boolean friends, boolean clan) {
@@ -133,6 +130,7 @@ public interface KillCamConfig extends Config {
           + "This only receives public announcements. It does not share your chat or change recording settings.")
   default boolean hcwAnnouncements() { return false; }
 
+  @RequiredArgsConstructor
   enum ReplaySound {
     ICE_BARRAGE("Ice Barrage", SoundEffectID.ICE_BARRAGE_IMPACT),
     COW_MOO("Cow Moo", SoundEffectID.COW_ATMOSPHERIC),
@@ -145,13 +143,8 @@ public interface KillCamConfig extends Config {
     CUSTOM_FILE("Custom file…", -1),
     OFF("Off", -1);
 
-    final int id;
     private final String label;
-
-    ReplaySound(String label, int id) {
-      this.label = label;
-      this.id = id;
-    }
+    final int id;
 
     @Override public String toString() {
       return label;

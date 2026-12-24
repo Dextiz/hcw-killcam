@@ -2,8 +2,10 @@ package se.sandr.killcam;
 
 import java.io.IOException;
 import java.io.InputStream;
+import lombok.RequiredArgsConstructor;
 
 /** Bundled event replays available without a recorded death. */
+@RequiredArgsConstructor
 enum ReplayDemo {
   GAUNTLET("gauntlet", "Demo CG"),
   DOOM("doom", "Demo Doom"),
@@ -12,11 +14,6 @@ enum ReplayDemo {
   private static final ReplayDemo[] ROTATION = values();
   private final String command;
   final String displayName;
-
-  ReplayDemo(String command, String displayName) {
-    this.command = command;
-    this.displayName = displayName;
-  }
 
   static ReplayDemo named(String command) {
     if ("cg".equalsIgnoreCase(command)) return GAUNTLET;

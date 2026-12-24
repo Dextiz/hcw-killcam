@@ -10,12 +10,14 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
+import lombok.RequiredArgsConstructor;
 import net.runelite.client.audio.AudioPlayer;
 import net.runelite.client.util.Filepath;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /** Stores a chosen sound and plays it locally without blocking RuneLite's client thread. */
+@RequiredArgsConstructor
 final class CustomReplaySound implements AutoCloseable {
   private static final Logger LOG = LoggerFactory.getLogger(CustomReplaySound.class);
   private static final int MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -28,11 +30,6 @@ final class CustomReplaySound implements AutoCloseable {
   });
   private final AtomicLong playback = new AtomicLong();
   private volatile boolean closed;
-
-  CustomReplaySound(KillCamRuntime.PluginDirectory pluginDirectory, AudioPlayer player) {
-    this.pluginDirectory = pluginDirectory;
-    this.player = player;
-  }
 
   CompletableFuture<String> importFile(Filepath selected) {
     stop();

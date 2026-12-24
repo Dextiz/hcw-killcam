@@ -58,10 +58,7 @@ final class SkillTab {
 
   private static void number(Graphics2D g,String text,int center,int y) {
     int x = center - g.getFontMetrics().stringWidth(text)/2;
-    g.setColor(Color.BLACK);
-    g.drawString(text,x+1,y+1);
-    g.setColor(Color.YELLOW);
-    g.drawString(text,x,y);
+    ReplayProfileCard.draw(g, text, x, y, Color.YELLOW);
   }
 
   /** Cache one native-size panel until a level or a sprite changes. */

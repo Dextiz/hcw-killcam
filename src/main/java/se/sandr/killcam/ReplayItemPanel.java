@@ -31,9 +31,12 @@ final class ReplayItemPanel {
   private final BufferedImage[] icons = new BufferedImage[ReplayItems.CAPACITY + SLOTS.length];
   private final BufferedImage[] empty = new BufferedImage[SLOTS.length];
   final Rectangle stats = new Rectangle();
+  private final Rectangle[] tabs = {bag, worn, stats};
   private final SkillTab skills = new SkillTab();
   private final ReplayLevels levels;
-  private BufferedImage backpack, helmet, tile, chart;
+  private final BufferedImage[] tabIcons = new BufferedImage[3];
+  private static final String[] TAB_LABELS = {"I", "E", "S"};
+  private BufferedImage tile;
   int time;
   private Runnable load;
   private int selected, loadedBag, loadedGear;
@@ -61,9 +64,9 @@ final class ReplayItemPanel {
   }
 
   void configure(SpriteManager sprites, Runnable load) {
-    backpack = sprites.getSprite(SpriteID.SideIcons.INVENTORY, 0);
-    chart = sprites.getSprite(SpriteID.SideIcons.STATS, 0);
-    helmet = sprites.getSprite(SpriteID.SideIcons.EQUIPMENT, 0);
+    tabIcons[0] = sprites.getSprite(SpriteID.SideIcons.INVENTORY, 0);
+    tabIcons[2] = sprites.getSprite(SpriteID.SideIcons.STATS, 0);
+    tabIcons[1] = sprites.getSprite(SpriteID.SideIcons.EQUIPMENT, 0);
     this.load = load;
     if (selected != 0) load.run();
   }
@@ -103,9 +106,7 @@ final class ReplayItemPanel {
   boolean showInsteadOfCard(int width) { return selected == 3 && width < 399; }
 
   void clearBounds() {
-    bag.setBounds(0, 0, 0, 0);
-    stats.setBounds(0, 0, 0, 0);
-    worn.setBounds(0, 0, 0, 0);
+    for (Rectangle tab : tabs) tab.setBounds(0, 0, 0, 0);
     panel.setBounds(0, 0, 0, 0);
   }
 
@@ -118,12 +119,11 @@ final class ReplayItemPanel {
     if (side < 12) return;
     Graphics2D g = (Graphics2D) graphics.create();
     g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
-    bag.setBounds(x, y, side, side);
-    worn.setBounds(x, y + side + 2, side, side);
-    tab(g, bag, backpack, selected == 1, bag.contains(hoverX, hoverY), "I");
-    tab(g, worn, helmet, selected == 2, worn.contains(hoverX, hoverY), "E");
-    stats.setBounds(x,y+2*(side+2),side,side);
-    tab(g,stats,chart,selected==3,stats.contains(hoverX,hoverY),"S");
+    for (int i = 0; i < tabs.length; i++) {
+      Rectangle r = tabs[i];
+      r.setBounds(x, y + i * (side + 2), side, side);
+      tab(g, r, tabIcons[i], selected == i + 1, r.contains(hoverX, hoverY), TAB_LABELS[i]);
+    }
     if (levels.empty()) {
       g.setColor(new Color(0,0,0,135));
       g.fill(stats);
@@ -190,10 +190,7 @@ final class ReplayItemPanel {
   private static void label(Graphics2D g, String text, int y) {
     g.setFont(FontManager.getRunescapeSmallFont().deriveFont(16f));
     int x = (196 - g.getFontMetrics().stringWidth(text)) / 2;
-    g.setColor(Color.BLACK);
-    g.drawString(text, x + 1, y + 1);
-    g.setColor(GOLD);
-    g.drawString(text, x, y);
+    ReplayProfileCard.draw(g, text, x, y, GOLD);
   }
 
   static void tab(Graphics2D g, Rectangle r, BufferedImage image, boolean active, boolean hover, String fallback) {

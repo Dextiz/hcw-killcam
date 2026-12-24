@@ -11,12 +11,14 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import lombok.RequiredArgsConstructor;
 import net.runelite.api.Experience;
 import net.runelite.api.NPCComposition;
 import net.runelite.api.gameval.NpcID;
 import net.runelite.client.ui.FontManager;
 
 /** A read-only replica. These rows have no connection to the live game's menu or input. */
+@RequiredArgsConstructor
 final class ReplayMenu {
   static final String TITLE = "Choose Option";
   static final int LINE = 15, TRIM = 22;
@@ -27,14 +29,10 @@ final class ReplayMenu {
   };
 
   /** Copy only the display metadata. No reference to the game or its menu actions. */
+  @RequiredArgsConstructor
   static final class Npc {
     final String name;
     final int level;
-
-    Npc(String name, int level) {
-      this.name = name;
-      this.level = level;
-    }
 
     static Npc from(int id, NPCComposition definition) {
       String name = definition.getName();
@@ -84,11 +82,6 @@ final class ReplayMenu {
   private final ReplayMenuFont font;
   private final Map<String, BufferedImage> labels = new HashMap<>();
   private int width;
-
-  ReplayMenu(int player, ReplayMenuFont font) {
-    this.player = player;
-    this.font = font;
-  }
 
   void add(int model, String name, int level) {
     if (name == null) name = model < 0 ? "Player" : "NPC #" + model;

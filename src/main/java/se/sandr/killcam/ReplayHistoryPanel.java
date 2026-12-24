@@ -70,12 +70,12 @@ final class ReplayHistoryPanel extends PluginPanel {
   private static final int FIRST_RETRY_MS = 1500;
   private Timer archiveRetry;
   private boolean archiveLoading, openingReplay, refreshPending;
+  @RequiredArgsConstructor
   private enum ArchiveStatus {
     OFFLINE("No recent downloads"), LOADING("Loading shared replays…"),
     EMPTY("No matching shared replays"), FAILED("History unavailable");
 
     final String label;
-    ArchiveStatus(String label) { this.label = label; }
   }
 
   private ArchiveStatus archiveStatus = ArchiveStatus.OFFLINE;
@@ -284,6 +284,10 @@ final class ReplayHistoryPanel extends PluginPanel {
     refresh();
   }
 
+  private void fileResult(Runnable result) {
+    invokeLater(() -> { if (!closed) result.run(); });
+  }
+
   @FunctionalInterface
   private interface FileChange {
     void run() throws IOException;
@@ -304,8 +308,7 @@ final class ReplayHistoryPanel extends PluginPanel {
       try {
         change.run();
         List<FavoriteReplays.Entry> loaded = favorites.load();
-        invokeLater(() -> {
-          if (closed) return;
+        fileResult(() -> {
           saved.clear();
           for (FavoriteReplays.Entry entry : loaded) saved.put(entry.id, entry);
           busy = false;
@@ -313,8 +316,7 @@ final class ReplayHistoryPanel extends PluginPanel {
         });
       } catch (IOException | UncheckedIOException e) {
         log.debug("Could not update saved HCW replays", e);
-        invokeLater(() -> {
-          if (closed) return;
+        fileResult(() -> {
           busy = false;
           message = "Could not update saved replays";
           refreshAfterFileChange();
@@ -328,8 +330,7 @@ final class ReplayHistoryPanel extends PluginPanel {
     try {
       boolean removed = favorites != null && favorites.prune(System.currentTimeMillis());
       List<DownloadedReplays.Entry> loaded = downloads.load();
-      invokeLater(() -> {
-        if (closed) return;
+      fileResult(() -> {
         boolean changed = !cached.equals(loaded);
         cached = loaded;
         if (removed && !busy) updateFavorites(() -> {});
@@ -366,8 +367,7 @@ final class ReplayHistoryPanel extends PluginPanel {
         log.debug("Could not open downloaded replay", e);
       }
       Death death = opened;
-      invokeLater(() -> {
-        if (closed) return;
+      fileResult(() -> {
         busy = false;
         if (death == null) message = "Downloaded replay expired or unavailable";
         else if (session == replays.session()) playOrSave(death, save);
@@ -382,8 +382,7 @@ final class ReplayHistoryPanel extends PluginPanel {
     files.execute(() -> {
       try {
         var stored = downloads.save(entry);
-        if (stored != null) invokeLater(() -> {
-          if (closed) return;
+        if (stored != null) fileResult(() -> {
           var updated = new ArrayList<DownloadedReplays.Entry>(cached.size()+1);
           updated.add(stored);
           for (var item : cached) if (!item.id.equals(stored.id)) updated.add(item);
@@ -392,9 +391,7 @@ final class ReplayHistoryPanel extends PluginPanel {
         });
       } catch (IOException | UncheckedIOException e) {
         log.debug("Could not save an incoming replay",e);
-        invokeLater(() -> {
-          if (!closed) { message = "Could not cache this replay"; refresh(); }
-        });
+        fileResult(() -> { message = "Could not cache this replay"; refresh(); });
       }
     });
     if (onFirstPage) refreshArchive();
@@ -476,8 +473,7 @@ final class ReplayHistoryPanel extends PluginPanel {
             page.size() == PAGE_SIZE ? page.get(page.size() - 1) : null;
         return new ArchivePage(entries, next);
       });
-    }).whenComplete((page, error) -> invokeLater(() -> {
-      if (!currentArchive(request, connection)) return;
+    }).whenComplete(archiveResult(request, connection, (page, error) -> {
       archiveLoading = false;
       if (error == null) {
         archiveEntries = page.entries;
@@ -506,6 +502,13 @@ final class ReplayHistoryPanel extends PluginPanel {
   private void finishRequest() {
     refresh();
     if (refreshPending) refreshArchive();
+  }
+
+  private <T> BiConsumer<T, Throwable> archiveResult(long request, ReplayArchiveClient connection,
+      BiConsumer<T, Throwable> result) {
+    return (value, error) -> invokeLater(() -> {
+      if (currentArchive(request, connection)) result.accept(value, error);
+    });
   }
 
   private boolean currentArchive(long request, ReplayArchiveClient connection) {
@@ -538,8 +541,7 @@ final class ReplayHistoryPanel extends PluginPanel {
       return;
     }
     downloads.getOrDownload(entry, files, () -> connection.download(entry, replays::lowOnMemory))
-        .whenComplete((death, error) -> invokeLater(() -> {
-      if (!currentArchive(request, connection)) return;
+        .whenComplete(archiveResult(request, connection, (death, error) -> {
       openingReplay = false;
       if (session != replays.session()) {
         message = null;
@@ -634,8 +636,8 @@ final class ReplayHistoryPanel extends PluginPanel {
     files.execute(() -> {
       try {
         FavoriteReplays.Entry updated = favorites.updateDelivery(entry);
-        if (updated != null) invokeLater(() -> {
-          if (!closed && saved.replace(updated.id, updated) != null) localChanged();
+        if (updated != null) fileResult(() -> {
+          if (saved.replace(updated.id, updated) != null) localChanged();
         });
       } catch (IOException | UncheckedIOException e) {
         log.debug("Could not update a saved replay status", e);
