@@ -955,14 +955,13 @@ public class ReplaySharingTest {
     System.out.printf("PK payload: %d bytes%n", data.length);
   }
 
-  @Test public void viewerQueuesVerifiedPkWhilePausedAndOpensItOnResume() throws Exception {
+  @Test public void viewerCanPlayVerifiedPkManuallyInCameraMode() throws Exception {
     var stored = new AtomicReference<>(ReplayCodec.encodeForRelay(ReplayFixture.pkClip(243), true));
     var uploads = new AtomicInteger();
     var watchedClips = new LinkedBlockingQueue<ReplayClip>();
     var endpoint = HttpUrl.get("https://relay.example.test/events");
     try (ReplayEngine viewer = engine(watchedClips)) {
-      viewer.setAutomaticEnabled(true);
-      viewer.setAutomaticPaused(true);
+      viewer.display(KillCamConfig.Display.CAMERA);
       viewer.setRelayMode(client(stored, uploads, true), endpoint, false, null);
       assertNull(watchedClips.poll(250, TimeUnit.MILLISECONDS));
       assertFalse(viewer.hasRecentDeaths());
@@ -972,7 +971,7 @@ public class ReplaySharingTest {
       while (!viewer.hasRecentDeaths() && System.nanoTime() < deadline) Thread.sleep(10);
       assertTrue(viewer.hasRecentDeaths());
       assertNull(watchedClips.poll(250, TimeUnit.MILLISECONDS));
-      viewer.setAutomaticPaused(false);
+      viewer.playRecentDeath(viewer.visibleDeaths().get(0).id);
       ReplayClip incoming = watchedClips.poll(5, TimeUnit.SECONDS);
       assertNotNull(incoming);
       assertEquals("Mega Hard", incoming.deceased());
@@ -1061,12 +1060,9 @@ public class ReplaySharingTest {
     var clips = new LinkedBlockingQueue<ReplayClip>();
     try (ReplayEngine viewer = engine(clips)) {
       viewer.setAutomaticEnabled(true);
-      viewer.setAutomaticPaused(true);
       long now = KillCamRuntime.now();
       recordDeathEndingAt(viewer, "Expired", now - TimeUnit.HOURS.toMillis(4));
       recordDeathEndingAt(viewer, "Still queued", now - TimeUnit.HOURS.toMillis(2));
-      assertNull(clips.poll(250, TimeUnit.MILLISECONDS));
-      viewer.setAutomaticPaused(false);
       ReplayClip replay = clips.poll(5, TimeUnit.SECONDS);
       assertNotNull(replay);
       assertEquals("Still queued", replay.name);
@@ -1074,23 +1070,20 @@ public class ReplaySharingTest {
     }
   }
 
-  @Test public void pausedReplaySurvivesMemoryDipAndStillPlaysManually() throws Exception {
+  @Test public void cameraHistoryReplaySurvivesMemoryDipAndPlaysManually() throws Exception {
     var clock = new AtomicLong();
     var played = new LinkedBlockingQueue<ReplayClip>();
     try (var engine = new ReplayEngine(listener(played), false, clock::get)) {
-      engine.setAutomaticEnabled(true);
-      engine.setAutomaticPaused(true);
+      engine.display(KillCamConfig.Display.CAMERA);
       recordDeathEndingAt(engine, "Dextiz", KillCamRuntime.now());
       awaitCondition(() -> !engine.visibleDeaths().isEmpty());
       var entry = engine.visibleDeaths().get(0);
       engine.allocationFailed();
       clock.set(4999);
       assertTrue(engine.lowOnMemory());
-      engine.setAutomaticPaused(false);
       assertNull(played.poll(100, TimeUnit.MILLISECONDS));
       clock.set(5000);
       assertFalse(engine.lowOnMemory());
-      assertEquals("Dextiz", played.poll(3, TimeUnit.SECONDS).name);
       engine.playRecentDeath(entry.id);
       assertEquals("Dextiz", played.poll(3, TimeUnit.SECONDS).name);
       assertEquals(1, engine.visibleDeaths().size());
@@ -1204,7 +1197,7 @@ public class ReplaySharingTest {
     }
   }
 
-  @Test public void logoutClearsPausedQueueEvenWhenWorkerIsFullAndNextLoginCanPlay() throws Exception {
+  @Test public void logoutClearsManualQueueEvenWhenWorkerIsFullAndNextLoginCanPlay() throws Exception {
     var started = new CountDownLatch(1);
     var release = new CountDownLatch(1);
     var played = new LinkedBlockingQueue<String>();
@@ -1221,8 +1214,7 @@ public class ReplaySharingTest {
       @Override public void death() {}
       @Override public void notice(String notice) {}
     })) {
-      engine.setAutomaticEnabled(true);
-      engine.setAutomaticPaused(true);
+      engine.display(KillCamConfig.Display.CAMERA);
       recordDeathEndingAt(engine, "Old account", KillCamRuntime.now());
       awaitCondition(() -> !engine.visibleDeaths().isEmpty());
       var old = engine.visibleDeaths().get(0);
@@ -1238,7 +1230,7 @@ public class ReplaySharingTest {
       assertTrue(engine.visibleDeaths().isEmpty());
       assertFalse(engine.hasRecentDeaths());
       engine.setClientRevision(243);
-      engine.setAutomaticPaused(false);
+      engine.display(KillCamConfig.Display.POPUP);
       release.countDown();
       recordDeathEndingAt(engine, "New account", KillCamRuntime.now());
       assertEquals("New account", played.poll(5, TimeUnit.SECONDS));

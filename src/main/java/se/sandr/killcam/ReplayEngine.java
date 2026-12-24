@@ -72,7 +72,6 @@ final class ReplayEngine implements AutoCloseable {
   private volatile SavedShare activeShare;
   private volatile boolean automaticEnabled;
   private volatile Display display = Display.CAMERA;
-  private volatile boolean automaticPaused;
   private volatile boolean sending;
   private volatile long modeVersion;
   private volatile long sessionVersion, clearedSession;
@@ -259,8 +258,6 @@ final class ReplayEngine implements AutoCloseable {
       updateNoticeRole();
     }
   }
-
-  void setAutomaticPaused(boolean paused) { automaticPaused = paused; }
 
   synchronized void setAutomaticEnabled(boolean enabled) {
     if (closed || automaticEnabled == enabled) return;
@@ -674,7 +671,7 @@ final class ReplayEngine implements AutoCloseable {
       notifyReady(entry);
       if (allowed(entry)) enqueue(entry, now);
     }
-    else if (automaticEnabled && !automaticPaused && !lowOnMemory() && scene == null && pending.isEmpty())
+    else if (automaticEnabled && !lowOnMemory() && scene == null && pending.isEmpty())
       pending.addLast(new PendingReplay(clip, null, expiresAt, false));
   }
 
@@ -1027,7 +1024,7 @@ final class ReplayEngine implements AutoCloseable {
       if (manualPending != null && manualPending.expiresAt <= now) manualPending = null;
       if (retryPending != null && retryPending.expiresAt <= now) retryPending = null;
       PendingReplay ready = manualPending;
-      if (ready == null && automaticEnabled && !automaticPaused)
+      if (ready == null && automaticEnabled)
         ready = retryPending != null ? retryPending : pending.peekFirst();
       if (playback != null && playback.finished && ready != null) end();
       if (scene == null && ready != null) {
