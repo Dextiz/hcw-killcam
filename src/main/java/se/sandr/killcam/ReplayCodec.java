@@ -702,6 +702,19 @@ final class ReplayCodec {
     }
   }
 
+  static ByteBuffer inflate(ByteBuffer source, int length, int max, boolean raw) throws IOException {
+    ByteBuffer result;
+    if (source.hasArray()) {
+      result = inflate(source.array(), source.arrayOffset() + source.position(), length, max, raw);
+    } else {
+      byte[] packed = new byte[length];
+      source.duplicate().get(packed);
+      result = inflate(packed, 0, length, max, raw);
+    }
+    source.position(source.position() + length);
+    return result;
+  }
+
   @FunctionalInterface
   interface ByteSource { int read() throws IOException; }
 
@@ -879,11 +892,7 @@ final class ReplayCodec {
       return (int)((n >>> 1) ^ -(n & 1));
     }
 
-    boolean f(boolean value) throws IOException {
-      int n = b(value ? 1 : 0);
-      if (reading) check(n <= 1, "invalid event flag");
-      return n != 0;
-    }
+    boolean f(boolean value) throws IOException { return b(value ? 1 : 0, 1) != 0; }
 
     String text(String value) throws IOException {
       if (!reading) {
@@ -907,14 +916,9 @@ final class ReplayCodec {
 
     int[] chunks(int[] source) throws IOException {
       if (!f(source != null)) return null;
-      int count = u(source == null ? 0 : source.length, 25);
-      check(count == 25, "invalid instance chunk count");
-      if (reading) source = new int[count];
-      for (int i = 0; i < count; i++) {
-        int chunk = s(source[i], 0xffffffffL);
-        if (reading) source[i] = chunk;
-      }
-      return source;
+      int[] result = numbers(source, 25, value -> s(value, 0xffffffffL));
+      check(result.length == 25, "invalid instance chunk count");
+      return result;
     }
 
     Location location(Location source, int time, boolean origin) throws IOException {
@@ -1000,11 +1004,14 @@ final class ReplayCodec {
       return source;
     }
 
-    int[] numbers(int[] source, int maxCount, boolean bytes) throws IOException {
+    @FunctionalInterface
+    interface NumberField { int transfer(int value) throws IOException; }
+
+    int[] numbers(int[] source, int maxCount, NumberField field) throws IOException {
       int count = u(source == null ? 0 : source.length, maxCount);
       if (reading) source = new int[count];
       for (int i = 0; i < count; i++) {
-        int value = bytes ? b(source[i]) : u16(source[i]);
+        int value = field.transfer(source[i]);
         if (reading) source[i] = value;
       }
       return source;
@@ -1031,22 +1038,30 @@ final class ReplayCodec {
       if (reading) source = out;
       out.gender = b(source.gender);
       out.morph = s(source.morph, 0xffffffffL);
-      out.slots = numbers(source.slots, 32, false);
-      out.colors = numbers(source.colors, 32, true);
+      out.slots = numbers(source.slots, 32, this::u16);
+      out.colors = numbers(source.colors, 32, this::b);
       out.dyes = overrides(source.dyes);
       out.textures = overrides(source.textures);
       check(out.dyes.length == out.slots.length && out.textures.length == out.slots.length, "invalid outfit dimensions");
       return out;
     }
 
+    private static final ActorData INITIAL_ACTOR = new ActorData();
+
     ActorData actor(ActorData source) throws IOException {
-      ActorData out = new ActorData();
+      return actor(source, null, ALL_FIELDS);
+    }
+
+    // Both the full and delta pose use the same fields; only position and yaw change encoding.
+    ActorData actor(ActorData source, ActorData previous, int fields) throws IOException {
+      ActorData out = new ActorData(), old = previous == null ? INITIAL_ACTOR : previous;
       if (reading) source = out;
-      out.x = s16(source.x);
-      out.y = s16(source.y);
-      out.yaw = u(source.yaw, 2047);
-      out.seq = s16(source.seq);
-      out.frame = u16(source.frame);
+      out.x = old.x + ((fields & POSITION) != 0 ? s16(source.x - old.x) : 0);
+      out.y = old.y + ((fields & POSITION) != 0 ? s16(source.y - old.y) : 0);
+      out.yaw = previous == null ? u(source.yaw, 2047)
+          : (old.yaw + ((fields & YAW) != 0 ? s16(((source.yaw - old.yaw + 1024) & 2047) - 1024) : 0)) & 2047;
+      out.seq = (fields & SEQUENCE) != 0 ? s16(source.seq) : old.seq;
+      out.frame = (fields & FRAME) != 0 ? u16(source.frame) : old.frame;
       return out;
     }
 
@@ -1088,8 +1103,9 @@ final class ReplayCodec {
       out.npc = npc(source.npc);
       out.camera = ReplayClip.standardCamera();
       if (!rich) {
-        if (reading) out.camera = new int[] {u(0, 2047), u(0, 2047), u(0, 8192)};
-        else for (int angle : source.camera) u(angle, 8192);
+        int[] camera = reading ? out.camera : source.camera;
+        check(camera.length == 3, "invalid camera dimensions");
+        out.camera = new int[] {u(camera[0], 2047), u(camera[1], 2047), u(camera[2], 8192)};
       }
       out.hp = u16(source.hp);
       out.max_hp = u16(source.max_hp);
@@ -1170,20 +1186,10 @@ final class ReplayCodec {
     }
 
     private Member actorDelta(int key, int fields, Member member, Member previous) throws IOException {
-      if (previous == null) {
-        check(fields == ALL_FIELDS, "invalid first crowd pose");
-        return new Member(key, s(reading ? 0 : member.model, 131071), actor(reading ? null : member.actor));
-      }
+      check(previous != null || fields == ALL_FIELDS, "invalid first crowd pose");
       if (fields == 0) return previous;
       int model = (fields & MODEL) != 0 ? s(reading ? 0 : member.model, 131071) : previous.model;
-      ActorData actor = reading ? new ActorData() : member.actor, old = previous.actor;
-      ActorData out = new ActorData();
-      out.x = old.x + ((fields & POSITION) != 0 ? s16(actor.x - old.x) : 0);
-      out.y = old.y + ((fields & POSITION) != 0 ? s16(actor.y - old.y) : 0);
-      out.yaw = (old.yaw + ((fields & YAW) != 0 ? s16(((actor.yaw - old.yaw + 1024) & 2047) - 1024) : 0)) & 2047;
-      out.seq = (fields & SEQUENCE) != 0 ? s16(actor.seq) : old.seq;
-      out.frame = (fields & FRAME) != 0 ? u16(actor.frame) : old.frame;
-      return new Member(key, model, out);
+      return new Member(key, model, actor(reading ? null : member.actor, previous == null ? null : previous.actor, fields));
     }
 
     @FunctionalInterface

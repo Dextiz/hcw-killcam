@@ -21,6 +21,7 @@ final class ReplayPrecision {
   private static final int MAX_ACTORS = ReplayCrowd.MAX_SNAPSHOTS * ReplayCrowd.ACTOR_LIMIT;
   private static final int ACTOR_BYTES = 7 + MAX_SPOTS * 6;
   private static final int PREFIX = 3;
+  private static final byte[] EMPTY = new byte[0];
 
   @AllArgsConstructor
   static final class Spot {
@@ -28,7 +29,7 @@ final class ReplayPrecision {
   }
 
   static byte[] encode(ReplayClip clip, int kind, int room) {
-    if (room <= PREFIX) return new byte[0];
+    if (room <= PREFIX) return EMPTY;
     int count = 0;
     boolean detailed = false, dense = false;
     for (var frame : clip.crowd.frames) {
@@ -37,7 +38,7 @@ final class ReplayPrecision {
       for (var member : frame.members)
         detailed |= member.actor.motion != null || member.actor.spots != null;
     }
-    if (!detailed || count > MAX_ACTORS) return new byte[0];
+    if (!detailed || count > MAX_ACTORS) return EMPTY;
     ByteBuffer out = ByteBuffer.allocate(count * ACTOR_BYTES);
     byte[] block = new byte[Math.min(Math.min(room, 65535), out.capacity() + 128)];
     Deflater zip = new Deflater(Deflater.BEST_SPEED);
@@ -45,15 +46,13 @@ final class ReplayPrecision {
       write(clip, out, null);
       byte[] full = pack(zip, out, block, kind);
       if (full != null) return full;
-      if (!dense) return new byte[0];
+      if (!dense) return EMPTY;
 
       // If the full extension won't fit, keep continuous tracks for a smaller set. All actors
       // retain their base animations and tile positions. Keep spot effects across both teams.
-      var focus = clip.crowd.frames.get(0);
-      for (var frame : clip.crowd.frames) {
-        if (frame.time > clip.eventTime()) break;
-        if (frame.members.length > 0) focus = frame;
-      }
+      int index = Math.max(0, clip.crowd.frameAt(clip.eventTime()));
+      while (index > 0 && clip.crowd.frames.get(index).members.length == 0) index--;
+      var focus = clip.crowd.frames.get(index);
       BitSet keep = new BitSet();
       for (int cap : new int[]{ReplayCrowd.PLAYER_LIMIT, 20, 5, 1}) {
         if (cap >= focus.members.length) continue;
@@ -71,7 +70,7 @@ final class ReplayPrecision {
         byte[] subset = pack(zip, out, block, kind);
         if (subset != null) return subset;
       }
-      return new byte[0];
+      return EMPTY;
     } finally {
       zip.end();
     }
@@ -114,7 +113,7 @@ final class ReplayPrecision {
       count++;
       visible |= m.actor.playerBar >= 0;
     }
-    if (!visible) return new byte[0];
+    if (!visible) return EMPTY;
     if (count > ReplayCrowd.MAX_SNAPSHOTS * ReplayCrowd.PLAYER_LIMIT) throw new IOException("Player bar count");
     ByteBuffer out = ByteBuffer.allocate(count * 3);
     for (var frame : clip.crowd.frames) for (var m : frame.members) {
@@ -143,9 +142,7 @@ final class ReplayPrecision {
     if (input.remaining() < PREFIX || input.get() != clip.kind) throw new IOException("Motion category");
     int n = input.getShort() & 65535;
     if (n == 0 || n > input.remaining() || clip.crowd.frames.isEmpty()) throw new IOException("Motion length");
-    ByteBuffer result = ReplayCodec.inflate(input.array(), input.position(), n, limit, false);
-    input.position(input.position() + n);
-    return result;
+    return ReplayCodec.inflate(input, n, limit, false);
   }
 
   static void read(ByteBuffer input, ReplayClip clip, int tag) throws IOException {

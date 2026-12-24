@@ -7,9 +7,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.zip.DataFormatException;
 import java.util.zip.Deflater;
-import java.util.zip.Inflater;
 import lombok.AllArgsConstructor;
 
 /** One interval per visible tile/item/quantity, in the coordinates of the current replay scene. */
@@ -91,11 +89,8 @@ final class ReplayLoot {
       byte[] packed = new byte[raw.capacity()];
       while (count > 0) {
         int size = count * STRIDE;
-        zip.reset();
-        zip.setInput(raw.array(), 0, size);
-        zip.finish();
-        int n = zip.deflate(packed);
-        boolean compressed = zip.finished() && n < size;
+        int n = ReplayCodec.compress(zip, raw.array(), size, packed, 0);
+        boolean compressed = n >= 0 && n < size;
         if (!compressed) n = size;
         if (n + 4 <= room)
           return ByteBuffer.allocate(n + 4).putShort((short)count).putShort((short)n)
@@ -116,24 +111,16 @@ final class ReplayLoot {
     int count = in.getShort() & 65535, n = in.getShort() & 65535;
     if (count < 1 || count > MAX || n < 1 || n > count * STRIDE || n > in.remaining())
       throw new IOException("Bad ground item length");
-    byte[] bytes = new byte[count * STRIDE];
-    if (n == bytes.length) in.get(bytes);
-    else {
-      Inflater zip = new Inflater(true);
-      try {
-        ByteBuffer packed = in.slice();
-        packed.limit(n);
-        zip.setInput(packed);
-        if (zip.inflate(bytes) != bytes.length || !zip.finished() || zip.getRemaining() != 0)
-          throw new IOException("Incomplete ground items");
-        in.position(in.position() + n);
-      } catch (DataFormatException ex) {
-        throw new IOException("Invalid ground items", ex);
-      } finally {
-        zip.end();
-      }
+    int size = count * STRIDE;
+    ByteBuffer raw;
+    if (n == size) {
+      raw = in.slice();
+      raw.limit(n);
+      in.position(in.position() + n);
+    } else {
+      raw = ReplayCodec.inflate(in, n, size, true);
+      if (raw.remaining() != size) throw new IOException("Incomplete ground items");
     }
-    ByteBuffer raw = ByteBuffer.wrap(bytes);
     Map<Integer, Integer> ends = new HashMap<>();
     for (int i = 0; i < count; i++) {
       int start = raw.getShort(), end = raw.getShort(), tile = raw.getShort(), id = raw.getShort() & 65535;
