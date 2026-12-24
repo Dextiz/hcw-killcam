@@ -26,6 +26,10 @@ final class ReplayFlightIndex {
     int npc() { return to >= 0 ? to : -1; }
     boolean overlaps(int duration) { return end > 0 && start <= duration; }
     boolean recovered() { return wire == null; }
+    boolean matches(int scene, int effect, int release) {
+      return !recovered() && this.scene == scene && this.effect == effect && outgoing
+          && ReplayCasts.sameRelease(start, duration(), release);
+    }
 
     static Event base(ReplayClip clip, ReplayClip.Frame frame) {
       var state = frame.state;
@@ -73,8 +77,7 @@ final class ReplayFlightIndex {
 
   boolean recorded(int scene, int effect, int release) {
     for (var event : events)
-      if (!event.recovered() && event.scene == scene && event.effect == effect && event.outgoing
-          && ReplayCasts.sameRelease(event.start, event.duration(), release)) return true;
+      if (event.matches(scene, effect, release)) return true;
     return false;
   }
 }

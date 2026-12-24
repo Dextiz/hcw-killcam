@@ -5,7 +5,6 @@ import net.runelite.api.HitsplatID;
 import net.runelite.api.PlayerComposition;
 import net.runelite.api.gameval.ItemID;
 import net.runelite.api.kit.KitType;
-import se.sandr.killcam.ReplayArena.Impact;
 import se.sandr.killcam.ReplayFlightIndex.Event;
 
 /** Recover a missing Twinflame echo from the caster's gear and the target's recorded hit pair. */
@@ -25,7 +24,7 @@ final class ReplayTwinflame {
     return weapon < slots.length && slots[weapon] == PlayerComposition.ITEM_OFFSET + ItemID.TWINFLAME_STAFF;
   }
 
-  static void restore(ReplayClip clip, Impact cast, Event path, boolean observed, List<Event> paths) {
+  static void restore(ReplayClip clip, ReplayFlightIndex index, Event path, boolean observed, List<Event> paths) {
     int[] pair = hits(clip, path);
     if (pair == null) {
       if (!observed) paths.add(path);
@@ -34,7 +33,7 @@ final class ReplayTwinflame {
     // Both missiles leave the same cast. The second travels longer, even for a zero hit.
     int recordedIndex = -1;
     if (observed) {
-      int arrival = recordedArrival(clip, path);
+      int arrival = recordedArrival(clip, index, path);
       if (arrival < 0) return;
       boolean first = Math.abs(arrival - pair[0]) <= SHOT_WINDOW;
       boolean second = Math.abs(arrival - pair[1]) <= SHOT_WINDOW;
@@ -89,28 +88,20 @@ final class ReplayTwinflame {
 
   // With partial recordings fill a gap only if exactly one shot is accounted for
   // on this target at the other hit. Never stack estimates on uncertain raw shots.
-  private static int recordedArrival(ReplayClip clip, Event path) {
+  private static int recordedArrival(ReplayClip clip, ReplayFlightIndex index, Event path) {
     int arrival = -1;
-    int scene = clip.sceneAt(path.start);
-    for (var frame : clip.frames) {
-      var shot = frame.state.shot;
-      if (shot == null || !shot.outgoing || shot.id != path.effect || clip.sceneAt(frame.time) != scene
-          || !ReplayCasts.sameRelease(frame.time + shot.delay, shot.duration, path.start)) continue;
-      var npc = frame.state.npc;
-      if (arrival != -1 || npc == null || ReplayImpacts.identity(npc) != path.npc()
-          || Math.abs(npc.actor.x - frame.state.actor.x - shot.dx) > 1
-          || Math.abs(npc.actor.y - frame.state.actor.y - shot.dy) > 1) return -1;
-      arrival = frame.time + shot.delay + shot.duration;
-    }
     var caster = clip.frames.get(clip.frameAt(path.start)).state;
-    int target = path.member() >= 0 ? path.member() : caster.npc.crowdKey;
-    for (var shot : clip.crowd.shots) {
-      if (shot.effect != path.effect || shot.target == ReplayCrowd.Shot.LOCAL || clip.sceneAt(shot.time) != scene
-          || !ReplayCasts.sameRelease(shot.time + shot.delay, shot.duration, path.start)) continue;
-      var actor = clip.frames.get(clip.frameAt(shot.time)).state.actor;
-      if (arrival != -1 || shot.npcShot || target < 0 || shot.target != target
-          || shot.fromX != actor.x || shot.fromY != actor.y) return -1;
-      arrival = shot.time + shot.delay + shot.duration;
+    int target = path.member() >= 0 ? path.member() : caster.npc == null ? -1 : caster.npc.crowdKey;
+    for (Event shot : index.events) {
+      if (!shot.matches(path.scene, path.effect, path.start)) continue;
+      if (arrival != -1) return -1;
+      if (shot.wire instanceof ReplayCrowd.Shot) {
+        var raw = (ReplayCrowd.Shot) shot.wire;
+        var actor = clip.frames.get(clip.frameAt(shot.time)).state.actor;
+        if (raw.npcShot || target < 0 || shot.member() != target || shot.fromX != actor.x || shot.fromY != actor.y)
+          return -1;
+      } else if (shot.to < 0 || shot.to != path.to) return -1;
+      arrival = shot.end;
     }
     return arrival;
   }

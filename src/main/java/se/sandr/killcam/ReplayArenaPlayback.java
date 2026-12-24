@@ -50,13 +50,8 @@ final class ReplayArenaPlayback {
           for (var spot : member.actor.spots) {
             if (crowdEffects.size() >= 256) break;
             int id = spot.id << 16 | spot.frame;
-            crowdEffects.computeIfAbsent(id, k -> {
-              Effect effect = new Effect();
-              effect.id = ReplayMeshId.SPOT.key(crowdEffects.size());
-              effect.spot = spot.id;
-              effect.frame = spot.frame;
-              return effect;
-            });
+            crowdEffects.computeIfAbsent(id, k ->
+                Effect.observed(ReplayMeshId.SPOT.key(crowdEffects.size()), spot.id, spot.frame));
           }
     for (Frame frame : clip.arena.frames) {
       for (Floor floor : frame.snapshot.floor) {
@@ -93,13 +88,8 @@ final class ReplayArenaPlayback {
         });
       }
       for (Impact impact : frame.snapshot.impacts) {
-        impactModels.computeIfAbsent(impactKey(impact), key -> {
-          Effect effect = new Effect();
-          effect.id = ReplayMeshId.IMPACT.key(impactModels.size());
-          effect.spot = impact.id;
-          effect.frame = impact.frame;
-          return effect;
-        });
+        impactModels.computeIfAbsent(impactKey(impact), key ->
+            Effect.observed(ReplayMeshId.IMPACT.key(impactModels.size()), impact.id, impact.frame));
       }
     }
   }

@@ -30,9 +30,12 @@ enum ReplayTrident {
     return null;
   }
 
-  static boolean projectile(int id) {
-    return id == SEAS.travel || id == SWAMP.travel || id == SEAS_ORN.travel || id == SWAMP_ORN.travel;
+  private static ReplayTrident travelling(int id) {
+    for (var type : TYPES) if (type.travel == id) return type;
+    return null;
   }
+
+  static boolean projectile(int id) { return travelling(id) != null; }
 
   static int launchHeight(int effect) {
     return projectile(effect) ? 280 : 90;
@@ -44,9 +47,9 @@ enum ReplayTrident {
 
   // A recorded flight owns its timing. Only adjust the orb's centre to a nearby impact on its target.
   static int arrivalHeight(ReplayClip clip, int effect, int scene, int time, float[] target, int member) {
-    if (!projectile(effect)) return 90;
-    int expected = -1;
-    for (var type : TYPES) if (type.travel == effect) expected = type.impact;
+    ReplayTrident type = travelling(effect);
+    if (type == null) return 90;
+    int expected = type.impact;
     int from = time - 120, until = time + 120;
     if (member >= 0) {
       for (int i = Math.max(0, clip.crowd.frameAt(from)); i < clip.crowd.frames.size(); i++) {
@@ -56,7 +59,7 @@ enum ReplayTrident {
         for (var actor : frame.members) {
           if (actor.key != member || actor.actor.spots == null) continue;
           for (var hit : actor.actor.spots) {
-            if (hit.frame <= 5 && (hit.id == expected || hit.id == SpotanimID.FAILEDSPELL_IMPACT))
+            if (ReplayCasts.matchesImpact(expected, hit.id, hit.frame))
               return impactHeight(hit.id, hit.height);
           }
         }
@@ -70,7 +73,7 @@ enum ReplayTrident {
       if (frame.time > until) break;
       if (frame.time < from || clip.sceneAt(frame.time) != scene) continue;
       for (var hit : frame.snapshot.impacts) {
-        if (hit.frame <= 5 && (hit.id == expected || hit.id == SpotanimID.FAILEDSPELL_IMPACT)
+        if (ReplayCasts.matchesImpact(expected, hit.id, hit.frame)
             && Math.abs(hit.x - x) <= 48 && Math.abs(hit.y - y) <= 48)
           return impactHeight(hit.id, hit.height);
       }

@@ -134,7 +134,7 @@ final class ReplayCasts {
         if (observed && !twin) break;
         Event path = match(clip, state.actor, cast, last, twin);
         if (path == null) break;
-        if (twin) ReplayTwinflame.restore(clip, cast, path, observed, result);
+        if (twin) ReplayTwinflame.restore(clip, index, path, observed, result);
         else result.add(path);
         break;
       }
@@ -161,6 +161,10 @@ final class ReplayCasts {
   private static boolean impact(int effect, int frame, Impact cast) {
     var trident = ReplayTrident.cast(cast.id);
     int expected = trident == null ? travel(cast.id) + 1 : trident.impact;
+    return matchesImpact(expected, effect, frame);
+  }
+
+  static boolean matchesImpact(int expected, int effect, int frame) {
     return frame <= 5 && (effect == expected || effect == SpotanimID.FAILEDSPELL_IMPACT);
   }
 

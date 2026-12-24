@@ -565,17 +565,10 @@ final class ReplayScene {
       String label = member.model < 0 ? ReplayTargets.member(clip, member.key) : null;
       ReplayNames names = clip.publicTrack || clip.fromRelay ? clip.sharedNames : clip.names;
       raster.targets.actor(member.model, label, x, y, member.model < 0 ? names.combat(member.key) : 0);
-      float modelHeight = 175;
-      if (mesh == null) {
-        raster.dot(raster.project(x * 128, y * 128, z + 80), 7, member.model >= 0 ? 0x97a64b : 0x68b4d7);
-      } else {
-        if (land != null) raster.contactShadow(land, x, y);
-        ReplayMesh tween = target(mesh, pose);
-        float fraction = pose.fraction(time);
-        modelHeight = tween == null ? mesh.height : mix(mesh.height, tween.height, fraction);
-        raster.crowdMesh(mesh, tween, fraction, textures, x, y, z, yaw, denseCrowd);
+      if (mesh != null && land != null) raster.contactShadow(land, x, y);
+      float modelHeight = drawActor(raster, time, mesh, pose, x, y, z, yaw, member.model >= 0, denseCrowd);
+      if (mesh != null)
         arenaPlayback.actorEffects(member.actor.spots, raster, meshes, textures, x, y, z, yaw);
-      }
       int fill = member.actor.barAt(time - frame.time);
       if (member.model < 0 && fill >= 0 && playerBars < barFills.length) {
         barPositions[playerBars][0] = x;
@@ -590,14 +583,19 @@ final class ReplayScene {
   private float actor(ReplayRaster raster, ReplayGround land, int time, boolean npc, float[] xy, float yaw) {
     ReplayTween pose = poseAt(time, npc);
     ReplayMesh mesh = meshes.get(pose != null ? pose.mesh : poseIndex(time) * 2 + (npc ? 1 : 0));
-    float floor = height(land, xy[0], xy[1]);
+    return drawActor(raster, time, mesh, pose, xy[0], xy[1], height(land, xy[0], xy[1]), yaw, npc, false);
+  }
+
+  /** Primary and nearby actors share their mesh interpolation and missing-model fallback. */
+  private float drawActor(ReplayRaster raster, int time, ReplayMesh mesh, ReplayTween pose,
+      float x, float y, float floor, float yaw, boolean npc, boolean dense) {
     if (mesh == null) {
-      raster.dot(raster.project(xy[0] * 128, xy[1] * 128, floor + 80), 7, npc ? 0x97a64b : 0x68b4d7);
+      raster.dot(raster.project(x * 128, y * 128, floor + 80), 7, npc ? 0x97a64b : 0x68b4d7);
       return 175;
     }
     ReplayMesh tween = target(mesh, pose);
     float fraction = tween == null ? 0 : pose.fraction(time);
-    raster.mesh(mesh, tween, fraction, textures, xy[0], xy[1], floor, yaw, 0);
+    raster.crowdMesh(mesh, tween, fraction, textures, x, y, floor, yaw, dense);
     return tween == null ? mesh.height : mix(mesh.height, tween.height, fraction);
   }
 

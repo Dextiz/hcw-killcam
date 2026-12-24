@@ -35,6 +35,14 @@ final class CacheRequest {
   static final class Effect {
     int id, spot, elapsed;
     int frame = -1;
+
+    static Effect observed(int id, int spot, int frame) {
+      Effect effect = new Effect();
+      effect.id = id;
+      effect.spot = spot;
+      effect.frame = frame;
+      return effect;
+    }
   }
 
   static final class Pose {

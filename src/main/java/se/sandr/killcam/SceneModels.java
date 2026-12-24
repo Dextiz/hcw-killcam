@@ -117,11 +117,17 @@ final class SceneModels {
 
   private final Set<Integer> sentPiles = new HashSet<>();
 
-  private ItemDefinition item(int id) {
-    return items.computeIfAbsent(id, k -> {
-      byte[] b = config(10, k);
-      return b == null ? null : new ItemLoader().load(k, b);
+  private <T> T definition(Map<Integer, T> cache, int group, int id,
+      java.util.function.BiFunction<Integer, byte[], T> read) {
+    // A missing archive is not cached: the next client tick may have loaded it.
+    return cache.computeIfAbsent(id, key -> {
+      byte[] bytes = config(group, key);
+      return bytes == null ? null : read.apply(key, bytes);
     });
+  }
+
+  private ItemDefinition item(int id) {
+    return definition(items, 10, id, (key, bytes) -> new ItemLoader().load(key, bytes));
   }
 
   static int pileVariant(int id, long amount, ItemDefinition base) {
@@ -219,13 +225,7 @@ final class SceneModels {
         }
       } else if (raw >= PlayerComposition.KIT_OFFSET) {
         int id = raw - PlayerComposition.KIT_OFFSET;
-        KitDefinition def =
-            kits.computeIfAbsent(
-                id,
-                k -> {
-                  byte[] b = config(3, k);
-                  return b == null ? null : new KitLoader().load(k, b);
-                });
+        KitDefinition def = definition(kits, 3, id, (key, bytes) -> new KitLoader().load(key, bytes));
         if (def == null) {
           ready = false;
           continue;
@@ -284,9 +284,7 @@ final class SceneModels {
 
   private NpcDefinition definition(int id) {
     if (client.getIndexConfig() == null) return null;
-    return movement.computeIfAbsent(id, key -> {
-      byte[] raw = config(se.sandr.killcam.cache.ConfigType.NPC.getId(), key);
-      if (raw == null) return null;
+    return definition(movement, se.sandr.killcam.cache.ConfigType.NPC.getId(), id, (key, raw) -> {
       try {
         // configureForRevision expects the archive revision, not the client build number.
         NpcLoader loader = new NpcLoader();
@@ -300,12 +298,7 @@ final class SceneModels {
   }
 
   ObjectDefinition object(int id) {
-    return objects.computeIfAbsent(
-        id,
-        k -> {
-          byte[] b = config(6, k);
-          return b == null ? null : new ObjectLoader().load(k, b);
-        });
+    return definition(objects, 6, id, (key, bytes) -> new ObjectLoader().load(key, bytes));
   }
 
   int[] objectParts(ObjectDefinition def, int type) {
@@ -428,13 +421,8 @@ final class SceneModels {
 
   boolean sendEffect(Assets assets, CacheRequest.Effect effect, boolean waitForCache) {
     int spot = effect.spot;
-    SpotAnimDefinition def =
-        effectDefinitions.computeIfAbsent(
-            spot,
-            id -> {
-              byte[] data = config(se.sandr.killcam.cache.ConfigType.SPOTANIM.getId(), id);
-              return data == null ? null : new SpotAnimLoader().load(id, data);
-            });
+    SpotAnimDefinition def = definition(effectDefinitions,
+        se.sandr.killcam.cache.ConfigType.SPOTANIM.getId(), spot, (key, bytes) -> new SpotAnimLoader().load(key, bytes));
     if (def == null) return !waitForCache;
     Model base =
         effects.computeIfAbsent(
