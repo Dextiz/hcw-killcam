@@ -23,7 +23,7 @@ Open **Death replays → Local Deaths** and press **Play** beside a demo. Or typ
 
 - **Death and PK replays** use the new 10 + 4 second timeline. A PK can show damage on the opponent, including the final hit. Existing recordings keep their original timing.
 - **Recent Deaths** opens first. Browse up to seven days of shared replays. Switch to **Local Deaths** for your recordings, downloads, favorites and demos.
-- Enable **Types of deaths → Normal Worlds** to choose **Hardcore Ironman** or **Hardcore Group Ironman**. Turning Normal Worlds off hides both options and remembers your choices. Ordinary deaths are excluded.
+- Under **Types of deaths → Normal Worlds**, choose **HCIM only**, **HCGIM only** or **Both** to opt into these deaths. The default is **Off**. Ordinary deaths are excluded.
 - **New Kill Cam** adds a clickable chat line. Choose a camera icon, automatic playback, sound only or no extra alert.
 - **Replay details** include recorded skill levels, inventory, equipment, ground items, NPCs and players. New recordings can include larger fights and more projectile paths.
 - **Sharing requires your choice.** If you previously enabled automatic uploads, review the new notice before they resume. Open **What's shared?** to see the details without accepting.
@@ -64,7 +64,7 @@ Click **New Kill Cam → Click to play**, choose **Play Kill Cam** on a matching
 ## Settings
 
 - **New deaths** defaults to **Camera icon** for new users. Click the icon to play the oldest unread replay or right-click to dismiss its alert. **Automatic popup** is opt-in. **Sound only** and **Nothing** keep the chat link for eligible replays.
-- **Types of deaths** starts with **Hardcore Worlds**. Expand **Normal Worlds** to opt into either ironman mode. **Show** filters by all deaths, friends, clan or either group. The client checks friends and clan membership locally.
+- **Types of deaths** starts with **Hardcore Worlds**. Choose an option in **Normal Worlds** to opt into either or both ironman modes. **Show** filters by all deaths, friends, clan or either group. The client checks friends and clan membership locally.
 - **Recording & sharing** lets you stop sharing at any time. Choose **Viewer only** to keep watching or turn both settings off to disconnect. Switching off automatic sharing cancels pending uploads and retries. Switching it back on requires fresh approval. Replays already received by the server or saved by other users cannot be recalled from this menu.
 - **Extra** sets the minimum total level, sound and volume. Ice Barrage starts at 20%. You can select a local WAV, AIFF or AU file. **HCW on regular worlds** is off by default.
 
