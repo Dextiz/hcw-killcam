@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2016-2017, Adam <Adam@sigterm.info>
+ * Copyright (c) 2017, Adam <Adam@sigterm.info> (map and location decoders)
  * All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -26,16 +27,13 @@ package se.sandr.killcam.cache.region;
 
 import java.util.ArrayList;
 import java.util.List;
-import se.sandr.killcam.cache.definitions.LocationsDefinition;
-import se.sandr.killcam.cache.definitions.MapDefinition;
-import se.sandr.killcam.cache.definitions.MapDefinition.Tile;
-import static se.sandr.killcam.cache.definitions.MapDefinition.X;
-import static se.sandr.killcam.cache.definitions.MapDefinition.Y;
-import static se.sandr.killcam.cache.definitions.MapDefinition.Z;
+import se.sandr.killcam.cache.io.InputStream;
 
 public class Region
 {
-
+	public static final int X = 64;
+	public static final int Y = 64;
+	public static final int Z = 4;
 
 	private final int baseX;
 	private final int baseY;
@@ -49,59 +47,80 @@ public class Region
 
 	private final List<Location> locations = new ArrayList<>();
 
-	public Region(int id)
+	private Region(int id)
 	{
 		this(id >> 8 & 255, id & 255);
 	}
 
-	public Region(int x, int y)
+	private Region(int x, int y)
 	{
 		this.baseX = x << 6;
 		this.baseY = y << 6;
 	}
 
-	public void loadTerrain(MapDefinition map)
+	/** Publish a region only after both archives decode successfully. */
+	public static Region read(int id, byte[] terrain, byte[] locs)
 	{
-		Tile[][][] tiles = map.getTiles();
+		Region region = new Region(id);
+		region.loadTerrain(terrain);
+		if (locs != null) region.loadLocations(locs);
+		return region;
+	}
+
+	/** Decode directly into the compact region arrays; no temporary objects for 16,384 tiles. */
+	private void loadTerrain(byte[] bytes)
+	{
+		InputStream in = new InputStream(bytes);
 		for (int z = 0; z < Z; z++)
 		{
 			for (int x = 0; x < X; x++)
 			{
 				for (int y = 0; y < Y; y++)
 				{
-					Tile tile = tiles[z][x][y];
-
-					int below = z == 0 ? 0 : tileHeights[z - 1][x][y];
-					int height;
-					if (tile.height == null)
+					int attribute;
+					while ((attribute = in.readUnsignedShort()) > 1)
 					{
-						height = z == 0 ? HeightCalc.calculate(baseX + x + 0xe3b7b, baseY + y + 0x87cce) : 30;
+						if (attribute <= 49)
+						{
+							overlayIds[z][x][y] = in.readShort();
+							overlayPaths[z][x][y] = (byte) ((attribute - 2) / 4);
+							overlayRotations[z][x][y] = (byte) (attribute - 2 & 3);
+						}
+						else if (attribute <= 81) tileSettings[z][x][y] = (byte) (attribute - 49);
+						else underlayIds[z][x][y] = (short) (attribute - 81);
 					}
+					int height;
+					if (attribute == 0)
+						height = z == 0 ? HeightCalc.calculate(baseX + x + 0xe3b7b, baseY + y + 0x87cce) : 30;
 					else
 					{
-						height = tile.height == 1 ? 0 : tile.height;
+						height = in.readUnsignedByte();
+						if (height == 1) height = 0;
 					}
+					int below = z == 0 ? 0 : tileHeights[z - 1][x][y];
 					tileHeights[z][x][y] = below - height * 8;
-					overlayIds[z][x][y] = tile.getOverlayId();
-					overlayPaths[z][x][y] = tile.getOverlayPath();
-					overlayRotations[z][x][y] = tile.getOverlayRotation();
-
-					tileSettings[z][x][y] = tile.getSettings();
-					underlayIds[z][x][y] = tile.getUnderlayId();
 				}
 			}
 		}
 	}
 
-	public void loadLocations(LocationsDefinition locs)
+	/** The cache stores delta-coded IDs and relative positions. Convert once to world tiles. */
+	private void loadLocations(byte[] bytes)
 	{
-		for (Location loc : locs.getLocations())
+		InputStream in = new InputStream(bytes);
+		int id = -1, idOffset;
+		while ((idOffset = in.readUnsignedIntSmartShortCompat()) != 0)
 		{
-			Location newLoc = new Location(loc.getId(), loc.getType(), loc.getOrientation(),
-				new Position(baseX + loc.getPosition().getX(),
-					baseY + loc.getPosition().getY(),
-					loc.getPosition().getZ()));
-			locations.add(newLoc);
+			id += idOffset;
+			int position = 0, positionOffset;
+			while ((positionOffset = in.readUnsignedShortSmart()) != 0)
+			{
+				position += positionOffset - 1;
+				int x = baseX + (position >> 6 & 0x3F), y = baseY + (position & 0x3F);
+				int plane = position >> 12 & 0x3;
+				int attributes = in.readUnsignedByte();
+				locations.add(new Location(id, attributes >> 2, attributes & 0x3, new Position(x, y, plane)));
+			}
 		}
 	}
 

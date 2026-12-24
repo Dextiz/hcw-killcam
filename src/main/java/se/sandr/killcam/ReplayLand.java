@@ -69,9 +69,7 @@ final class ReplayLand {
       locs = maps.loadData(id, 1);
       if (locs == null) return null;
     }
-    Region region = new Region(id);
-    region.loadTerrain(new MapLoader().load(terrain));
-    if (locs != null) region.loadLocations(new LocationsLoader().load(locs));
+    Region region = Region.read(id, terrain, locs);
     for (Location l : region.getLocations()) {
       Position pos = l.getPosition();
       locations
