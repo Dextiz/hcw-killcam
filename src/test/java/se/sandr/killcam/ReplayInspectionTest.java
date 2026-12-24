@@ -70,12 +70,13 @@ public class ReplayInspectionTest {
         int target = r.targets.pixels[i] & 255;
         if (target == 0 || checked[target]) continue;
         checked[target] = true;
-        seen.addAll(Arrays.asList(r.targets.pick(i%708,i/708,708,408)));
+        var menu = r.targets.menu(i%708,i/708,708,408,clip.name,126,null);
+        for (var row : menu.rows) if (java.awt.Color.WHITE.equals(row.targetColor)) seen.add(row.target.strip());
       }
     }
     System.out.println("Rendered labels: "+seen);
-    assertTrue(seen.contains("Player · "+clip.name));
-    assertTrue(seen.stream().anyMatch(s->s.startsWith("Player · Fighter")));
+    assertTrue(seen.contains(clip.name));
+    assertTrue(seen.stream().anyMatch(s->s.startsWith("Fighter")));
   }
 
   @Test public void privateNamesAreStoredOnceAndNeverReachRelay() throws Exception {
@@ -144,11 +145,19 @@ public class ReplayInspectionTest {
     raster.dot(new float[] {354,204,1}, 7, 0xff00ff);
     picks.actor(100, null, 11.5f, 10.5f);
     raster.dot(new float[] {400,204,1}, 7, 0xabcdef);
-    assertArrayEquals(new String[]{"Player · Demo","NPC · Zulrah"},picks.pick(177,102,354,204));
-    assertArrayEquals(new String[]{"NPC #100"}, picks.pick(400,204,708,408));
-    assertNull(picks.pick(2,2,708,408));
-    assertNull(picks.pick(708,204,708,408));
+    var stacked=picks.menu(177,102,354,204,"Demo",126,null);
+    assertEquals(2,stacked.rows.size());
+    assertEquals(" Demo",stacked.rows.get(0).target);
+    assertEquals(java.awt.Color.WHITE,stacked.rows.get(0).targetColor);
+    assertEquals(" Zulrah",stacked.rows.get(1).target);
+    assertEquals(java.awt.Color.YELLOW,stacked.rows.get(1).targetColor);
+    var unnamed=picks.menu(400,204,708,408,"Demo",126,null);
+    assertEquals(1,unnamed.rows.size());
+    assertEquals(" NPC #100",unnamed.rows.get(0).target);
+    assertEquals(java.awt.Color.YELLOW,unnamed.rows.get(0).targetColor);
+    assertNull(picks.menu(2,2,708,408,"Demo",126,null));
+    assertNull(picks.menu(708,204,708,408,"Demo",126,null));
     raster.reset(10,10,0,0,0,1000);
-    assertNull(picks.pick(177,102,354,204));
+    assertNull(picks.menu(177,102,354,204,"Demo",126,null));
   }
 }

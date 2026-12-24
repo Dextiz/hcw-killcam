@@ -78,6 +78,27 @@ public class ReplaySnapshotTest {
     assertEquals(1920, clip.archiveTotalLevel);
   }
 
+  @Test public void deathMarkerWithResetAndPositiveSkillHpUsesOneOriginalProfile() throws Exception {
+    var recorder = new ReplayRecorder();
+    var original = Replay12Test.stats(58,103,1920);
+    var restarted = Replay12Test.stats(20,1,34);
+    int marker = ReplayFixture.DEATH;
+    for (int time=0;time<=marker+ReplayClip.AFTER;time+=200) {
+      var sample = ReplayFixture.sample(time,243);
+      sample.rich = true;
+      sample.levels = time < marker ? original : restarted;
+      recorder.sample(time,sample);
+    }
+    recorder.confirm(marker+ReplayClip.AFTER,marker);
+    var clip = recorder.finish(marker+ReplayClip.AFTER);
+    var restored = ReplayCodec.decode(ReplayCodec.encodePrivate(clip));
+    assertEquals(1920,restored.levels.at(10_000).total);
+    assertEquals(0,restored.levels.at(10_000).current(1));
+    assertEquals(103,restored.levels.at(10_000).current(0));
+    assertEquals(58,original.current(1));
+    assertEquals(20,restarted.current(1));
+  }
+
   @Test public void staleSlowFailedAndLocalLookupsNeverBlockOrPatchTheFile() throws Exception {
     var late = new CompletableFuture<ReplayStats>();
     for (ReplayClip clip : new ReplayClip[]{

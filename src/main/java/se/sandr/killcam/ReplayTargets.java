@@ -84,18 +84,4 @@ final class ReplayTargets {
     return menu.rows.isEmpty() ? null : menu;
   }
 
-  String[] pick(int x, int y, int width, int height) {
-    int[] actors = hit(x, y, width, height);
-    if (actors == null) return null;
-    String[] lines = new String[actors.length];
-    for (int i = 0; i < actors.length; i++) lines[i] = line(actors[i]);
-    return lines;
-  }
-
-  private String line(int id) {
-    int model = models[id];
-    String name = names[id];
-    if (model < 0) return name == null ? "Player · name unavailable" : "Player · " + name;
-    return name == null ? "NPC #" + model : "NPC · " + name;
-  }
 }

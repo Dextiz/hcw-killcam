@@ -14,6 +14,13 @@ import net.runelite.api.gameval.ObjectID;
 import org.junit.Test;
 
 public class ReplayRasterTest {
+  private static void assertNpcMenu(ReplayRaster r,String expected) {
+    var menu = r.targets.menu(354,204,708,408,"Demo",126,null);
+    assertEquals(1,menu.rows.size());
+    assertEquals(" "+expected,menu.rows.get(0).target);
+    assertEquals(java.awt.Color.YELLOW,menu.rows.get(0).targetColor);
+  }
+
   private static ReplayArena.Prop olm(int id, int x, int y, int yaw, int frame) {
     var key = new ReplayArena.PropKey(x, y, id, 10);
     return new ReplayArena.Prop(key, id, x * 128 + 64, y * 128 + 64, 0, yaw, 7371, frame);
@@ -51,7 +58,7 @@ public class ReplayRasterTest {
     float[][] subject = {r.project(2624, 2624, 60), r.project(2624, 2624, 130)};
     var location = new ReplayClip.Location(0, 0, 3221, 3218, null);
     arena.objects(frame, r, location, meshes, Map.of(), subject, false, new java.util.HashSet<>());
-    assertArrayEquals(new String[]{"NPC · Great Olm"}, r.targets.pick(354, 204, 708, 408));
+    assertNpcMenu(r,"Great Olm");
     assertEquals(0, r.targets.current);
   }
 
@@ -128,14 +135,14 @@ public class ReplayRasterTest {
         r.targets.actor(y, y == 8 ? "Near" : "Far", 10,y);
         r.mesh(solid,null,0,Map.of(),10,y,0,0,0);
       }
-      assertArrayEquals(new String[]{"NPC · Near"},r.targets.pick(354,204,708,408));
+      assertNpcMenu(r,"Near");
     }
     r.reset(10,10,100,0,0,1000);
     r.targets.actor(1,"Glass",10,8);
     r.mesh(wall(-1,-200,110),null,0,Map.of(),10,8,0,0,0);
     r.targets.current=0;
     r.drawTranslucentFaces();
-    assertArrayEquals(new String[]{"NPC · Glass"},r.targets.pick(354,204,708,408));
+    assertNpcMenu(r,"Glass");
   }
   @Test public void removesSceneryThatCoversThePlayerButKeepsWallsBehindThem() {
     ReplayRaster raster = new ReplayRaster();

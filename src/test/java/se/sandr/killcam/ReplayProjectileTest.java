@@ -133,6 +133,42 @@ public class ReplayProjectileTest {
     }
   }
 
+  @Test public void actualPrimaryProjectileEventDoesNotReadDiscardedCrowdEndpoints() throws Exception {
+    var runtime = new KillCamRuntime();
+    var client = stub(Client.class, method -> {
+      switch (method) {
+        case "getGameState": return GameState.LOGGED_IN;
+        case "getWorldType": return EnumSet.of(WorldType.HARDCORE_MAIN);
+        case "getLocalPlayer": return local;
+        case "getGameCycle": return 105;
+        default: return null;
+      }
+    });
+    try (var engine = new ReplayEngine(stub(ReplayEngine.Listener.class, m -> null))) {
+      field(runtime,"engine").set(runtime,engine);
+      field(runtime,"client").set(runtime,client);
+      var event = new ProjectileMoved();
+      for(boolean outgoing : new boolean[]{true,false}) {
+        var shot = stub(Projectile.class, method -> {
+          switch(method) {
+            case "getSourceActor": return outgoing ? local : boss;
+            case "getTargetActor": return outgoing ? boss : local;
+            case "getStartCycle": return 100;
+            case "getEndCycle": return 141;
+            case "getId": return 55;
+            case "getSourcePoint": case "getTargetPoint":
+              throw new AssertionError("primary actor shot must not need crowd endpoint reads");
+            default: return null;
+          }
+        });
+        event.setProjectile(shot);
+        runtime.onProjectileMoved(event);
+        assertEquals(141, ((Map<?,?>)field(runtime,"shots").get(runtime)).get(shot));
+        assertSame(boss,field(runtime,"opponent").get(runtime));
+      }
+    }
+  }
+
   private static java.lang.reflect.Field field(KillCamRuntime runtime, String name) throws Exception {
     var field = runtime.getClass().getDeclaredField(name);
     field.setAccessible(true);
@@ -142,7 +178,7 @@ public class ReplayProjectileTest {
   @Test public void capturesZulrahWithMissingSourceAndPreservesRealFlightTiming() throws Exception {
     var capture = new ReplayCrowdCapture();
     var orb = projectile(SpotanimID.SNAKEBOSS_ORB, null, local, origin, player);
-    var shot = capture.shot(orb, local, 102);
+    var shot = capture.shot(orb, local, 102, capture.shooter(orb, local));
     assertNotNull(shot);
     assertTrue("Source-less orb discarded during public filtering", shot.npcShot);
     var clip = ownDeath();
@@ -168,7 +204,7 @@ public class ReplayProjectileTest {
     var capture = new ReplayCrowdCapture();
     var to = new WorldPoint(3226, 3220, 0);
     var egg = projectile(SpotanimID.SNAKEBOSS_EGG, null, null, origin, to);
-    var shot = capture.shot(egg, local, 97);
+    var shot = capture.shot(egg, local, 97, capture.shooter(egg, local));
     assertNotNull("Missing tile-targeted projectile", shot);
     assertNull(KillCamRuntime.playerShot(egg, local, 97, shot, capture.shooter(egg, local)));
     assertTrue(shot.npcShot);
@@ -181,8 +217,8 @@ public class ReplayProjectileTest {
     var capture = new ReplayCrowdCapture();
     var incoming = projectile(SpotanimID.SNAKEBOSS_DOUBLE_ORB, boss, local, origin, player);
     var outgoing = projectile(55, local, boss, player, origin);
-    var a = KillCamRuntime.playerShot(incoming, local, 97, capture.shot(incoming, local, 97), capture.shooter(incoming, local));
-    var b = KillCamRuntime.playerShot(outgoing, local, 97, capture.shot(outgoing, local, 97), capture.shooter(outgoing, local));
+    var a = KillCamRuntime.playerShot(incoming, local, 97, capture.shot(incoming, local, 97, capture.shooter(incoming, local)), capture.shooter(incoming, local));
+    var b = KillCamRuntime.playerShot(outgoing, local, 97, capture.shot(outgoing, local, 97, capture.shooter(outgoing, local)), capture.shooter(outgoing, local));
     assertFalse(a.outgoing);
     assertTrue(b.outgoing);
     assertEquals(SpotanimID.SNAKEBOSS_DOUBLE_ORB, a.id);
@@ -205,7 +241,7 @@ public class ReplayProjectileTest {
         projectile(55, null, local, origin, player),
         projectile(orb, null, local, null, player)
     }) {
-      var shot = capture.shot(p, local, 100);
+      var shot = capture.shot(p, local, 100, capture.shooter(p, local));
       assertNull(KillCamRuntime.playerShot(p, local, 100, shot, capture.shooter(p, local)));
       if (shot != null) {
         assertFalse(shot.npcShot);
@@ -271,7 +307,7 @@ public class ReplayProjectileTest {
     var bolt = projectile(118,null,opponent,player,origin);
     assertNull(capture.shooter(bolt,local));
     assertSame(attacking,capture.shooter(bolt,attacking));
-    var shot = capture.shot(bolt,attacking,97);
+    var shot = capture.shot(bolt, attacking, 97, capture.shooter(bolt, attacking));
     assertEquals("Fighter 0",shot.combatant);
     assertTrue(shot.target >= 0);
     assertEquals(capture.key(opponent),shot.target);

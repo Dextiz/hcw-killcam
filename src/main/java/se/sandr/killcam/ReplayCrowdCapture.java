@@ -76,14 +76,6 @@ final class ReplayCrowdCapture {
     return true;
   }
 
-  Observation[] sample(Player local, NPC primary, long now) {
-    return sample(local, primary, now, Integer.MAX_VALUE);
-  }
-
-  Observation[] sample(Player local, NPC primary, long now, int cycle) {
-    return sample(local, primary, now, cycle, null);
-  }
-
   static boolean relevantHit(Player local, Player target, boolean mine) {
     return local != null && target != null && target != local && target.getWorldView() == local.getWorldView()
         && (mine || local.getInteracting() == target || target.getInteracting() == local)
@@ -316,10 +308,6 @@ final class ReplayCrowdCapture {
       if (origin.equals(actor.getWorldLocation()) || origin.equals(KillCamRuntime.renderedTile(actor))) return null;
     }
     return local;
-  }
-
-  Shot shot(Projectile projectile, Player local, int cycle) {
-    return shot(projectile, local, cycle, shooter(projectile, local));
   }
 
   Shot shot(Projectile projectile, Player local, int cycle, Actor source) {

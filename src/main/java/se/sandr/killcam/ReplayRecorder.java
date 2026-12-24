@@ -457,19 +457,14 @@ final class ReplayRecorder {
     clip.frames.add(new ReplayClip.Frame(time, outfit, state));
     ReplayLevels.State levels = event.sceneCut ? null : event.sample.levels;
     ReplayLevels.State previous = clip.levels.at(time);
-    if (clip.pkVictim == null && state.hp == 0 && levels != null && time == clip.eventTime() && levels.current(1) != 0) {
-      byte[] values = levels.levels.clone();
-      values[3] = 0;
-      levels = new ReplayLevels.State(values, levels.total);
-    }
     // A restart can arrive during the post-roll. Boosts/respawn may change, base progression cannot reset.
-    if (levels != null && previous != null && levels.total < previous.total) {
-      levels = previous;
-      if (time == clip.eventTime() && clip.pkVictim == null) {
-        byte[] values = previous.levels.clone();
-        values[3] = 0; // Hitpoints current, in Skills tab order
-        levels = new ReplayLevels.State(values, previous.total);
-      }
+    boolean restarted = levels != null && previous != null && levels.total < previous.total;
+    if (restarted) levels = previous;
+    if (levels != null && clip.pkVictim == null && time == clip.eventTime()
+        && (restarted || state.hp == 0 && levels.current(1) != 0)) {
+      byte[] values = levels.levels.clone();
+      values[3] = 0; // Hitpoints current, in Skills tab order
+      levels = new ReplayLevels.State(values, levels.total);
     }
     clip.levels.observe(time, levels);
     loot.observe(clip, time, state.visible ? event.sample.loot : List.of());

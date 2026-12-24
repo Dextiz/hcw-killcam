@@ -66,7 +66,7 @@ public final class ReplayPlayerBarsTest {
     roster.addAll(List.of(first.player,second.player));
     local.target = first.player;
     first.hp = -1;
-    var start = crowd.sample(local.player,null,0);
+    var start = crowd.sample(local.player,null,0,Integer.MAX_VALUE,null);
     assertEquals(-1,start[0].actor.playerBar);
     assertEquals(-1,start[1].actor.playerBar);
     first.hp = 14;
@@ -78,11 +78,11 @@ public final class ReplayPlayerBarsTest {
     assertEquals(-1,after[1].actor.playerBar);
     local.target = null;
     first.hp = 21;
-    assertEquals(21,crowd.sample(local.player,null,150)[0].actor.playerBar);
+    assertEquals(21,crowd.sample(local.player,null,150,Integer.MAX_VALUE,null)[0].actor.playerBar);
     first.hp = 0;
-    assertEquals(0,crowd.sample(local.player,null,251)[0].actor.playerBar);
+    assertEquals(0,crowd.sample(local.player,null,251,Integer.MAX_VALUE,null)[0].actor.playerBar);
     first.hp = -1;
-    assertEquals(-1,crowd.sample(local.player,null,360)[0].actor.playerBar);
+    assertEquals(-1,crowd.sample(local.player,null,360,Integer.MAX_VALUE,null)[0].actor.playerBar);
     first.scale = 100;
     first.hp = 1;
     assertEquals(1,ReplayCrowdCapture.visibleBar(first.player));

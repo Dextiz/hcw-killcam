@@ -74,7 +74,7 @@ public class ReplayRosterTest {
       }));
     }
     ReplayCrowdCapture capture = new ReplayCrowdCapture();
-    ReplayCrowd.Observation[] selected = capture.sample(local, null, 1000, 499);
+    ReplayCrowd.Observation[] selected = capture.sample(local, null, 1000, 499, null);
     assertNotNull(selected[0].actor.motion);
     assertEquals(819, selected[0].actor.motion.movement);
     assertEquals(3, selected[0].actor.motion.frame);
@@ -92,7 +92,7 @@ public class ReplayRosterTest {
     assertEquals(-1, capture.key(players.get(11)));
     // One world position per candidate plus validation and pose for the selected players.
     assertTrue("Location reads: " + reads, reads.get() <= players.size() + 2 * selected.length);
-    var effects = capture.sample(local,null,1100,500);
+    var effects = capture.sample(local,null,1100,500, null);
     for (var entry : effects) {
       assertEquals(1, entry.actor.spots.length);
       assertEquals(369, entry.actor.spots[0].id);
@@ -111,7 +111,7 @@ public class ReplayRosterTest {
         }
       }));
     }
-    var full = capture.sample(local,npcs.get(79),1200,501);
+    var full = capture.sample(local,npcs.get(79),1200,501, null);
     assertEquals(100,full.length);
     assertEquals(149,full[0].npc);
     assertEquals("Demo 198",full[50].localLabel);
@@ -130,8 +130,8 @@ public class ReplayRosterTest {
         default: return null;
       }
     });
-    assertNotNull(capture.shot(projectile,local,501));
-    var marked = capture.sample(local,npcs.get(79),1210,501);
+    assertNotNull(capture.shot(projectile,local,501,capture.shooter(projectile,local)));
+    var marked = capture.sample(local,npcs.get(79),1210,501, null);
     assertTrue("Extra position reads after a projectile: " + (reads.get()-before), reads.get()-before < 5);
     assertEquals("Demo 0", marked[52].combatant);
     assertNull(full[52].combatant);
@@ -141,12 +141,12 @@ public class ReplayRosterTest {
     int oldKey = capture.key(departed);
     players.set(0, stub(Player.class, method -> null));
     capture.rosterChanged();
-    capture.sample(local, npcs.get(79), 1400, 510);
+    capture.sample(local, npcs.get(79), 1400, 510, null);
     assertEquals(-1, capture.key(departed));
     assertTrue(capture.recentlyFought(departed, 1400));
     players.set(0, departed);
     capture.rosterChanged();
-    capture.sample(local, npcs.get(79), 1600, 520);
+    capture.sample(local, npcs.get(79), 1600, 520, null);
     assertTrue(capture.key(departed) >= 0);
     assertNotEquals(oldKey, capture.key(departed));
     assertEquals(oldKey, marked[52].key);
@@ -194,7 +194,7 @@ public class ReplayRosterTest {
     var capture = new ReplayCrowdCapture();
     var first = capture.shot(shot,local,100,local);
     assertTrue(first.target >= 0);
-    capture.sample(local,null,1000,100);
+    capture.sample(local,null,1000,100, null);
     assertEquals(first.target,capture.key(target));
     assertNull(capture.shooter(shot,local));
   }
@@ -247,15 +247,19 @@ public class ReplayRosterTest {
     });
     for (int[] step : new int[][] {{55,52,56,53}, {56,48,55,47}, {50,56,50,54}, {51,51,51,51}}) {
       LocalPoint point = new LocalPoint(step[0] * 128 + 64, step[1] * 128 + 12, 0);
+      var localReads = new java.util.concurrent.atomic.AtomicInteger();
+      var viewReads = new java.util.concurrent.atomic.AtomicInteger();
       Player player = stub(Player.class, method -> {
         switch (method) {
-          case "getWorldView": return view;
-          case "getLocalLocation": return point;
+          case "getWorldView": viewReads.incrementAndGet(); return view;
+          case "getLocalLocation": localReads.incrementAndGet(); return point;
           case "getWorldLocation": return new WorldPoint(12208 + step[2], 16184 + step[3], 0);
           default: return null;
         }
       });
       var actor = KillCamRuntime.ActorData.from(player, true);
+      assertEquals(1,localReads.get());
+      assertEquals(1,viewReads.get());
       int[] chunks = KillCamRuntime.chunks(player, actor);
       assertEquals(12208 + step[0], actor.x);
       assertEquals(16184 + step[1], actor.y);

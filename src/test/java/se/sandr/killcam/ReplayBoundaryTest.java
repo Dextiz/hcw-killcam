@@ -99,7 +99,7 @@ public class ReplayBoundaryTest {
     roster.add(victim);
     capture.sample(local, null, 1000, 50, victim);
     roster.clear();
-    capture.sample(local, null, 2200, 110);
+    capture.sample(local, null, 2200, 110, null);
     assertEquals(-1, capture.key(victim));
     assertTrue(capture.recentlyFought(victim, 2200));
     assertFalse(capture.recentlyFought(stub(Player.class, player), 2200));

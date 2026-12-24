@@ -887,20 +887,22 @@ final class KillCamRuntime {
 
     static ActorData from(Actor a, boolean precise) {
       ActorData d = new ActorData();
-      WorldPoint p = renderedTile(a);
+      WorldPoint server = a.getWorldLocation();
+      LocalPoint point = a.getLocalLocation();
+      WorldView view = a.getWorldView();
+      WorldPoint p = renderedTile(server, point, view);
       d.x = p.getX();
       d.y = p.getY();
       d.yaw = a.getCurrentOrientation() & 2047;
       int seq = a.getAnimation();
       d.seq = seq >= 0 ? seq : a.getPoseAnimation();
       d.frame = Math.max(0, seq >= 0 ? a.getAnimationFrame() : a.getPoseAnimationFrame());
-      LocalPoint point = precise ? a.getLocalLocation() : null;
-      if (point != null && a.getWorldView() != null) {
-        int movement = a.getPoseAnimation();
+      if (precise && point != null && view != null) {
+        int movement = seq >= 0 ? a.getPoseAnimation() : d.seq;
         int mask = Perspective.LOCAL_TILE_SIZE - 1;
         d.motion = new MotionData(point.getX() & mask, point.getY() & mask,
             seq >= 0 && movement != a.getIdlePoseAnimation() ? movement : -1,
-            Math.max(0, a.getPoseAnimationFrame()), seq >= 0);
+            seq >= 0 ? Math.max(0, a.getPoseAnimationFrame()) : d.frame, seq >= 0);
       }
       return d;
     }
@@ -934,9 +936,10 @@ final class KillCamRuntime {
   }
 
   static WorldPoint renderedTile(Actor actor) {
-    WorldPoint server = actor.getWorldLocation();
-    LocalPoint point = actor.getLocalLocation();
-    WorldView view = actor.getWorldView();
+    return renderedTile(actor.getWorldLocation(), actor.getLocalLocation(), actor.getWorldView());
+  }
+
+  private static WorldPoint renderedTile(WorldPoint server, LocalPoint point, WorldView view) {
     return point == null || view == null
         ? server
         : WorldPoint.fromLocal(view, point.getX(), point.getY(), server.getPlane());
@@ -1034,11 +1037,6 @@ final class KillCamRuntime {
           || !Arrays.deepEquals(player, previous.player)
           || !Arrays.deepEquals(npc, previous.npc);
     }
-  }
-
-  // RuneLite exposes camera angles in JAU14. Actor headings and the replay format use JAU11.
-  static int replayAngle(int angle14) {
-    return (angle14 & 16383) >>> 3;
   }
 
   static int[] chunks(Player p, ActorData rendered) {
@@ -1427,8 +1425,14 @@ final class KillCamRuntime {
       pendingShots.put(proj, p);
       return;
     }
-    ReplayCrowd.Shot crowdShot = crowd.shot(proj, p, cycle, source);
-    ShotData shot = playerShot(proj, p, cycle, crowdShot, source);
+    ShotData shot = playerShot(proj, p, cycle, null, source);
+    ReplayCrowd.Shot crowdShot = null;
+    if (shot == null) {
+      crowdShot = crowd.shot(proj, p, cycle, source);
+      // Source-less NPC ground effects need the crowd classifier to resolve ownership.
+      if (source == null && crowdShot != null && crowdShot.npcShot)
+        shot = playerShot(proj, p, cycle, crowdShot, source);
+    }
     if (shot == null && crowdShot == null) return;
     // A tile-only source can become identifiable once the NPC roster is sampled.
     if (shot == null && !crowdShot.npcShot && source == null

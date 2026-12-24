@@ -16,16 +16,16 @@ public class DeathBroadcastTest {
   @Test public void normalizesRawOrangeSystemColourWithoutTrustingChat() {
     String line = RAW_LOSS;
     var raw = new ChatMessage(null, ChatMessageType.GAMEMESSAGE, "", line, "", 100);
-    assertEquals("Test Hero", DeathBroadcast.announcedPlayer(raw));
+    assertEquals("Test Hero", DeathBroadcast.parse(DeathBroadcast.announcement(raw)).player);
     assertTrue(DeathBroadcast.fresh(raw, 101000));
     assertFalse(DeathBroadcast.fresh(raw, 165000));
-    assertEquals("Test Hero", DeathBroadcast.announcedPlayer(
-        new ChatMessage(null, ChatMessageType.BROADCAST, "", "[12:34:56] " + line, "", 100)));
+    assertEquals("Test Hero", DeathBroadcast.parse(DeathBroadcast.announcement(
+        new ChatMessage(null, ChatMessageType.BROADCAST, "", "[12:34:56] " + line, "", 100))).player);
     assertEquals(DeathBroadcast.plain(line), DeathBroadcast.plain(line.replace("@mes_hl_ora@", "<col=ff981f>")));
-    assertNull(DeathBroadcast.announcedPlayer(new ChatMessage(null, ChatMessageType.CLAN_CHAT, "", line, "", 100)));
-    assertNull(DeathBroadcast.announcedPlayer(new ChatMessage(null, ChatMessageType.PUBLICCHAT, "", line, "", 100)));
-    assertNull(DeathBroadcast.announcedPlayer(new ChatMessage(null, ChatMessageType.GAMEMESSAGE, "", line, "Other", 100)));
-    assertNull(DeathBroadcast.announcedPlayer(new ChatMessage(null, ChatMessageType.GAMEMESSAGE, "", line, "", 0)));
+    assertNull(DeathBroadcast.announcement(new ChatMessage(null, ChatMessageType.CLAN_CHAT, "", line, "", 100)));
+    assertNull(DeathBroadcast.announcement(new ChatMessage(null, ChatMessageType.PUBLICCHAT, "", line, "", 100)));
+    assertNull(DeathBroadcast.announcement(new ChatMessage(null, ChatMessageType.GAMEMESSAGE, "", line, "Other", 100)));
+    assertNull(DeathBroadcast.announcement(new ChatMessage(null, ChatMessageType.GAMEMESSAGE, "", line, "", 0)));
     assertNull(DeathBroadcast.player(DeathBroadcast.plain(line.replace("@mes_hl_ora@", "@unknown@"))));
     String pk = "@mes_hl_ora@Rival killed Test\u00a0Hero(1.8k) with a 23 damage hit in the Wilderness.</col>";
     assertEquals("Rival", DeathBroadcast.killer(DeathBroadcast.plain(pk)));
@@ -81,11 +81,11 @@ public class DeathBroadcastTest {
 
   @Test public void acceptsTheKaramjaSystemMessageInsteadOfPlayerChat() {
     String text = "Ket-Zek killed Example(1k) with a 45 damage hit in Karamja.";
-    assertEquals("Example", DeathBroadcast.announcedPlayer(
-        new ChatMessage(null, ChatMessageType.GAMEMESSAGE, "", text, "", 100)));
-    assertNull(DeathBroadcast.announcedPlayer(
+    assertEquals("Example", DeathBroadcast.parse(DeathBroadcast.announcement(
+        new ChatMessage(null, ChatMessageType.GAMEMESSAGE, "", text, "", 100))).player);
+    assertNull(DeathBroadcast.announcement(
         new ChatMessage(null, ChatMessageType.GAMEMESSAGE, "Player", text, "", 100)));
-    assertNull(DeathBroadcast.announcedPlayer(
+    assertNull(DeathBroadcast.announcement(
         new ChatMessage(null, ChatMessageType.PUBLICCHAT, "Player", text, "", 100)));
   }
 }
