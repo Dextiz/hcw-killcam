@@ -1539,7 +1539,9 @@ final class KillCamRuntime {
       return;
     }
     updateIron();
-    if (onHcw()) observeLoss(DeathConfirmation.Signal.DEATH);
+    // A delayed ActorDeath can arrive after a respawn, just like the death chat.
+    // Only observed zero HP may replace a previous marker; the first marker is unconditional.
+    if (onHcw()) observeLoss(DeathConfirmation.Signal.DEATH, null, client.getBoostedSkillLevel(Skill.HITPOINTS) == 0);
     else regularDeath(client.getLocalPlayer());
   }
 
