@@ -29,7 +29,6 @@ import lombok.Data;
 @Data
 public class KitDefinition
 {
-	private final int id;
 	public short[] recolorToReplace;
 	public short[] recolorToFind;
 	public short[] retextureToFind;

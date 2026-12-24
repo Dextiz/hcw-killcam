@@ -29,13 +29,13 @@ import java.util.List;
 import se.sandr.killcam.cache.definitions.LocationsDefinition;
 import se.sandr.killcam.cache.definitions.MapDefinition;
 import se.sandr.killcam.cache.definitions.MapDefinition.Tile;
+import static se.sandr.killcam.cache.definitions.MapDefinition.X;
+import static se.sandr.killcam.cache.definitions.MapDefinition.Y;
+import static se.sandr.killcam.cache.definitions.MapDefinition.Z;
 
 public class Region
 {
 
-	public static final int X = 64;
-	public static final int Y = 64;
-	public static final int Z = 4;
 
 	private final int baseX;
 	private final int baseY;

@@ -191,7 +191,7 @@ public class ReplayLootTest {
   }
 
   @Test public void cacheUsesQuantityVariantAndLabelsFollowPaintedFrame() throws Exception {
-    ItemDefinition coins = new ItemDefinition(995);
+    ItemDefinition coins = new ItemDefinition();
     coins.countCo = new int[] {2,3,4,5,25,100,250,1000,10000,0};
     coins.countObj = new int[] {996,997,998,999,1000,1001,1002,1003,1004,0};
     assertEquals(995,SceneModels.pileVariant(995,1,coins));

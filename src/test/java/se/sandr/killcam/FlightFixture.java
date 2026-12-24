@@ -3,6 +3,10 @@ package se.sandr.killcam;
 import se.sandr.killcam.ReplayMotion.Flight;
 
 final class FlightFixture {
+  static java.util.List<ReplayFlightIndex.Event> recover(ReplayClip clip) {
+    return ReplayCasts.recover(clip, new ReplayFlightIndex(clip));
+  }
+
   static Flight flight(ReplayClip clip, ReplayClip.Frame frame, ReplayMotion player, ReplayMotion opponent,
       ReplayGround ground) {
     return new Flight(clip, aligned(clip, frame), ground, player, opponent, new ReplayCrowdMotion(clip));

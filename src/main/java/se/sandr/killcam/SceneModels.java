@@ -127,7 +127,7 @@ final class SceneModels {
   }
 
   private ItemDefinition item(int id) {
-    return definition(items, 10, id, (key, bytes) -> new ItemLoader().load(key, bytes));
+    return definition(items, 10, id, (key, bytes) -> new ItemLoader().load(bytes));
   }
 
   static int pileVariant(int id, long amount, ItemDefinition base) {
@@ -225,7 +225,7 @@ final class SceneModels {
         }
       } else if (raw >= PlayerComposition.KIT_OFFSET) {
         int id = raw - PlayerComposition.KIT_OFFSET;
-        KitDefinition def = definition(kits, 3, id, (key, bytes) -> new KitLoader().load(key, bytes));
+        KitDefinition def = definition(kits, 3, id, (key, bytes) -> new KitLoader().load(bytes));
         if (def == null) {
           ready = false;
           continue;
@@ -422,7 +422,7 @@ final class SceneModels {
   boolean sendEffect(Assets assets, CacheRequest.Effect effect, boolean waitForCache) {
     int spot = effect.spot;
     SpotAnimDefinition def = definition(effectDefinitions,
-        se.sandr.killcam.cache.ConfigType.SPOTANIM.getId(), spot, (key, bytes) -> new SpotAnimLoader().load(key, bytes));
+        se.sandr.killcam.cache.ConfigType.SPOTANIM.getId(), spot, (key, bytes) -> new SpotAnimLoader().load(bytes));
     if (def == null) return !waitForCache;
     Model base =
         effects.computeIfAbsent(

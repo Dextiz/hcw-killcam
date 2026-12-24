@@ -63,6 +63,16 @@ public final class InputStream
 		return buffer.getShort();
 	}
 
+	/** Signed cache recolour/retexture pairs, shared by every model definition. */
+	public void readPairs(short[] find, short[] replace)
+	{
+		for (int i = 0; i < find.length; i++)
+		{
+			find[i] = readShort();
+			replace[i] = readShort();
+		}
+	}
+
 	public int readUnsigned24BitInt()
 	{
 		return (this.readUnsignedByte() << 16) + (this.readUnsignedByte() << 8) + this.readUnsignedByte();

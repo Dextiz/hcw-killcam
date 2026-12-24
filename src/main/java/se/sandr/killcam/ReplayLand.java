@@ -70,8 +70,8 @@ final class ReplayLand {
       if (locs == null) return null;
     }
     Region region = new Region(id);
-    region.loadTerrain(new MapLoader().load(wx >> 6, wy >> 6, terrain));
-    if (locs != null) region.loadLocations(new LocationsLoader().load(wx >> 6, wy >> 6, locs));
+    region.loadTerrain(new MapLoader().load(terrain));
+    if (locs != null) region.loadLocations(new LocationsLoader().load(locs));
     for (Location l : region.getLocations()) {
       Position pos = l.getPosition();
       locations
@@ -236,7 +236,7 @@ final class ReplayLand {
     if (bytes == null) return -2;
     int rgb;
     if (overlay) {
-      OverlayDefinition d = new OverlayLoader().load(id - 1, bytes);
+      OverlayDefinition d = new OverlayLoader().load(bytes);
       overlays.put(id, d);
       rgb = d.getRgbColor();
       if (d.getTexture() >= 0) {
@@ -255,7 +255,7 @@ final class ReplayLand {
       }
       if (d.getTexture() >= 0 && rgb == 0xff00ff) rgb = d.getSecondaryRgbColor();
       if (rgb == 0xff00ff) rgb = -1;
-    } else rgb = new UnderlayLoader().load(id - 1, bytes).getColor();
+    } else rgb = new UnderlayLoader().load(bytes).getColor();
     colours.put(key, rgb);
     return rgb;
   }

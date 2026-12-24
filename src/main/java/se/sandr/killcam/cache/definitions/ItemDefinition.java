@@ -24,13 +24,10 @@
  */
 package se.sandr.killcam.cache.definitions;
 
-import lombok.RequiredArgsConstructor;
 
 /** Cache fields needed for worn equipment and ground piles. */
-@RequiredArgsConstructor
 public class ItemDefinition
 {
-	public final int id;
 	public int resizeX = 128, resizeY = 128, resizeZ = 128;
 	public short[] colorFind, colorReplace, textureFind, textureReplace;
 	public int ambient, contrast;

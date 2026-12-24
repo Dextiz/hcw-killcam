@@ -27,13 +27,13 @@ package se.sandr.killcam.cache.definitions.loaders;
 import se.sandr.killcam.cache.definitions.MapDefinition;
 import se.sandr.killcam.cache.definitions.MapDefinition.Tile;
 import se.sandr.killcam.cache.io.InputStream;
-import static se.sandr.killcam.cache.region.Region.X;
-import static se.sandr.killcam.cache.region.Region.Y;
-import static se.sandr.killcam.cache.region.Region.Z;
+import static se.sandr.killcam.cache.definitions.MapDefinition.X;
+import static se.sandr.killcam.cache.definitions.MapDefinition.Y;
+import static se.sandr.killcam.cache.definitions.MapDefinition.Z;
 
 public class MapLoader
 {
-	public MapDefinition load(int regionX, int regionY, byte[] b)
+	public MapDefinition load(byte[] b)
 	{
 		MapDefinition map = new MapDefinition();
 		loadTerrain(map, b);

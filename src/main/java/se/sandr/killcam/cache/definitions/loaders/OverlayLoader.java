@@ -29,7 +29,7 @@ import se.sandr.killcam.cache.io.InputStream;
 
 public class OverlayLoader
 {
-	public OverlayDefinition load(int id, byte[] b)
+	public OverlayDefinition load(byte[] b)
 	{
 		OverlayDefinition def = new OverlayDefinition();
 		InputStream is = new InputStream(b);

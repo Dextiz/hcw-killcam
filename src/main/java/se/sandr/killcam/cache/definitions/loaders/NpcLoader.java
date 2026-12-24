@@ -59,11 +59,7 @@ public final class NpcLoader
                     int count = in.readUnsignedByte();
                     def.retextureToFind = new short[count];
                     def.retextureToReplace = new short[count];
-                    for (int i = 0; i < count; i++)
-                    {
-                        def.retextureToFind[i] = (short) in.readUnsignedShort();
-                        def.retextureToReplace[i] = (short) in.readUnsignedShort();
-                    }
+                    in.readPairs(def.retextureToFind, def.retextureToReplace);
                     break;
                 case 100: def.ambient = in.readByte(); break;
                 case 101: def.contrast = in.readByte(); break;

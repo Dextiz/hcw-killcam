@@ -61,7 +61,7 @@ public class ReplayTridentTest {
     effect(clip,4030,CAST,4,false);
     effect(clip,4760,SPLASH,2,true);
     byte[] original = ReplayCodec.encode(clip);
-    var paths = ReplayCasts.recover(clip);
+    var paths = FlightFixture.recover(clip);
     assertEquals(3,paths.size());
     var scene = new ReplayScene(clip);
     var assets = scene.assets();
@@ -100,7 +100,7 @@ public class ReplayTridentTest {
       var clip = moving(spell[0]);
       effect(clip,3900,spell[1],3,false);
       effect(clip,4800,spell[3],1,true);
-      var paths = ReplayCasts.recover(clip);
+      var paths = FlightFixture.recover(clip);
       assertEquals(1,paths.size());
       assertEquals(spell[2],paths.get(0).effect);
       assertEquals(4800,paths.get(0).end);
@@ -109,7 +109,7 @@ public class ReplayTridentTest {
       s.shot.outgoing = true;
       s.shot.id = spell[2];
       s.shot.duration = 900;
-      assertTrue(ReplayCasts.recover(clip).isEmpty());
+      assertTrue(FlightFixture.recover(clip).isEmpty());
     }
   }
 
@@ -117,25 +117,25 @@ public class ReplayTridentTest {
     var clip = moving(ItemID.TOXIC_TOTS_CHARGED);
     effect(clip,0,CAST,16,false);
     effect(clip,522,HIT,0,true);
-    assertEquals(1,ReplayCasts.recover(clip).size());
+    assertEquals(1,FlightFixture.recover(clip).size());
     var s = clip.frames.get(0).state;
     s.shot = new KillCamRuntime.ShotData();
     s.shot.outgoing = true;
     s.shot.id = ORB;
     s.shot.duration = 522;
-    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    assertTrue(FlightFixture.recover(clip).isEmpty());
     s.shot.delay = -1300;
     s.shot.duration = 1822;
-    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    assertTrue(FlightFixture.recover(clip).isEmpty());
     s.shot = null;
     clip.availableFrom = 100;
-    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    assertTrue(FlightFixture.recover(clip).isEmpty());
     clip.availableFrom = 0;
     s.npc.actor.x -= 24;
-    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    assertTrue(FlightFixture.recover(clip).isEmpty());
     s.npc.actor.x += 24;
     clip.frames.get(clip.frameAt(522)).state.npc.index++;
-    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    assertTrue(FlightFixture.recover(clip).isEmpty());
   }
 
   @Test public void recordedOrbUsesTheTargetEffectWithoutMovingItsArrivalTime() {
@@ -155,7 +155,7 @@ public class ReplayTridentTest {
     assertEquals(880,flight.duration);
     assertEquals(319,flight.at(0)[2],.01);
     assertEquals(124,flight.at(880)[2],.01);
-    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    assertTrue(FlightFixture.recover(clip).isEmpty());
   }
 
   @Test public void followsOnlyTheRecordedPlayerAndKeepsIncomingShotsAboveGround() {
@@ -171,12 +171,12 @@ public class ReplayTridentTest {
       clip.crowd.frames.add(new ReplayCrowd.Frame(time,
           new ReplayCrowd.Member[]{new ReplayCrowd.Member(25,~0,other)}));
     }
-    var paths = ReplayCasts.recover(clip);
+    var paths = FlightFixture.recover(clip);
     assertEquals(1,paths.size());
     assertEquals(25,paths.get(0).member());
     var shot = new ReplayCrowd.Shot(3900,ORB,0,900,X,Y+4,X-4,Y).tracking(25);
     clip.crowd.shots.add(shot);
-    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    assertTrue(FlightFixture.recover(clip).isEmpty());
     var flight = FlightFixture.flight(clip,shot,null);
     assertEquals(X - 4 + 109/128f - clip.origin.x + ReplayGround.RADIUS,flight.at(900)[0],.01);
     assertEquals(128,flight.at(900)[2],.01);
@@ -192,10 +192,10 @@ public class ReplayTridentTest {
     effect(clip,522,SPLASH,0,true);
     effect(clip,1579,CAST,3,false);
     effect(clip,3360,SpotanimID.SLAYER_TOTS_IMPACT,1,true);
-    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    assertTrue(FlightFixture.recover(clip).isEmpty());
     var other = moving(ItemID.TOTS_CHARGED);
     effect(other,0,CAST,12,false);
     effect(other,522,HIT,0,true);
-    assertTrue(ReplayCasts.recover(other).isEmpty());
+    assertTrue(FlightFixture.recover(other).isEmpty());
   }
 }

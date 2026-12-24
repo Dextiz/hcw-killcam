@@ -107,10 +107,6 @@ final class ReplayCasts {
   }
 
   /** Don't mutate the recording, introduce damage or promote a splash to evidence of a PK. */
-  static List<Event> recover(ReplayClip clip) {
-    return recover(clip, new ReplayFlightIndex(clip));
-  }
-
   static List<Event> recover(ReplayClip clip, ReplayFlightIndex index) {
     List<Event> result = new ArrayList<>();
     int last = -1000;

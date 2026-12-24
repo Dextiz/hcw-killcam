@@ -47,7 +47,7 @@ public class CacheAlignmentTest {
   }
 
   @Test public void itemSubmenusAndListsPreserveWideModelsAndStackVariants() {
-    var item = new ItemLoader().load(1, record(200,
+    var item = new ItemLoader().load(record(200,
         43, 1, 1, 'a', 0, 2, 'b', 0, 0,
         161, 0, 2, 0, 7, 0, 8,
         45, 0, 1, 0, 1, 255,

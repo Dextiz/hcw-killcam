@@ -47,10 +47,7 @@ public class ObjectLoader {
         case 40: case 41:
           int count = in.readUnsignedByte();
           short[] from = new short[count], to = new short[count];
-          for (int i = 0; i < count; i++) {
-            from[i] = in.readShort();
-            to[i] = in.readShort();
-          }
+          in.readPairs(from, to);
           if (op == 40) {
             def.setRecolorToFind(from);
             def.setRecolorToReplace(to);

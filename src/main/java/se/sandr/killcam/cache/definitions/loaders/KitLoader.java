@@ -29,10 +29,10 @@ import se.sandr.killcam.cache.io.InputStream;
 
 public class KitLoader
 {
-	public KitDefinition load(int id, byte[] data)
+	public KitDefinition load(byte[] data)
 	{
 		InputStream in = new InputStream(data);
-		KitDefinition def = new KitDefinition(id);
+		KitDefinition def = new KitDefinition();
 		for (int op; (op = in.readUnsignedByte()) != 0;)
 		{
 			if (op == 1) in.readUnsignedByte();
@@ -45,8 +45,8 @@ public class KitLoader
 			else if (op == 40 || op == 41)
 			{
 				int count = in.readUnsignedByte();
-				if (op == 40) readPairs(in, def.recolorToFind = new short[count], def.recolorToReplace = new short[count]);
-				else readPairs(in, def.retextureToFind = new short[count], def.retextureToReplace = new short[count]);
+				if (op == 40) in.readPairs(def.recolorToFind = new short[count], def.recolorToReplace = new short[count]);
+				else in.readPairs(def.retextureToFind = new short[count], def.retextureToReplace = new short[count]);
 			}
 			else if (op >= 60 && op < 70) in.readUnsignedShort();
 			else if (op >= 70 && op < 80) in.readInt();
@@ -54,12 +54,4 @@ public class KitLoader
 		return def;
 	}
 
-	static void readPairs(InputStream in, short[] find, short[] replace)
-	{
-		for (int i = 0; i < find.length; i++)
-		{
-			find[i] = in.readShort();
-			replace[i] = in.readShort();
-		}
-	}
 }

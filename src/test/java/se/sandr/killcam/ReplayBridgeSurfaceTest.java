@@ -10,7 +10,7 @@ import java.util.Arrays;
 import net.runelite.api.Client;
 import net.runelite.api.IndexDataBase;
 import org.junit.Test;
-import se.sandr.killcam.cache.region.Region;
+import se.sandr.killcam.cache.definitions.MapDefinition;
 
 public class ReplayBridgeSurfaceTest {
   private static final float CENTER = RADIUS + .5f;
@@ -68,11 +68,11 @@ public class ReplayBridgeSurfaceTest {
   }
 
   private static ReplayGround isolatedBridge(boolean opaque) {
-    ByteBuffer archive = ByteBuffer.allocate(Region.Z * Region.X * Region.Y * 8);
-    for (int plane = 0; plane < Region.Z; plane++) {
-      for (int tile = 0; tile < Region.X * Region.Y; tile++) {
+    ByteBuffer archive = ByteBuffer.allocate(MapDefinition.Z * MapDefinition.X * MapDefinition.Y * 8);
+    for (int plane = 0; plane < MapDefinition.Z; plane++) {
+      for (int tile = 0; tile < MapDefinition.X * MapDefinition.Y; tile++) {
         if (plane == 0) archive.putShort((short) 82); // painted base across the region
-        if (plane == 1 && tile == 32 * Region.Y + 32) {
+        if (plane == 1 && tile == 32 * MapDefinition.Y + 32) {
           archive.putShort((short) 51); // bridge flag only on the central tile
           if (opaque) archive.putShort((short) 82);
         }

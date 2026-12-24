@@ -31,7 +31,7 @@ import se.sandr.killcam.cache.region.Position;
 
 public class LocationsLoader
 {
-	public LocationsDefinition load(int regionX, int regionY, byte[] b)
+	public LocationsDefinition load(byte[] b)
 	{
 		LocationsDefinition loc = new LocationsDefinition();
 		loadLocations(loc, b);

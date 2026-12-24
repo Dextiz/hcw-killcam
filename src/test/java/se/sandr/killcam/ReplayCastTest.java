@@ -68,7 +68,7 @@ public class ReplayCastTest {
       observe(clip, end[i]+120,hit(SPLASH,3));
     }
     var original = ReplayCodec.encode(clip);
-    var paths = ReplayCasts.recover(clip);
+    var paths = FlightFixture.recover(clip);
     assertEquals(3,paths.size());
     var scene = new ReplayScene(clip);
     scene.prepareFlights();
@@ -107,12 +107,12 @@ public class ReplayCastTest {
     var recorded = FlightFixture.flight(clip,clip.frames.get(clip.frameAt(1100)), new ReplayMotion(clip,false),
         new ReplayMotion(clip,true),null);
     assertEquals(179,recorded.at(0)[2],.001);
-    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    assertTrue(FlightFixture.recover(clip).isEmpty());
     state.shot = null;
     clip.crowd.shots.add(new ReplayCrowd.Shot(1200,TRAVEL,200,500,X,Y,X-1,Y+3).tracking(10));
-    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    assertTrue(FlightFixture.recover(clip).isEmpty());
     clip.crowd.shots.clear();
-    var inferred = flight(clip,ReplayCasts.recover(clip).get(0));
+    var inferred = flight(clip,FlightFixture.recover(clip).get(0));
     for (int i = 0; i < 3; i++) assertEquals(recorded.at(0)[i],inferred.at(0)[i],.001);
   }
 
@@ -121,7 +121,7 @@ public class ReplayCastTest {
     clip.frames.get(clip.frameAt(1400)).state.actor.seq = AnimationID.HUMAN_CAST_SURGE_FAST;
     observe(clip,1400,new Impact(SpotanimID.FIRESURGE_CASTING_FAST,X*128+64,Y*128+64,92,9));
     observe(clip,1900,hit(SpotanimID.FIRESURGE_IMPACT,0));
-    var shot = flight(clip,ReplayCasts.recover(clip).get(0));
+    var shot = flight(clip,FlightFixture.recover(clip).get(0));
     assertEquals(SpotanimID.FIRESURGE_TRAVEL,shot.spot);
     assertEquals(130,shot.at(0)[2],.001);
     var point = new float[]{12,14};
@@ -148,23 +148,23 @@ public class ReplayCastTest {
   @Test public void rejectsWrongSpellMissingHitWrongDirectionAndChangedTarget() {
     var clip = clip();
     observe(clip,1400,cast(9));
-    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    assertTrue(FlightFixture.recover(clip).isEmpty());
     observe(clip,1900,hit(SpotanimID.WATERBOLT_IMPACT,0));
-    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    assertTrue(FlightFixture.recover(clip).isEmpty());
     observe(clip,1900,hit(SPLASH,0));
     var actor = clip.frames.get(clip.frameAt(1400)).state.actor;
     actor.yaw = 0;
-    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    assertTrue(FlightFixture.recover(clip).isEmpty());
     actor.yaw = 919;
     clip.frames.get(clip.frameAt(1900)).state.npc.index++;
-    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    assertTrue(FlightFixture.recover(clip).isEmpty());
   }
 
   @Test public void existingSplashCannotBeReusedAsAnotherImpact() {
     var clip = clip();
     observe(clip,1400,cast(9),hit(SPLASH,1));
     observe(clip,1500,hit(SPLASH,2));
-    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    assertTrue(FlightFixture.recover(clip).isEmpty());
   }
 
   private static ReplayClip wave(int distance) {
@@ -193,7 +193,7 @@ public class ReplayCastTest {
     observe(clip,4900,new Impact(SpotanimID.FIREWAVE_CASTING,X*128+64,Y*128+64,92,13));
     targetEffect(clip,6900,SpotanimID.FIREWAVE_IMPACT,0);
     var original = ReplayCodec.encode(clip);
-    var paths = ReplayCasts.recover(clip);
+    var paths = FlightFixture.recover(clip);
     assertEquals(2,paths.size());
     var scene = new ReplayScene(clip);
     scene.prepareFlights();
@@ -211,7 +211,7 @@ public class ReplayCastTest {
     assertArrayEquals(original,ReplayCodec.encode(clip));
     assertTrue(clip.frames.stream().allMatch(f -> f.state.shot == null && f.state.hit == null));
     clip.crowd.shots.add(new ReplayCrowd.Shot(1200,SpotanimID.FIREWAVE_TRAVEL,100,2200,X,Y,X,Y-8).tracking(10));
-    var remaining = ReplayCasts.recover(clip);
+    var remaining = FlightFixture.recover(clip);
     assertEquals(1,remaining.size());
     assertEquals(4900,remaining.get(0).start);
   }
@@ -219,22 +219,22 @@ public class ReplayCastTest {
   @Test public void lateWaveRequiresRangeSpecificImpactAndOneContinuousTarget() {
     var near = wave(7);
     targetEffect(near,3400,SpotanimID.FIREWAVE_IMPACT,1);
-    assertTrue(ReplayCasts.recover(near).isEmpty());
+    assertTrue(FlightFixture.recover(near).isEmpty());
     var clip = wave(9);
     targetEffect(clip,3400,SPLASH,0);
-    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    assertTrue(FlightFixture.recover(clip).isEmpty());
     targetEffect(clip,3400,SpotanimID.WATERWAVE_IMPACT,0);
-    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    assertTrue(FlightFixture.recover(clip).isEmpty());
     targetEffect(clip,3400,SpotanimID.FIREWAVE_IMPACT,0);
     clip.frames.get(clip.frameAt(2200)).state.npc.index++;
-    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    assertTrue(FlightFixture.recover(clip).isEmpty());
     clip.frames.get(clip.frameAt(2200)).state.npc.index--;
     targetEffect(clip,3500,SpotanimID.FIREWAVE_IMPACT,2);
     targetEffect(clip,3650,SpotanimID.FIREWAVE_IMPACT,0);
-    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    assertTrue(FlightFixture.recover(clip).isEmpty());
     var stale = wave(9);
     targetEffect(stale,3800,SpotanimID.FIREWAVE_IMPACT,0);
-    assertTrue(ReplayCasts.recover(stale).isEmpty());
+    assertTrue(FlightFixture.recover(stale).isEmpty());
   }
 
   @Test public void lateWaveCannotDuplicateAnOutgoingShotOrSelectBetweenNpcAndPlayer() {
@@ -246,7 +246,7 @@ public class ReplayCastTest {
     state.shot.outgoing = true;
     state.shot.duration = 2000;
     state.shot.dy = -8;
-    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    assertTrue(FlightFixture.recover(clip).isEmpty());
     state.shot = null;
     var before = member(25,0,false);
     var after = member(25,0,false);
@@ -254,9 +254,9 @@ public class ReplayCastTest {
     after.actor.spots = new ReplayPrecision.Spot[]{new ReplayPrecision.Spot(SpotanimID.FIREWAVE_IMPACT,0,124)};
     crowd(clip,1300,before);
     crowd(clip,3300,after);
-    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    assertTrue(FlightFixture.recover(clip).isEmpty());
     observe(clip,3300);
-    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    assertTrue(FlightFixture.recover(clip).isEmpty());
   }
 
   private static void twinStaff(ReplayClip clip, int time) {
@@ -288,7 +288,7 @@ public class ReplayCastTest {
     damage(clip, 7200, 13);
     damage(clip, 7800, 4);
     byte[] original = ReplayCodec.encode(clip);
-    var paths = ReplayCasts.recover(clip);
+    var paths = FlightFixture.recover(clip);
     assertEquals(4, paths.size());
     for (int i = 0; i < paths.size(); i += 2) {
       var first = flight(clip, paths.get(i));
@@ -312,23 +312,23 @@ public class ReplayCastTest {
     targetEffect(ordinary, 3400, SpotanimID.FIREWAVE_IMPACT, 1);
     damage(ordinary, 3000, 33);
     damage(ordinary, 3600, 13);
-    assertEquals(1, ReplayCasts.recover(ordinary).size());
+    assertEquals(1, FlightFixture.recover(ordinary).size());
     var wrong = twinWave();
     damage(wrong, 3600, 2);
-    assertEquals(1, ReplayCasts.recover(wrong).size());
+    assertEquals(1, FlightFixture.recover(wrong).size());
     var late = twinWave();
     late.frames.get(late.frameAt(3600)).state.hit = null;
     damage(late, 3900, 0);
-    assertEquals(1, ReplayCasts.recover(late).size());
+    assertEquals(1, FlightFixture.recover(late).size());
     var switched = twinWave();
     switched.frames.get(switched.frameAt(3500)).state.npc.index++;
-    assertEquals(1, ReplayCasts.recover(switched).size());
+    assertEquals(1, FlightFixture.recover(switched).size());
     var other = twinWave();
     other.frames.get(other.frameAt(3600)).state.hit = new int[] {0, 0};
-    assertEquals(1, ReplayCasts.recover(other).size());
+    assertEquals(1, FlightFixture.recover(other).size());
     var anotherPlayersHit = twinWave();
     anotherPlayersHit.frames.get(anotherPlayersHit.frameAt(3000)).state.hit = new int[] {-18, 1};
-    assertEquals(1, ReplayCasts.recover(anotherPlayersHit).size());
+    assertEquals(1, FlightFixture.recover(anotherPlayersHit).size());
   }
 
   @Test public void twinflameOnlyRestoresTheMissingFlightWhenOneOrBothAreRecorded() {
@@ -339,19 +339,19 @@ public class ReplayCastTest {
     shot.outgoing = true;
     shot.dy = -9;
     shot.duration = 1700;
-    var paths = ReplayCasts.recover(clip);
+    var paths = FlightFixture.recover(clip);
     assertEquals(1, paths.size());
     assertEquals(3600, paths.get(0).end);
     clip.crowd.shots.add(new ReplayCrowd.Shot(1300, shot.id, 0, 2300, X, Y, X, Y-9).tracking(10));
-    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    assertTrue(FlightFixture.recover(clip).isEmpty());
     state.shot = null;
-    paths = ReplayCasts.recover(clip);
+    paths = FlightFixture.recover(clip);
     assertEquals(1, paths.size());
     assertEquals(3000, paths.get(0).end);
     clip.crowd.shots.clear();
     state.shot = shot;
     shot.dy = -5;
-    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    assertTrue(FlightFixture.recover(clip).isEmpty());
   }
 
   @Test public void onlyBoltBlastAndWaveSpellsCanEcho() {
@@ -366,7 +366,7 @@ public class ReplayCastTest {
       damage(clip, 2000, 24);
       damage(clip, 2600, 9);
       int expected = spell == SpotanimID.WINDBOLT_CASTING || spell == SpotanimID.FIREBLAST_CASTING ? 2 : 1;
-      assertEquals("spell " + spell, expected, ReplayCasts.recover(clip).size());
+      assertEquals("spell " + spell, expected, FlightFixture.recover(clip).size());
     }
   }
 
@@ -385,13 +385,13 @@ public class ReplayCastTest {
       state.hitPlayer = 25;
       state.hit = new int[] {0, t == 2000 ? 20 : 8};
     }
-    var paths = ReplayCasts.recover(clip);
+    var paths = FlightFixture.recover(clip);
     assertEquals(2, paths.size());
     assertEquals(25, paths.get(1).member());
     assertEquals(2600, paths.get(1).end);
     assertTrue(flight(clip, paths.get(1)).at(1200)[0] > flight(clip, paths.get(0)).at(600)[0]);
     clip.frames.get(clip.frameAt(2600)).state.hitPlayer = 26;
-    assertEquals(1, ReplayCasts.recover(clip).size());
+    assertEquals(1, FlightFixture.recover(clip).size());
 
     var twoPairs = twinWave();
     damage(twoPairs, 2400, 4);
@@ -399,7 +399,7 @@ public class ReplayCastTest {
     twoPairs.arena.frames.clear();
     observe(twoPairs, 1300, new Impact(SpotanimID.FIREWAVE_CASTING, X*128+32, Y*128+64, 92, 13));
     targetEffect(twoPairs, 3000, SpotanimID.FIREWAVE_IMPACT, 1);
-    assertEquals(1, ReplayCasts.recover(twoPairs).size());
+    assertEquals(1, FlightFixture.recover(twoPairs).size());
   }
 
   @Test public void previousSceneCannotBlockAConfirmedPair() {
@@ -410,9 +410,9 @@ public class ReplayCastTest {
     other.shot.outgoing = true;
     other.shot.id = SpotanimID.FIREWAVE_TRAVEL;
     other.shot.duration = 900;
-    assertEquals(2, ReplayCasts.recover(clip).size());
+    assertEquals(2, FlightFixture.recover(clip).size());
     clip.crowd.shots.add(new ReplayCrowd.Shot(1300, other.shot.id, 0, 2300, X, Y, X, Y-9).tracking(10));
-    var paths = ReplayCasts.recover(clip);
+    var paths = FlightFixture.recover(clip);
     assertEquals(1, paths.size());
     assertEquals(3000, paths.get(0).end);
   }
@@ -432,13 +432,13 @@ public class ReplayCastTest {
     crowd(clip, 1300, before);
     crowd(clip, 3400, after);
     after.actor.spots = new ReplayPrecision.Spot[]{new ReplayPrecision.Spot(SPLASH, 0, 124)};
-    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    assertTrue(FlightFixture.recover(clip).isEmpty());
     after.actor.spots = new ReplayPrecision.Spot[]{new ReplayPrecision.Spot(SpotanimID.FIREWAVE_IMPACT, 0, 124)};
-    var paths = ReplayCasts.recover(clip);
+    var paths = FlightFixture.recover(clip);
     assertEquals(2, paths.size());
     assertEquals(25, paths.get(1).member());
     clip.crowd.frames.add(1, new ReplayCrowd.Frame(2000, new Member[0]));
-    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    assertTrue(FlightFixture.recover(clip).isEmpty());
   }
 
   @Test public void mixedPrecisionUsesTheSameInterpolatedFacingForTheHandAndTheBolt() {
@@ -450,7 +450,7 @@ public class ReplayCastTest {
     next.state.actor.motion = new MotionData(64,64,-1,0,false);
     observe(clip,1450,cast(9));
     observe(clip,1950,hit(SPLASH,1));
-    float[] start = flight(clip,ReplayCasts.recover(clip).get(0)).at(0);
+    float[] start = flight(clip,FlightFixture.recover(clip).get(0)).at(0);
     assertEquals(X + .5f - clip.origin.x + ReplayGround.RADIUS - Math.sin(900*ReplayMotion.ANGLE)*40/128,
         start[0],.001);
     assertEquals(Y + .5f - clip.origin.y + ReplayGround.RADIUS - Math.cos(900*ReplayMotion.ANGLE)*40/128,
@@ -476,14 +476,14 @@ public class ReplayCastTest {
     observe(clip,1400,cast(9));
     for (int t = 1400; t <= 1900; t += 100)
       crowd(clip,t,member(25,(t-1400)/10,t == 1900),member(30,0,false));
-    var paths = ReplayCasts.recover(clip);
+    var paths = FlightFixture.recover(clip);
     assertEquals(1,paths.size());
     assertEquals(25,paths.get(0).member());
     float[] finish = flight(clip,paths.get(0)).at(500);
     assertEquals(X - 1 + 114/128f - clip.origin.x + ReplayGround.RADIUS,finish[0],.001);
     assertEquals(128,finish[2],.001);
     crowd(clip,2000,member(30,0,true));
-    assertTrue(ReplayCasts.recover(clip).isEmpty());
+    assertTrue(FlightFixture.recover(clip).isEmpty());
   }
 
   @Test public void recordedPvpLaunchUsesSubTilePositionAtReleaseAndTileShotsRemainFixed() {
