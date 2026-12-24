@@ -1,19 +1,16 @@
 package se.sandr.killcam;
 
-import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import net.runelite.api.events.ChatMessage;
 import okhttp3.Call;
-import okhttp3.Callback;
 import okhttp3.HttpUrl;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
-import okhttp3.Response;
 
 /** A short-lived assignment on an existing poll. No persistent ID, file, or secret in the plugin. */
 final class HcwNoticePublisher {
@@ -77,14 +74,9 @@ final class HcwNoticePublisher {
     Request request = new Request.Builder().url(endpoint).header(HcwNotice.HEADER, lease)
         .header("Cache-Control", "no-store").put(RequestBody.create(TYPE, pending.getFirst().bytes())).build();
     sending = http.newCall(request);
-    sending.enqueue(new Callback() {
-      @Override public void onFailure(Call call, IOException failed) { complete(call, true); }
-      @Override public void onResponse(Call call, Response response) {
-        try (Response reply = response) {
-          complete(call, reply.code() == 408 || reply.code() == 429 || reply.code() >= 500);
-        }
-      }
-    });
+    Call call = sending;
+    ReplayNetwork.response(call, reply -> reply.code() == 408 || reply.code() == 429 || reply.code() >= 500)
+        .whenComplete((retry, failure) -> complete(call, failure != null || retry));
   }
 
   private synchronized void complete(Call call, boolean transientError) {

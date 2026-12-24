@@ -3,9 +3,11 @@ package se.sandr.killcam;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
-import java.util.concurrent.*;
+import java.util.concurrent.CompletableFuture;
 import java.util.regex.Pattern;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
+import java.util.function.IntSupplier;
 import lombok.RequiredArgsConstructor;
 import okhttp3.*;
 
@@ -18,9 +20,8 @@ final class ReplayArchiveClient implements AutoCloseable {
   private static final Pattern PLAYER = Pattern.compile("[A-Za-z0-9 _-]{1,12}");
   private final OkHttpClient http;
   private final HttpUrl endpoint;
-  private final Set<Call> requests = new HashSet<>();
+  private final ReplayNetwork.Scope requests = new ReplayNetwork.Scope();
   volatile int sources = ReplayDetails.HCW;
-  private boolean closed;
 
   @RequiredArgsConstructor
   enum Order {
@@ -54,12 +55,24 @@ final class ReplayArchiveClient implements AutoCloseable {
       }
     }
 
+    /** Decode a published packet once; both network playback and disk playback use this boundary. */
+    RecentDeaths.Death open(byte[] data, LongSupplier expiry, IntSupplier sources) throws IOException {
+      ReplayClip clip = decodePublic(data);
+      long remaining = expiry.getAsLong();
+      if (remaining <= 0 || (sources.getAsInt() & clip.kind) == 0 || clip.kind != kind || clip.revision != revision
+          || pk != (clip.pkVictim != null) || !RecentDeaths.playerKey(player).equals(RecentDeaths.playerKey(clip.deceased())))
+        throw new IOException("Invalid or expired archived replay");
+      clip.fromRelay = true;
+      clip.archiveTotalLevel = total;
+      return new RecentDeaths.Death(favoriteId(), clip, data, at, KillCamRuntime.now() + remaining, true);
+    }
+
     UUID favoriteId() { return new UUID(0, id); }
     long expiresAt() { return at + RETENTION_MS; }
   }
 
   ReplayArchiveClient(OkHttpClient http, HttpUrl endpoint) {
-    this.http = http.newBuilder().callTimeout(10, TimeUnit.SECONDS).build();
+    this.http = ReplayNetwork.timed(http, 10);
     this.endpoint = endpoint;
   }
 
@@ -68,15 +81,9 @@ final class ReplayArchiveClient implements AutoCloseable {
     HttpUrl url = endpoint.newBuilder().addQueryParameter("history", before == null ? "0" : Long.toString(before.id))
         .addQueryParameter("sort", order.query)
         .addQueryParameter("rank", before == null ? "0" : Long.toString(before.rank(order))).build();
-    return get(url, PAGE_BYTES).thenApply(bytes -> {
-      if (bytes.length == 0) return List.of();
-      try {
-        List<Entry> page = parsePage(bytes, order, before);
-        return page.stream().filter(e -> (e.kind & sources) != 0).collect(java.util.stream.Collectors.toList());
-      } catch (IOException e) {
-        throw new CompletionException(e);
-      }
-    });
+    return get(url, PAGE_BYTES, bytes -> bytes.length == 0 ? List.of()
+        : parsePage(bytes, order, before).stream().filter(e -> (e.kind & sources) != 0)
+            .collect(java.util.stream.Collectors.toList()));
   }
 
   static List<Entry> parsePage(byte[] bytes, Order order, Entry before) throws IOException {
@@ -93,7 +100,7 @@ final class ReplayArchiveClient implements AutoCloseable {
         long bank = Long.parseLong(field[6]);
         if (id <= 0 || !ids.add(id) || at <= 0 || at > Long.MAX_VALUE - RETENTION_MS
             || revision < 1 || revision > 65535 || !("1".equals(field[3]) || "0".equals(field[3]))
-            || total < 0 || total > 3000 || bank < -1 || !PLAYER.matcher(field[4]).matches()) {
+            || total < 0 || total > 3000 || bank < -1 || !validPlayer(field[4])) {
           throw new IOException("Invalid history entry");
         }
         int kind = field.length == 8 ? ReplayDetails.mask(field[7]) : ReplayDetails.HCW;
@@ -112,33 +119,22 @@ final class ReplayArchiveClient implements AutoCloseable {
     return List.copyOf(entries);
   }
 
-  static boolean matches(ReplayClip clip, int kind, int revision, boolean pk, String player) {
-    return clip.kind == kind && clip.revision == revision && pk == (clip.pkVictim != null)
-        && ReplayCodec.validRelayPayload(clip)
-        && RecentDeaths.playerKey(player).equals(RecentDeaths.playerKey(clip.deceased()));
+  static ReplayClip decodePublic(byte[] data) throws IOException {
+    ReplayClip clip = ReplayCodec.decode(data);
+    if (!ReplayCodec.validRelayPayload(clip)) throw new IOException("Invalid public replay payload");
+    return clip;
   }
+
+  static boolean validPlayer(String name) { return PLAYER.matcher(name).matches(); }
 
   static final class LowMemoryException extends IllegalStateException {}
 
   CompletableFuture<RecentDeaths.Death> download(Entry entry, BooleanSupplier lowMemory) {
     if (lowMemory.getAsBoolean()) return CompletableFuture.failedFuture(new LowMemoryException());
     HttpUrl url = endpoint.newBuilder().addQueryParameter("replay", Long.toString(entry.id)).build();
-    return get(url, ReplayCodec.LIMIT).thenApply(bytes -> {
+    return get(url, ReplayCodec.LIMIT, bytes -> {
       if (lowMemory.getAsBoolean()) throw new LowMemoryException();
-      try {
-        ReplayClip clip = ReplayCodec.decode(bytes);
-        long remaining = Math.min(RETENTION_MS, entry.expiresAt() - System.currentTimeMillis());
-        if (remaining <= 0 || (sources & clip.kind) == 0
-            || !matches(clip, entry.kind, entry.revision, entry.pk, entry.player)) {
-          throw new IOException("Invalid or expired archived replay");
-        }
-        clip.fromRelay = true;
-        clip.archiveTotalLevel = entry.total;
-        return new RecentDeaths.Death(entry.favoriteId(), clip, bytes, entry.at,
-            KillCamRuntime.now() + remaining, true);
-      } catch (IOException e) {
-        throw new CompletionException(e);
-      }
+      return entry.open(bytes, () -> Math.min(RETENTION_MS, entry.expiresAt() - System.currentTimeMillis()), () -> sources);
     });
   }
 
@@ -151,59 +147,32 @@ final class ReplayArchiveClient implements AutoCloseable {
     }
   }
 
-  private synchronized CompletableFuture<byte[]> get(HttpUrl url, int limit) {
-    if (closed) return CompletableFuture.failedFuture(new IOException("History disconnected"));
-    var result = new CompletableFuture<byte[]>();
-    Call call = http.newCall(ReplayRelay.request(url, sources).build());
-    requests.add(call);
-    call.enqueue(new Callback() {
-      @Override public void onFailure(Call failed, IOException error) {
-        complete(failed, result, null, new TemporaryFailure(error));
+  @FunctionalInterface interface Parse<T> { T read(byte[] bytes) throws IOException; }
+
+  private synchronized <T> CompletableFuture<T> get(HttpUrl url, int limit, Parse<T> parser) {
+    return requests.request(http.newCall(ReplayRelay.request(url, sources).build()), value -> {
+      ResponseBody body = value.body();
+      int code = value.code();
+      if (code == 408 || code >= 500 && code < 600) {
+        String seconds = value.header("Retry-After", "0");
+        // Leave nonnumeric or out-of-range server deadlines to a manual refresh.
+        if (seconds.matches("[0-9]{1,6}"))
+          throw new TemporaryFailure(new IOException("History unavailable: HTTP " + code),
+              Integer.parseInt(seconds) * 1000);
       }
-
-      @Override public void onResponse(Call received, Response response) {
-        try (Response value = response) {
-          ResponseBody body = value.body();
-          int code = value.code();
-          if (code == 408 || code >= 500 && code < 600) {
-            String seconds = value.header("Retry-After", "0");
-            // Leave nonnumeric or out-of-range server deadlines to a manual refresh.
-            if (seconds.matches("[0-9]{1,6}"))
-              throw new TemporaryFailure(new IOException("History unavailable: HTTP " + code),
-                  Integer.parseInt(seconds) * 1000);
-          }
-          if (!url.equals(value.request().url()) || value.code() != 200
-              || !"1".equals(value.header(HEADER)) || body == null || body.contentLength() > limit) {
-            throw new IOException("History unavailable: HTTP " + value.code());
-          }
-          byte[] bytes;
-          try {
-            bytes = body.byteStream().readNBytes(limit + 1);
-          } catch (IOException interrupted) {
-            throw new TemporaryFailure(interrupted);
-          }
-          if (bytes.length > limit) throw new IOException("History response too large");
-          complete(received, result, bytes, null);
-        } catch (IOException e) {
-          complete(received, result, null, e);
-        }
+      if (!url.equals(value.request().url()) || code != 200
+          || !"1".equals(value.header(HEADER)) || body == null || body.contentLength() > limit)
+        throw new IOException("History unavailable: HTTP " + code);
+      byte[] bytes;
+      try {
+        bytes = body.byteStream().readNBytes(limit + 1);
+      } catch (IOException interrupted) {
+        throw new TemporaryFailure(interrupted);
       }
-    });
-    return result;
+      if (bytes.length > limit) throw new IOException("History response too large");
+      return parser.read(bytes);
+    }, TemporaryFailure::new);
   }
 
-  private void complete(Call call, CompletableFuture<byte[]> result, byte[] bytes, IOException failure) {
-    synchronized (this) {
-      requests.remove(call);
-      if (closed) failure = new IOException("History disconnected");
-    }
-    if (failure == null) result.complete(bytes);
-    else result.completeExceptionally(failure);
-  }
-
-  @Override public synchronized void close() {
-    closed = true;
-    requests.forEach(Call::cancel);
-    requests.clear();
-  }
+  @Override public synchronized void close() { requests.close(); }
 }

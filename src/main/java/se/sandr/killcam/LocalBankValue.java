@@ -2,7 +2,6 @@ package se.sandr.killcam;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
-import java.io.IOException;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -15,12 +14,8 @@ import net.runelite.client.callback.ClientThread;
 import net.runelite.client.game.ItemManager;
 import net.runelite.client.util.QuantityFormatter;
 import okhttp3.Call;
-import okhttp3.Callback;
-import okhttp3.CookieJar;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
-import okhttp3.Response;
-import okhttp3.ResponseBody;
 
 /** Values the last local bank seen in the replay's world mode. */
 final class LocalBankValue {
@@ -43,8 +38,7 @@ final class LocalBankValue {
     this.game = game;
     this.items = items;
     this.gson = gson;
-    this.http = http.newBuilder().cookieJar(CookieJar.NO_COOKIES)
-        .followRedirects(false).followSslRedirects(false).callTimeout(15, TimeUnit.SECONDS).build();
+    this.http = ReplayNetwork.timed(http, 15);
   }
 
   void remember(String player, ItemContainer container, boolean hcw, boolean online) {
@@ -115,26 +109,10 @@ final class LocalBankValue {
         .header("User-Agent", KillCamPlugin.NAME + " by SANDR (RuneLite HCW price estimate)")
         .header("Accept", "application/json").build();
     request = http.newCall(query);
-    request.enqueue(new Callback() {
-      @Override public void onFailure(Call call, IOException error) {
-        complete(call, null);
-      }
-
-      @Override public void onResponse(Call call, Response response) {
-        Map<Integer, Long> quotes = null;
-        try (Response received = response) {
-          ResponseBody body = received.body();
-          if (received.isSuccessful() && body != null && body.contentLength() <= MAX_RESPONSE
-              && !body.source().request(MAX_RESPONSE + 1L)) {
-            JsonObject data = gson.fromJson(body.charStream(), JsonObject.class).getAsJsonObject("data");
-            quotes = parsePrices(data);
-          }
-        } catch (IOException | RuntimeException error) {
-          // Keep the last successful price list on a failed refresh.
-        }
-        complete(call, quotes);
-      }
-    });
+    Call call = request;
+    ReplayNetwork.response(call, response -> ReplayNetwork.json(response, MAX_RESPONSE,
+        json -> parsePrices(gson.fromJson(json, JsonObject.class).getAsJsonObject("data"))))
+        .whenComplete((quotes, error) -> complete(call, quotes));
   }
 
   private void complete(Call call, Map<Integer, Long> quotes) {

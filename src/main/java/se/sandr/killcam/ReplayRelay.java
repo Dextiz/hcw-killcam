@@ -167,7 +167,7 @@ final class ReplayRelay implements AutoCloseable {
   }
 
   ReplayRelay(OkHttpClient http, HttpUrl endpoint) {
-    this.http = http.newBuilder().cookieJar(CookieJar.NO_COOKIES).followRedirects(false).followSslRedirects(false)
+    this.http = ReplayNetwork.direct(http)
         .readTimeout(25, TimeUnit.SECONDS).retryOnConnectionFailure(false).build();
     this.endpoint = endpoint;
     // Allow OkHttp to replace a stale pooled connection only for idempotent reads.
@@ -204,96 +204,82 @@ final class ReplayRelay implements AutoCloseable {
     Request.Builder reader = request(url, sources).header(PVP, "1").header(PK, "1");
     if (notices) reader.header(HcwNotice.HEADER, "1");
     else if (publisher != null) reader.header(HcwNotice.HEADER, HcwNotice.OFFER);
-    listening = reads.newCall(reader.build());
-    listening.enqueue(new Callback() {
-      @Override public void onFailure(Call call, IOException e) {
-        reportFailure(call, e.getClass().getSimpleName() + ": " + e.getMessage());
-        complete(call, -1, null, true);
-      }
-
-      @Override public void onResponse(Call call, Response response) {
-        try (Response value = response) {
-          if (!endpoint.equals(value.request().url().newBuilder().query(null).build()))
-            throw new IOException("Unexpected relay redirect");
-          int status = value.code();
-          if (status == 408 || status == 429 || (status >= 500 && status < 600)) {
-            reportFailure(call, "HTTP " + status);
-            complete(call, -1, null, true);
-            return;
-          }
-          String header = value.header(CURSOR);
-          if (header == null || !value.isSuccessful()) {
-            throw new IOException("Unexpected relay response: HTTP " + status
-                + (header == null ? " lacks the replay cursor" : ""));
-          }
-          long next = Long.parseLong(header);
-          if (next < 0) throw new IOException("Invalid relay cursor");
-          ResponseBody body = value.body();
-          byte[] bytes = null;
-          boolean announcement = HcwNotice.TYPE.equalsIgnoreCase(value.header("Content-Type"));
-          if (status == 200) {
-            if (body == null) throw new IOException("Missing replay response body");
-            int limit = announcement ? HcwNotice.LIMIT : new Capabilities(value).limit;
-            bytes = body.byteStream().readNBytes(limit + 1);
-            if (announcement) {
-              HcwNotice notice = HcwNotice.read(bytes, System.currentTimeMillis(), 45);
-              synchronized (ReplayRelay.this) {
-                if (!closed && listening == call && notices && notice != null && events.size() - packets < MAX_BROADCASTS)
-                  events.addLast(new Event(null, null, notice.timestamp, 0, notice.timestamp * 1000L, notice));
-                complete(call, next, null, false);
-              }
-              return;
-            }
-            if (bytes.length == 0 || bytes.length > limit) throw new IOException("Invalid relay payload");
-          } else if (status != 204) {
-            throw new IOException("Unexpected replay response");
-          }
-          synchronized (ReplayRelay.this) {
-            if (!closed && listening == call) {
-              capabilities = new Capabilities(value);
-              if (!notices && publisher != null)
-                publisher.assignment(value.header(HcwNotice.HEADER), System.currentTimeMillis());
-            }
-            String published = value.header("HCW-Published");
-            complete(call, next, bytes, false, published == null ? 0 : Long.parseLong(published));
-          }
-        } catch (IOException | NumberFormatException e) {
-          reportFailure(call, e instanceof NumberFormatException ? "Invalid replay cursor" : e.getMessage());
-          complete(call, -1, null, false);
-        }
-      }
+    Call call = listening = reads.newCall(reader.build());
+    ReplayNetwork.response(call, value -> {
+      receive(call, value);
+      return null;
+    }, Temporary::new).whenComplete((unused, failure) -> {
+      if (failure != null) failed(call, failure);
     });
   }
 
-  private synchronized void reportFailure(Call call, String reason) {
-    if (loopback && !closed && listening == call && !reportedFailure) {
-      LOG.debug("HCW local relay subscription failed: {}", reason);
-      reportedFailure = true;
-    }
+  private static final class Temporary extends IOException {
+    Temporary(IOException cause) { super(cause.getClass().getSimpleName() + ": " + cause.getMessage(), cause); }
+    Temporary(int status) { super("HTTP " + status); }
   }
 
-  private void complete(Call call, long next, byte[] bytes, boolean temporaryFailure) {
-    complete(call, next, bytes, temporaryFailure, 0);
-  }
-
-  private synchronized void complete(Call call, long next, byte[] bytes, boolean temporaryFailure, long publishedAt) {
-    if (closed || listening != call) return;
-    listening = null;
-    if (loopback && !connected && next >= 0) LOG.debug("HCW local relay subscription acknowledged");
-    connected = next >= 0;
-    if (connected) {
-      reportedFailure = false;
-      if (bytes != null) {
-        events.addLast(new Event(bytes, null, 0, next, publishedAt));
-        packets++;
+  private void receive(Call call, Response value) throws IOException {
+    if (!endpoint.equals(value.request().url().newBuilder().query(null).build()))
+      throw new IOException("Unexpected relay redirect");
+    int status = value.code();
+    if (ReplayNetwork.temporary(status)) throw new Temporary(status);
+    String header = value.header(CURSOR);
+    if (header == null || !value.isSuccessful()) throw new IOException("Unexpected relay response: HTTP " + status
+        + (header == null ? " lacks the replay cursor" : ""));
+    long next = Long.parseLong(header);
+    if (next < 0) throw new IOException("Invalid relay cursor");
+    boolean announcement = HcwNotice.TYPE.equalsIgnoreCase(value.header("Content-Type"));
+    Capabilities caps = new Capabilities(value);
+    byte[] bytes = null;
+    if (status == 200) {
+      ResponseBody body = value.body();
+      if (body == null) throw new IOException("Missing replay response body");
+      int limit = announcement ? HcwNotice.LIMIT : caps.limit;
+      bytes = body.byteStream().readNBytes(limit + 1);
+      if (!announcement && (bytes.length == 0 || bytes.length > limit)) throw new IOException("Invalid relay payload");
+    } else if (status != 204) throw new IOException("Unexpected replay response");
+    // Parsing takes place outside the session lock; only the current subscription can publish state.
+    synchronized (this) {
+      if (!active(call)) return;
+      if (announcement && bytes != null) {
+        HcwNotice notice = HcwNotice.read(bytes, System.currentTimeMillis(), 45);
+        if (notices && notice != null && events.size() - packets < MAX_BROADCASTS)
+          events.addLast(new Event(null, null, notice.timestamp, 0, notice.timestamp * 1000L, notice));
+      } else {
+        capabilities = caps;
+        if (!notices && publisher != null) publisher.assignment(value.header(HcwNotice.HEADER), System.currentTimeMillis());
+        String published = value.header("HCW-Published");
+        long at = published == null ? 0 : Long.parseLong(published);
+        if (bytes != null) {
+          events.addLast(new Event(bytes, null, 0, next, at));
+          packets++;
+        }
       }
+      if (loopback && !connected) LOG.debug("HCW local relay subscription acknowledged");
+      listening = null;
+      connected = true;
+      reportedFailure = false;
       cursor = next;
       retryDelay = 1500;
       retryAt = KillCamRuntime.now() + 50;
-    } else if (temporaryFailure) {
-      retryAt = KillCamRuntime.now() + TEMPORARY_ERROR_DELAY_MS;
-    } else {
-      retryAt = KillCamRuntime.now() + retryDelay + ThreadLocalRandom.current().nextLong(500);
+    }
+  }
+
+  private boolean active(Call call) { return !closed && listening == call; }
+
+  private synchronized void failed(Call call, Throwable failure) {
+    if (!active(call)) return;
+    if (loopback && !reportedFailure) {
+      LOG.debug("HCW local relay subscription failed: {}",
+          failure instanceof NumberFormatException ? "Invalid replay cursor" : failure.getMessage());
+      reportedFailure = true;
+    }
+    listening = null;
+    connected = false;
+    long now = KillCamRuntime.now();
+    if (failure instanceof Temporary) retryAt = now + TEMPORARY_ERROR_DELAY_MS;
+    else {
+      retryAt = now + retryDelay + ThreadLocalRandom.current().nextLong(500);
       retryDelay = Math.min(60_000, retryDelay * 2);
     }
   }
@@ -319,17 +305,9 @@ final class ReplayRelay implements AutoCloseable {
         .header("HCW-Upload-Id", upload.id.toString());
     if (upload.totalLevel > 0) request.header("HCW-Total-Level", Integer.toString(upload.totalLevel));
     sending = http.newCall(request.post(RequestBody.create(EVENTS, upload.bytes)).build());
-    sending.enqueue(new Callback() {
-      @Override public void onFailure(Call call, IOException e) {
-        sent(call, 0, upload.result);
-      }
-
-      @Override public void onResponse(Call call, Response response) {
-        try (Response value = response) {
-          sent(call, url.equals(value.request().url()) ? value.code() : 0, upload.result);
-        }
-      }
-    });
+    Call call = sending;
+    ReplayNetwork.response(call, value -> url.equals(value.request().url()) ? value.code() : 0)
+        .whenComplete((status, failure) -> sent(call, failure == null ? status : 0, upload.result));
   }
 
   private synchronized void sent(Call call, int status, IntConsumer result) {

@@ -769,19 +769,8 @@ final class ReplayEngine implements AutoCloseable {
 
   private void completeSavedShare(SavedShare share, boolean accepted) {
     if (share != activeShare) return;
-    Delivery status = accepted ? Delivery.SENT : Delivery.FAILED;
-    Death recentEntry = recent.get(share.entry.id, now());
-    if (recentEntry != null) recentEntry.delivery = status;
     try {
-      Entry saved = share.store.updateOwnDelivery(share.entry, status);
-      if (saved != null) {
-        listener.ownDeathSaved(saved);
-        if (!accepted) listener.notice(UPLOAD_FAILED);
-      }
-    } catch (IOException | UncheckedIOException e) {
-      LOG.debug("Could not persist viewer upload status", e);
-      listener.notice(accepted ? "Shared, but the saved replay status could not be updated."
-          : "Upload failed. Your saved replay is still local.");
+      persistDelivery(recent.get(share.entry.id, now()), share, accepted ? Delivery.SENT : Delivery.FAILED);
     } finally {
       share.release();
     }
@@ -806,24 +795,30 @@ final class ReplayEngine implements AutoCloseable {
   private static final String UPLOAD_FAILED =
       "HC Kill Cam upload failed. Your replay is saved locally. Open Death replays and select Try again.";
 
-  private void setDelivery(Death entry, Delivery state) {
-    if (entry.delivery == state) return;
-    entry.delivery = state;
-    FavoriteReplays store = favorites;
-    if (entry.ownTotal < 0 || store == null) {
+  private void setDelivery(Death entry, Delivery state) { persistDelivery(entry, null, state); }
+
+  /** Saved explicit shares and automatic uploads update the same replay status, not its authority. */
+  private void persistDelivery(Death entry, SavedShare share, Delivery state) {
+    boolean explicit = share != null;
+    if (!explicit && entry.delivery == state) return;
+    if (entry != null) entry.delivery = state;
+    FavoriteReplays store = explicit ? share.store : favorites;
+    if (!explicit && (entry.ownTotal < 0 || store == null)) {
       listener.deliveryChanged(entry);
       return;
     }
     try {
-      Entry saved = store.updateDelivery(entry);
+      Entry saved = explicit ? store.updateOwnDelivery(share.entry, state) : store.updateDelivery(entry);
       if (saved != null) {
         listener.ownDeathSaved(saved);
         if (state == Delivery.FAILED) listener.notice(UPLOAD_FAILED);
-      } else listener.historyChanged();
+      } else if (!explicit) listener.historyChanged();
     } catch (IOException | UncheckedIOException e) {
-      listener.historyChanged();
-      LOG.debug("Could not update saved replay status", e);
-      listener.notice("HC Kill Cam could not update the upload status on this device.");
+      if (!explicit) listener.historyChanged();
+      LOG.debug(explicit ? "Could not persist viewer upload status" : "Could not update saved replay status", e);
+      listener.notice(explicit ? (state == Delivery.SENT ? "Shared, but the saved replay status could not be updated."
+          : "Upload failed. Your saved replay is still local.")
+          : "HC Kill Cam could not update the upload status on this device.");
     }
   }
 
@@ -897,10 +892,7 @@ final class ReplayEngine implements AutoCloseable {
       } catch (RejectedExecutionException stopped) {
         // Shutdown revoked this session.
       }
-    })) {
-      if (entry != null) setDelivery(entry, Delivery.FAILED);
-      else finishSavedShare(upload, false);
-    }
+    })) applyUpload(upload, entry, ReplayUpload.Action.FAILED);
   }
 
   private void receive(ReplayRelay.Event event) {
@@ -920,8 +912,8 @@ final class ReplayEngine implements AutoCloseable {
       return;
     }
     try {
-      ReplayClip clip = ReplayCodec.decode(event.data);
-      if ((clientRevision >= 0 && clip.revision != clientRevision) || !ReplayCodec.validRelayPayload(clip)) return;
+      ReplayClip clip = ReplayArchiveClient.decodePublic(event.data);
+      if (clientRevision >= 0 && clip.revision != clientRevision) return;
       clip.fromRelay = true;
       UUID id = event.archiveId > 0 ? new UUID(0, event.archiveId) : UUID.randomUUID();
       Death entry = new Death(id, clip, event.data,
@@ -943,48 +935,41 @@ final class ReplayEngine implements AutoCloseable {
   }
 
   // On regular worlds an unverified HCW replay gets only a chat link, never an alert.
-  private void checkAudience(Death entry) {
-    long version = modeVersion, session = clearedSession, automatic = autoVersion;
-    boolean linkOnly = entry.kind == ReplayDetails.HCW;
-    listener.acceptsDeath(new DeathBroadcast.Death(entry.displayName, null, Integer.toString(entry.filterTotal)))
-        .thenAccept(pass -> {
-          if (pass) submit(() -> {
-            if (version != modeVersion || session != sessionVersion || (linkOnly && !regularWorld) || !allowed(entry)) return;
-            entry.visible = true;
-            if (linkOnly) {
-              listener.historyChanged();
-              link(entry);
-              return;
-            }
-            remember(entry);
-            notifyReady(entry);
-            if (automatic == autoVersion) enqueue(entry, entry.expiresAt - RETENTION_MS);
-          });
-        });
-  }
+  private void checkAudience(Death entry) { checkAudience(entry, null, null); }
 
-  private void showVerified(ReplayAnnouncements<Death> matcher,
-                            ReplayAnnouncements.Match<Death> match) {
-    if (match == null || matcher != announcements) return;
-    Death entry = match.replay;
-    if (!entry.pk) entry.broadcastOpponent = ReplayNames.player(match.death.killer);
-    if (entry.pk && !regularWorld) remember(entry);
+  private void checkAudience(Death entry, ReplayAnnouncements<Death> matcher, DeathBroadcast.Death observed) {
+    boolean linkOnly = observed == null && entry.kind == ReplayDetails.HCW;
     long version = modeVersion, session = clearedSession, automatic = autoVersion;
-    DeathBroadcast.Death recorded = entry.filterTotal > 0
-        ? new DeathBroadcast.Death(match.death.player, match.death.killer, Integer.toString(entry.filterTotal))
-        : match.death;
-    listener.acceptsDeath(recorded).whenComplete((passes, failure) -> {
-      if (failure != null || !Boolean.TRUE.equals(passes)) return;
+    DeathBroadcast.Death recorded = observed != null && entry.filterTotal <= 0 ? observed
+        : new DeathBroadcast.Death(observed == null ? entry.displayName : observed.player,
+            observed == null ? null : observed.killer, Integer.toString(entry.filterTotal));
+    listener.acceptsDeath(recorded).thenAccept(pass -> {
+      if (!Boolean.TRUE.equals(pass)) return;
       submit(() -> {
-        if (version != modeVersion || session != sessionVersion || matcher != announcements) return;
-        if (entry.filterTotal == 0) entry.filterTotal = match.death.totalLevel;
+        if (version != modeVersion || session != sessionVersion
+            || (matcher != null && matcher != announcements) || (linkOnly && !regularWorld)) return;
+        if (observed != null && entry.filterTotal == 0) entry.filterTotal = observed.totalLevel;
         if (!allowed(entry)) return;
         entry.visible = true;
-        listener.historyChanged();
+        if (linkOnly) {
+          listener.historyChanged();
+          link(entry);
+          return;
+        }
+        if (observed == null) remember(entry);
+        else listener.historyChanged();
         notifyReady(entry);
         if (automatic == autoVersion) enqueue(entry, entry.expiresAt - RETENTION_MS);
       });
     });
+  }
+
+  private void showVerified(ReplayAnnouncements<Death> matcher, ReplayAnnouncements.Match<Death> match) {
+    if (match == null || matcher != announcements) return;
+    Death entry = match.replay;
+    if (!entry.pk) entry.broadcastOpponent = ReplayNames.player(match.death.killer);
+    if (entry.pk && !regularWorld) remember(entry);
+    checkAudience(entry, matcher, match.death);
   }
 
   private void enqueue(Death entry, long queuedSince) {

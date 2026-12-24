@@ -47,20 +47,23 @@ final class ReplayUpload {
         ? ReplayCodec.encodeRich(clip, pvp ? slots : Map.of(), budget, details)
         : ReplayCodec.encodeForRelay(clip, pvp, budget, wait || known != null && known.rich);
     if (known != null && !known.items) filtered = ReplayCodec.withoutItems(filtered);
-    if (names != null && !wait) filtered = names.share(filtered,limit);
+
     ReplayUpload result = new ReplayUpload(mode, session, clip.archiveTotalLevel, filtered, wait, id);
     result.kind = clip.kind;
     result.details = details;
-    if (!wait && details != null) result.addDetails(known);
+    if (!wait && names != null) result.seal(known, names);
     return result;
   }
 
-  private void addDetails(ReplayRelay.Capabilities known) throws IOException {
-    if (bytes[0] != ReplayNames.SHARED) throw new IOException("Missing seven-day agreement");
-    if (!known.precision) details.omitPrecision();
-    bytes = details.wrap(bytes, true, known.limit);
-    if (!known.playerBars) bytes = ReplayPrecision.withoutBars(bytes);
-    details = null;
+  private void seal(ReplayRelay.Capabilities known, ReplayNames names) throws IOException {
+    if (names != null) bytes = names.share(bytes, known.limit);
+    if (known.details && details != null) {
+      if (bytes[0] != ReplayNames.SHARED) throw new IOException("Missing seven-day agreement");
+      if (!known.precision) details.omitPrecision();
+      bytes = details.wrap(bytes, true, known.limit);
+      if (!known.playerBars) bytes = ReplayPrecision.withoutBars(bytes);
+      details = null;
+    }
   }
 
   private ReplayUpload(long mode, long session, int total, byte[] bytes, boolean wait, UUID id) {
@@ -105,10 +108,9 @@ final class ReplayUpload {
         boolean named = known.names && names != null;
         if (!known.details) bytes = ReplayCodec.previousTrack(bytes);
         int reserve = known.details && details != null ? details.reserve() : 0;
-        byte[] adapted = ReplayCodec.adaptUpload(known.items ? bytes : ReplayCodec.withoutItems(bytes),
+        bytes = ReplayCodec.adaptUpload(known.items ? bytes : ReplayCodec.withoutItems(bytes),
             known.limit - (named ? names.bytes() : 0) - reserve, known.rich, known.pvp, known.pk);
-        bytes = named ? names.share(adapted, known.limit) : adapted;
-        if (known.details && details != null) addDetails(known);
+        seal(known, named ? names : null);
       }
       details = null;
       waitingForRelay = false;
@@ -116,6 +118,10 @@ final class ReplayUpload {
     } catch (IOException incompatible) {
       return Action.REJECTED;
     }
+  }
+
+  private static byte[] shrinkNamed(byte[] bytes, ReplayNames names, int budget) throws IOException {
+    return names.share(ReplayCodec.reduceUpload(ReplayNames.withoutNames(bytes), budget - names.bytes()), budget);
   }
 
   boolean publish(ReplayRelay relay, IntConsumer result) {
@@ -128,11 +134,10 @@ final class ReplayUpload {
       int budget = bytes.length > ReplayCodec.LEGACY_RELAY_LIMIT
           ? ReplayCodec.LEGACY_RELAY_LIMIT : bytes.length / 2;
       try {
-        if (bytes.length > ReplayCodec.STANDARD_LIMIT) {
-          bytes = ReplayCodec.standardCopy(ReplayCodec.decode(bytes));
-        } else if (ReplayPrecision.hasBars(bytes)) {
+        if (bytes.length > ReplayCodec.STANDARD_LIMIT || ReplayPrecision.hasBars(bytes)) {
           // Thin the already public actors and their health together on a smaller retry.
-          bytes = ReplayCodec.standardCopy(ReplayCodec.decode(bytes), budget);
+          bytes = ReplayCodec.standardCopy(ReplayCodec.decode(bytes),
+              bytes.length > ReplayCodec.STANDARD_LIMIT ? ReplayCodec.STANDARD_LIMIT : budget);
         } else if (bytes[0] == ReplayDetails.SHARED) {
           byte[] inner = ReplayDetails.inner(bytes);
           ReplayClip original = ReplayCodec.decode(bytes);
@@ -142,12 +147,11 @@ final class ReplayUpload {
           int room = budget - retained.reserve();
           ReplayNames names = original.sharedNames;
           if (inner.length > room)
-            inner = names.share(ReplayCodec.reduceUpload(ReplayNames.withoutNames(inner),room-names.bytes()),room);
+            inner = shrinkNamed(inner, names, room);
           bytes = retained.wrap(inner,true,budget);
         } else if (bytes[0] == ReplayNames.SHARED) {
           ReplayNames names = ReplayCodec.decode(bytes).sharedNames;
-          byte[] reducedTrack = ReplayCodec.reduceUpload(ReplayNames.withoutNames(bytes), budget - names.bytes());
-          bytes = names.share(reducedTrack, budget);
+          bytes = shrinkNamed(bytes, names, budget);
         } else bytes = ReplayCodec.reduceUpload(bytes, budget);
         reduced = true;
         return Action.SEND;
@@ -155,7 +159,7 @@ final class ReplayUpload {
         return Action.REJECTED;
       }
     }
-    if (status == 0 || status == 408 || status == 429 || status >= 500 && status < 600) {
+    if (ReplayNetwork.temporary(status)) {
       if (retries >= MAX_RETRIES) return Action.FAILED;
       retries++;
       return Action.RETRY_LATER;
