@@ -18,39 +18,42 @@ final class ReplayLevels {
     int current(int i) { return levels[2*i+1] & 255; }
   }
 
-  private final List<Integer> times = new ArrayList<>();
-  private final List<State> states = new ArrayList<>();
+  @AllArgsConstructor
+  private static final class Frame {
+    final int time;
+    final State state;
+  }
+
+  private final List<Frame> frames = new ArrayList<>();
 
   void observe(int time, State state) {
     if (state == null) return;
-    int last = times.size()-1;
-    if (last >= 0 && times.get(last) == time) {
-      times.remove(last);
-      states.remove(last--);
+    int last = frames.size() - 1;
+    if (last >= 0 && frames.get(last).time == time) frames.remove(last--);
+    if (last >= 0) {
+      State previous = frames.get(last).state;
+      if (previous.total == state.total && Arrays.equals(state.levels, previous.levels)) return;
     }
-    if (last >= 0 && states.get(last).total == state.total
-        && Arrays.equals(state.levels, states.get(last).levels)) return;
-    times.add(time);
-    states.add(state);
+    frames.add(new Frame(time, state));
   }
 
   State at(int time) {
-    int index = ReplayClip.lastAt(times, time, Integer::intValue);
-    return index < 0 ? null : states.get(index);
+    int index = ReplayClip.lastAt(frames, time, f -> f.time);
+    return index < 0 ? null : frames.get(index).state;
   }
 
-  boolean empty() { return states.isEmpty(); }
+  boolean empty() { return frames.isEmpty(); }
 
   byte[] encode() {
     if (empty()) return new byte[0];
-    ByteBuffer out = ByteBuffer.allocate(states.size() * (7 + COUNT*2));
+    ByteBuffer out = ByteBuffer.allocate(frames.size() * (7 + COUNT*2));
     State before = null;
-    for (int n=0; n<states.size(); n++) {
-      State s = states.get(n);
+    for (Frame frame : frames) {
+      State s = frame.state;
       int mask = 0;
       for (int i=0;i<COUNT;i++)
         if (before == null || s.base(i) != before.base(i) || s.current(i) != before.current(i)) mask |= 1 << i;
-      out.putShort(times.get(n).shortValue()).putShort((short)s.total);
+      out.putShort((short)frame.time).putShort((short)s.total);
       out.put((byte)(mask >> 16)).putShort((short)mask);
       for (int i=0;i<COUNT;i++) if ((mask & (1<<i)) != 0) out.put(s.levels, i*2, 2);
       before = s;
@@ -62,7 +65,7 @@ final class ReplayLevels {
     State previous = null;
     int last = start-1;
     while (input.hasRemaining()) {
-      if (input.remaining() < 7 || states.size() >= ReplayClip.MAX_FRAMES) throw new IOException("Invalid skill block");
+      if (input.remaining() < 7 || frames.size() >= ReplayClip.MAX_FRAMES) throw new IOException("Invalid skill block");
       int time = input.getShort() & 65535, total = input.getShort() & 65535;
       int mask = ((input.get() & 255) << 16) | (input.getShort() & 65535);
       if (time <= last || time > end || total < 1 || total > 3000 || (previous == null && mask != 0xffffff)
@@ -73,8 +76,7 @@ final class ReplayLevels {
         if (values[2*i]<1 || values[2*i]>99) throw new IOException("Invalid skill level");
       }
       previous = new State(values,total);
-      states.add(previous);
-      times.add(time);
+      frames.add(new Frame(time, previous));
       last = time;
     }
   }

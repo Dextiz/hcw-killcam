@@ -105,9 +105,7 @@ final class ReplayClip {
   }
 
   int sceneAt(int time) {
-    int index = 0;
-    while (index < sceneChanges.size() && sceneChanges.get(index).time <= time) index++;
-    return index;
+    return lastAt(sceneChanges, time, change -> change.time) + 1;
   }
 
   Location location(int scene) {
@@ -115,11 +113,8 @@ final class ReplayClip {
   }
 
   OverheadData overheadAt(int time) {
-    for (int i = overheads.size() - 1; i >= 0; i--) {
-      Overheads entry = overheads.get(i);
-      if (entry.time <= time) return entry.icons;
-    }
-    return null;
+    int index = lastAt(overheads, time, entry -> entry.time);
+    return index < 0 ? null : overheads.get(index).icons;
   }
 
   static int hitsplatId(int[] hit) {
