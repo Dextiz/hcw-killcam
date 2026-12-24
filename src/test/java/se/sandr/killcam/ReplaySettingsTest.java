@@ -6,96 +6,205 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.io.File;
+import java.lang.reflect.Field;
+import com.google.gson.Gson;
+import net.runelite.client.config.ConfigManager;
+import net.runelite.client.config.ConfigDescriptor;
+import net.runelite.client.config.ConfigItemDescriptor;
+import net.runelite.client.callback.ClientThread;
+import net.runelite.client.events.ProfileChanged;
+import okhttp3.OkHttpClient;
+import org.junit.Rule;
+import org.junit.rules.TemporaryFolder;
 import java.util.concurrent.atomic.AtomicInteger;
-import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
-import javax.swing.JLabel;
-import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
 import net.runelite.client.config.ConfigItem;
 import net.runelite.client.config.ConfigSection;
 import net.runelite.client.eventbus.EventBus;
-import net.runelite.client.ui.MultiplexingPluginPanel;
-import net.runelite.client.ui.PluginPanel;
 import org.junit.Test;
 import se.sandr.killcam.KillCamConfig.Audience;
 import se.sandr.killcam.KillCamConfig.Display;
+import se.sandr.killcam.KillCamConfig.NormalWorlds;
 
 public class ReplaySettingsTest {
-  // Keep the real outer tab in this test. Testing the two rows alone missed a navigation bug.
-  private static PluginPanel runeLitePanel(String name, Object... args) throws Exception {
-    var type = Class.forName("net.runelite.client.plugins.config." + name);
-    for (var constructor : type.getDeclaredConstructors()) {
-      if (constructor.getParameterCount() != args.length) continue;
-      constructor.setAccessible(true);
-      return (PluginPanel) constructor.newInstance(args);
-    }
-    throw new AssertionError(name);
+  @Rule public TemporaryFolder folder = new TemporaryFolder();
+
+  private static void setField(Object owner, String name, Object value) throws Exception {
+    Field field = owner.getClass().getDeclaredField(name);
+    field.setAccessible(true);
+    field.set(owner, value);
   }
 
-  @Test public void normalWorldsFollowsNavigationRebuildsAndProfileChanges() throws Exception {
-    SwingUtilities.invokeAndWait(() -> {
-      var config = new KillCamConfig() {
-        boolean normal;
-        public boolean watchNormal() { return normal; }
+  private static final String GROUP = KillCamRuntime.CONFIG_GROUP;
+  private static final String MIGRATED = "normalWorldsMigrated20";
+
+  /** Real RuneLite configuration and component factory, isolated from the user's profiles. */
+  private final class SettingsFixture implements AutoCloseable {
+    final ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor();
+    final EventBus bus = new EventBus();
+    final ConfigManager manager;
+    final KillCamConfig config;
+    final KillCamRuntime runtime = new KillCamRuntime();
+
+    SettingsFixture() throws Exception {
+      var constructor = ConfigManager.class.getDeclaredConstructors()[0];
+      constructor.setAccessible(true);
+      var http = new OkHttpClient();
+      var gson = new Gson();
+      manager = (ConfigManager) constructor.newInstance(null, executor, bus, null, gson, null, null, null);
+      config = manager.getConfig(KillCamConfig.class);
+      var game = new ClientThread() {
+        @Override public void invokeLater(Runnable action) { action.run(); }
       };
-      var controller = new IronWorldsPanel(config);
-      try {
-        var bus = new EventBus();
-        var plugins = runeLitePanel("PluginListPanel", null, null, null, bus, null);
-        var profiles = runeLitePanel("ProfilePanel", null, null, null, null);
-        var top = runeLitePanel("TopLevelConfigPanel", bus, plugins, profiles, null);
-        var mux = plugins.getClass().getDeclaredMethod("getMuxer");
-        mux.setAccessible(true);
-        var stack = (MultiplexingPluginPanel) mux.invoke(plugins);
-        JPanel sidebar = new JPanel();
-        controller.start(sidebar);
-        sidebar.add(top.getWrappedPanel());
-        var settings = new PluginPanel(false) {};
-        JPanel form = new JPanel(), section = new JPanel(), rows = new JPanel();
-        settings.add(form);
-        form.add(section);
-        section.add(rows);
-        rows.setVisible(false);
-        JPanel filter = new JPanel();
-        filter.add(new JComboBox<>(Audience.values()));
-        rows.add(filter);
-        JPanel iron = new JPanel();
-        iron.add(new JLabel("Hardcore Ironman"));
-        JCheckBox saved = new JCheckBox("", true);
-        iron.add(saved);
-        rows.add(iron);
-        stack.pushState(settings);
-        assertFalse("Hidden before opening the section", iron.isVisible());
-        rows.setVisible(true);
-        config.normal = true;
-        controller.refresh();
-        assertTrue(iron.isVisible());
-        config.normal = false;
-        controller.refresh();
-        assertFalse(iron.isVisible());
-        assertTrue(saved.isSelected());
-        form.remove(section);
-        iron.setVisible(true);
-        form.add(section);
-        assertFalse("Rebuilt while open", iron.isVisible());
-        stack.popState();
-        assertTrue(iron.isVisible());
-        stack.pushState(settings);
-        assertFalse("Reopened settings", iron.isVisible());
-        controller.stop();
-        assertTrue(iron.isVisible());
-        controller.start(sidebar);
-        assertFalse("Plugin enabled with settings open", iron.isVisible());
-        sidebar.remove(top.getWrappedPanel());
-        assertTrue(iron.isVisible());
-        assertTrue(saved.isSelected());
+      setField(runtime, "game", game);
+      setField(runtime, "bankValue", new LocalBankValue(game, null, gson, http));
+      setField(runtime, "hiscores", new ReplayHiscores(http, gson));
+      setField(runtime, "config", config);
+      setField(runtime, "settings", manager);
+      bus.register(runtime);
+    }
+
+    Object newProfile() throws Exception {
+      var type = Class.forName("net.runelite.client.config.ConfigData");
+      var constructor = type.getDeclaredConstructor(File.class);
+      constructor.setAccessible(true);
+      return constructor.newInstance(folder.newFile());
+    }
+
+    void selectProfile(Object profile) throws Exception {
+      // Swap only the isolated profile data (the real switch also invalidates the config proxy).
+      setField(manager, "configProfile", profile);
+      var field = ConfigManager.class.getDeclaredField("handler");
+      field.setAccessible(true);
+      Object handler = field.get(manager);
+      var invalidate = handler.getClass().getDeclaredMethod("invalidate");
+      invalidate.setAccessible(true);
+      invalidate.invoke(handler);
+      manager.setDefaultConfiguration(config, false);
+      manager.setConfiguration(GROUP, "replayModePromptSeen", true);
+    }
+
+    void legacy(boolean enabled, boolean hcim, boolean group) {
+      manager.setConfiguration(GROUP, "watchNormal", enabled);
+      manager.setConfiguration(GROUP, "watchHcim", hcim);
+      manager.setConfiguration(GROUP, "watchHcgim", group);
+    }
+
+    void migrate() throws Exception {
+      var method = KillCamRuntime.class.getDeclaredMethod("migratePreferences");
+      method.setAccessible(true);
+      method.invoke(runtime);
+    }
+
+    int sources() throws Exception {
+      var method = KillCamRuntime.class.getDeclaredMethod("deathSources");
+      method.setAccessible(true);
+      return (Integer) method.invoke(runtime);
+    }
+
+    JComboBox<?> nativeDropdown() throws Exception {
+      ConfigDescriptor descriptor = manager.getConfigDescriptor(config);
+      ConfigItemDescriptor item = descriptor.getItems().stream()
+          .filter(row -> row.getItem().keyName().equals(KillCamConfig.NORMAL_WORLDS_KEY))
+          .findFirst().orElseThrow();
+      var type = Class.forName("net.runelite.client.plugins.config.ConfigPanel");
+      var constructor = type.getDeclaredConstructors()[0];
+      constructor.setAccessible(true);
+      Object panel = constructor.newInstance(null, manager, null, null, null, null, null);
+      var create = type.getDeclaredMethod("createComboBox", ConfigDescriptor.class, ConfigItemDescriptor.class);
+      create.setAccessible(true);
+      return (JComboBox<?>) create.invoke(panel, descriptor, item);
+    }
+
+    @Override public void close() {
+      bus.unregister(runtime);
+      executor.shutdownNow();
+    }
+  }
+
+  @Test public void allEightLegacyCombinationsPreserveEffectiveReceiveFilters() throws Exception {
+    try (var fixture = new SettingsFixture()) {
+      for (int mask = 0; mask < 8; mask++) {
+        fixture.selectProfile(fixture.newProfile());
+        boolean enabled = (mask & 1) != 0, iron = (mask & 2) != 0, group = (mask & 4) != 0;
+        fixture.legacy(enabled, iron, group);
+        int expected = (enabled && iron ? ReplayDetails.HCIM : 0)
+            | (enabled && group ? ReplayDetails.HCGIM : 0);
+        fixture.migrate();
+        assertEquals(expected, fixture.config.normalWorlds().sources);
+        assertEquals("true", fixture.manager.getConfiguration(GROUP, MIGRATED));
+        assertEquals(ReplayDetails.HCW | expected, fixture.sources());
+        fixture.manager.setConfiguration(GROUP, "watchHcw", false);
+        assertEquals(expected, fixture.sources());
+        assertFalse(fixture.config.shareDeathReplays());
+        assertFalse(fixture.config.viewerOnly());
+      }
+    }
+  }
+
+  @Test public void nativeDropdownPersistsEveryChoiceAndExplicitOffAcrossProfileSwitch() throws Exception {
+    SwingUtilities.invokeAndWait(() -> {
+      try (var fixture = new SettingsFixture()) {
+        Object first = fixture.newProfile(), second = fixture.newProfile(), fresh = fixture.newProfile();
+        fixture.selectProfile(first);
+        fixture.legacy(true, true, true);
+        fixture.migrate();
+        JComboBox<?> dropdown = fixture.nativeDropdown();
+        assertEquals(4, dropdown.getItemCount());
+        @SuppressWarnings("unchecked")
+        JComboBox<NormalWorlds> choices = (JComboBox<NormalWorlds>) dropdown;
+        for (int i = 0; i < choices.getItemCount(); i++) {
+          var label = (javax.swing.JLabel) choices.getRenderer().getListCellRendererComponent(
+              new javax.swing.JList<NormalWorlds>(), choices.getItemAt(i), i, false, false);
+          assertEquals(List.of("Off", "HCIM only", "HCGIM only", "Both").get(i), label.getText());
+        }
+        assertEquals(NormalWorlds.BOTH, dropdown.getSelectedItem());
+        for (NormalWorlds value : NormalWorlds.values()) {
+          dropdown.setSelectedItem(value);
+          assertEquals(value.name(), fixture.manager.getConfiguration(GROUP, KillCamConfig.NORMAL_WORLDS_KEY));
+          assertEquals(value, fixture.config.normalWorlds());
+          assertEquals(ReplayDetails.HCW | value.sources, fixture.sources());
+        }
+        dropdown.setSelectedItem(NormalWorlds.OFF);
+
+        fixture.selectProfile(second);
+        fixture.legacy(true, false, true);
+        fixture.runtime.onProfileChanged(new ProfileChanged());
+        assertEquals(NormalWorlds.HCGIM, fixture.nativeDropdown().getSelectedItem());
+
+        fixture.selectProfile(first);
+        fixture.runtime.onProfileChanged(new ProfileChanged());
+        assertEquals(NormalWorlds.OFF, fixture.nativeDropdown().getSelectedItem());
+        assertEquals(ReplayDetails.HCW, fixture.sources());
+
+        fixture.selectProfile(fresh);
+        fixture.runtime.onProfileChanged(new ProfileChanged());
+        assertEquals(NormalWorlds.OFF, fixture.nativeDropdown().getSelectedItem());
+
+        fixture.selectProfile(second);
+        fixture.runtime.onProfileChanged(new ProfileChanged());
+        assertEquals(NormalWorlds.HCGIM, fixture.nativeDropdown().getSelectedItem());
       } catch (Exception e) {
         throw new AssertionError(e);
-      } finally {
-        controller.stop();
       }
     });
+  }
+
+  @Test public void migrationNeverOverridesExistingNewSelection() throws Exception {
+    try (var fixture = new SettingsFixture()) {
+      fixture.selectProfile(fixture.newProfile());
+      fixture.legacy(true, true, true);
+      fixture.manager.setConfiguration(GROUP, KillCamConfig.NORMAL_WORLDS_KEY, NormalWorlds.HCIM);
+      fixture.migrate();
+      assertEquals(NormalWorlds.HCIM, fixture.config.normalWorlds());
+      fixture.manager.setConfiguration(GROUP, KillCamConfig.NORMAL_WORLDS_KEY, NormalWorlds.OFF);
+      fixture.migrate();
+      assertEquals(NormalWorlds.OFF, fixture.config.normalWorlds());
+    }
   }
 
   @Test public void visibleConfigurationHasOneTopLevelDropdownAndThreeClosedSections() {
@@ -109,7 +218,7 @@ public class ReplaySettingsTest {
       else assertEquals(KillCamConfig.SHARING, item.section());
     }
     assertEquals(List.of("New deaths"), root);
-    assertEquals(Set.of("Show", "Hardcore Worlds", "Normal Worlds", "Hardcore Ironman", "Hardcore Group Ironman"), Set.copyOf(types));
+    assertEquals(Set.of("Show", "Hardcore Worlds", "Normal Worlds"), Set.copyOf(types));
     assertEquals(Set.of("Min total level", "Replay sound", "Sound volume", "HCW on regular worlds"), Set.copyOf(extra));
     int count = 0;
     for (var field : KillCamConfig.class.getDeclaredFields()) {
@@ -125,28 +234,6 @@ public class ReplaySettingsTest {
     assertEquals(Display.CAMERA, Display.migrate(true, true, true));
     assertEquals(Display.POPUP, Display.migrate(true, false, false));
     assertEquals(Display.NONE, Display.migrate(false, false, false));
-  }
-
-  @Test public void normalExpandsInPlaceAndPreservesBothNativeCheckboxes() throws Exception {
-    SwingUtilities.invokeAndWait(() -> {
-      var section = new javax.swing.JPanel(new net.runelite.client.ui.DynamicGridLayout(0,1));
-      for (String name : List.of("Hardcore Worlds","Normal Worlds","Hardcore Ironman","Hardcore Group Ironman")) {
-        var row = new javax.swing.JPanel(new java.awt.BorderLayout());
-        row.add(new javax.swing.JLabel(name), java.awt.BorderLayout.WEST);
-        row.add(new JCheckBox("",true), java.awt.BorderLayout.EAST);
-        section.add(row);
-      }
-      int expanded = section.getPreferredSize().height;
-      IronWorldsPanel.expand(section,false);
-      assertTrue(section.getPreferredSize().height < expanded);
-      for (int i=0;i<4;i++) assertEquals(i<2,section.getComponent(i).isVisible());
-      IronWorldsPanel.expand(section,true);
-      assertEquals(expanded,section.getPreferredSize().height);
-      for (var row : section.getComponents()) {
-        assertTrue(row.isVisible());
-        assertTrue(((JCheckBox)((javax.swing.JPanel)row).getComponent(1)).isSelected());
-      }
-    });
   }
 
   @Test public void audienceAndIconChangesRemoveStaleAndDuplicateAlerts() {

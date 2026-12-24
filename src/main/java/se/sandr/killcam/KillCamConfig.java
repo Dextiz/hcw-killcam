@@ -7,6 +7,7 @@ import net.runelite.client.config.*;
 @ConfigGroup("hcwkillcam")
 public interface KillCamConfig extends Config {
   String DISPLAY_KEY = "deathDisplay";
+  String NORMAL_WORLDS_KEY = "normalWorlds";
   String AUDIENCE_KEY = "deathAudience";
   String ANNOUNCEMENTS_KEY = "hcwAnnouncements";
 
@@ -57,13 +58,36 @@ public interface KillCamConfig extends Config {
 
   @ConfigItem(keyName="watchHcw", name="Hardcore Worlds", description="Receive Hardcore World deaths and PKs.", section=SOURCES, position=1)
   default boolean watchHcw() { return true; }
-  @ConfigItem(keyName="watchNormal", name="Normal Worlds", section=SOURCES, position=2,
-      description="Expand to choose Hardcore Ironman or Hardcore Group Ironman. Ordinary deaths are excluded.")
-  default boolean watchNormal() { return false; }
-  @ConfigItem(keyName="watchHcim", name="Hardcore Ironman", description="Show lost hardcore status on Normal Worlds.", section=SOURCES, position=3)
-  default boolean watchHcim() { return false; }
-  @ConfigItem(keyName="watchHcgim", name="Hardcore Group Ironman", description="Show confirmed group lives lost on Normal Worlds.", section=SOURCES, position=4)
-  default boolean watchHcgim() { return false; }
+  @ConfigItem(keyName=NORMAL_WORLDS_KEY, name="Normal Worlds", section=SOURCES, position=2,
+      description="Choose Hardcore Ironman deaths (HCIM), Hardcore Group Ironman life losses (HCGIM) or both. "
+          + "Ordinary deaths are excluded. This does not enable sharing.")
+  default NormalWorlds normalWorlds() { return NormalWorlds.OFF; }
+
+  @RequiredArgsConstructor
+  enum NormalWorlds {
+    OFF("Off", 0), HCIM("HCIM only", ReplayDetails.HCIM), HCGIM("HCGIM only", ReplayDetails.HCGIM),
+    BOTH("Both", ReplayDetails.HCIM | ReplayDetails.HCGIM);
+
+    private final String label;
+    final int sources;
+    @Override public String toString() { return label; }
+
+    static NormalWorlds from(boolean enabled, boolean hcim, boolean group) {
+      return !enabled ? OFF : hcim ? group ? BOTH : HCIM : group ? HCGIM : OFF;
+    }
+
+    static void migrate(KillCamConfig config, java.util.function.Predicate<String> flag,
+        java.util.function.BiConsumer<String, Object> save) {
+      // Reuse the migration key used by the development builds, per RuneLite profile.
+      if (flag.test("normalWorldsMigrated20")) return;
+      if (config.normalWorlds() == OFF) {
+        NormalWorlds old = from(flag.test("watchNormal"), flag.test("watchHcim"), flag.test("watchHcgim"));
+        if (old != OFF) save.accept(NORMAL_WORLDS_KEY, old);
+      }
+      // A later explicit Off selection must never resurrect the old checkboxes.
+      save.accept("normalWorldsMigrated20", true);
+    }
+  }
 
   String REPLAY_AREA_KEY = "replayArea";
   String REPLAY_SOUND_KEY = "replaySound";

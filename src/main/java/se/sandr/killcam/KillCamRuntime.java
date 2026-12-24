@@ -13,7 +13,6 @@ import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import javax.inject.Inject;
 import javax.swing.JOptionPane;
-import javax.swing.SwingUtilities;
 import net.runelite.api.*;
 import net.runelite.api.coords.*;
 import net.runelite.api.clan.ClanSettings;
@@ -93,7 +92,6 @@ final class KillCamRuntime {
   private boolean writingReplayMode;
   private volatile Audience audience = Audience.ALL;
   private long nextAudienceRefresh;
-  private IronWorldsPanel ironOptions;
   private long modeChange;
   private NPC opponent;
   private ActorData lastPlayer, lastOpponent;
@@ -164,7 +162,6 @@ final class KillCamRuntime {
 
   public void start(PluginDirectory pluginDirectory) {
     migratePreferences();
-    ironOptions = new IronWorldsPanel(config);
     String savedSound = setting(REPLAY_SOUND_KEY);
     boolean hasCustomSound = setting(CUSTOM_SOUND_FILE_KEY) != null;
     if ("CHOOSE_FILE".equals(savedSound)
@@ -313,10 +310,6 @@ final class KillCamRuntime {
           .priority(8)
           .build();
       toolbar.addNavigation(historyButton);
-      // ClientToolbar adds the panel on the next Swing event. Scope discovery to its sidebar.
-      invokeLater(() -> {
-        if (engine == worker && history != null) ironOptions.start(history.getWrappedPanel().getParent());
-      });
     });
   }
 
@@ -360,6 +353,7 @@ final class KillCamRuntime {
   }
 
   private void migratePreferences() {
+    NormalWorlds.migrate(config, this::flag, this::save);
     if (flag("displayMigrated")) return;
     // RuneLite seeds the new keys with their defaults before starting the plugin.
     if (config.display() == Display.CAMERA) {
@@ -545,10 +539,7 @@ final class KillCamRuntime {
       viewer.setReplayArea(config.replayArea());
       viewer.restoreCameraLocation(position(CAMERA_POSITION_KEY));
     }
-    withHistory(viewer, panel -> {
-      panel.updateDemoVisibility();
-      ironOptions.refresh();
-    });
+    withHistory(viewer, ReplayHistoryPanel::updateDemoVisibility);
     ReplayEngine worker = engine;
     if (worker != null && viewer != null) {
       updateDisplay(viewer, worker);
@@ -569,7 +560,6 @@ final class KillCamRuntime {
     window = null;
     // Detach the client-thread chat queue. Never clear a later session's rows from Swing.
     replayChat = new ReplayChat();
-    if (ironOptions != null) invokeLater(ironOptions::stop);
     hiscores.cancel();
     ReplayEngine previous = engine;
     engine = null;
@@ -695,9 +685,7 @@ final class KillCamRuntime {
   }
 
   private int deathSources() {
-    return (config.watchHcw() ? ReplayDetails.HCW : 0)
-        | (config.watchNormal() && config.watchHcim() ? ReplayDetails.HCIM : 0)
-        | (config.watchNormal() && config.watchHcgim() ? ReplayDetails.HCGIM : 0);
+    return (config.watchHcw() ? ReplayDetails.HCW : 0) | config.normalWorlds().sources;
   }
 
   @Subscribe
@@ -712,13 +700,9 @@ final class KillCamRuntime {
       if (!enabled) game.invokeLater(replayChat::stopAnnouncements);
       return;
     }
-    if (key.startsWith("watch") || MINIMUM_TOTAL_LEVEL_KEY.equals(key)
-        || AUDIENCE_KEY.equals(key)) {
+    if ("watchHcw".equals(key) || NORMAL_WORLDS_KEY.equals(key)
+        || MINIMUM_TOTAL_LEVEL_KEY.equals(key) || AUDIENCE_KEY.equals(key)) {
       if (engine != null) updateFilters(engine);
-      if ("watchNormal".equals(key)) {
-        if (SwingUtilities.isEventDispatchThread()) ironOptions.refresh();
-        else invokeLater(ironOptions::refresh);
-      }
       filtersChanged();
       return;
     }
