@@ -5,9 +5,7 @@ import java.nio.BufferUnderflowException;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.BitSet;
-import java.util.zip.DataFormatException;
 import java.util.zip.Deflater;
-import java.util.zip.Inflater;
 import lombok.AllArgsConstructor;
 import se.sandr.killcam.KillCamRuntime.ActorData;
 import se.sandr.killcam.KillCamRuntime.MotionData;
@@ -99,13 +97,10 @@ final class ReplayPrecision {
   }
 
   private static byte[] pack(Deflater zip, ByteBuffer out, byte[] block, int kind) {
-    zip.reset();
-    zip.setInput(out.array(), 0, out.position());
-    zip.finish();
-    int n = zip.deflate(block, PREFIX, block.length - PREFIX);
-    if (!zip.finished()) return null;
-    ByteBuffer.wrap(block).put((byte)kind).putShort((short)n);
-    return Arrays.copyOf(block, PREFIX + n);
+    int end = ReplayCodec.compress(zip, out.array(), out.position(), block, PREFIX);
+    if (end < 0) return null;
+    ByteBuffer.wrap(block).put((byte)kind).putShort((short)(end - PREFIX));
+    return Arrays.copyOf(block, end);
   }
 
   // One byte per player pose in the filtered roster. A hit between poses also carries
@@ -148,20 +143,9 @@ final class ReplayPrecision {
     if (input.remaining() < PREFIX || input.get() != clip.kind) throw new IOException("Motion category");
     int n = input.getShort() & 65535;
     if (n == 0 || n > input.remaining() || clip.crowd.frames.isEmpty()) throw new IOException("Motion length");
-    Inflater decoder = new Inflater();
-    try {
-      decoder.setInput(input.array(), input.position(), n);
-      input.position(input.position() + n);
-      byte[] raw = new byte[limit + 1];
-      int size = decoder.inflate(raw);
-      if (!decoder.finished() || decoder.getRemaining() != 0 || size >= raw.length)
-        throw new IOException("Motion overflow");
-      return ByteBuffer.wrap(raw, 0, size);
-    } catch (DataFormatException e) {
-      throw new IOException("Invalid motion data", e);
-    } finally {
-      decoder.end();
-    }
+    ByteBuffer result = ReplayCodec.inflate(input.array(), input.position(), n, limit, false);
+    input.position(input.position() + n);
+    return result;
   }
 
   static void read(ByteBuffer input, ReplayClip clip, int tag) throws IOException {
@@ -215,7 +199,7 @@ final class ReplayPrecision {
   }
 
   static boolean present(byte[] wire) {
-    return wire.length >= 7 && (wire[0] == ReplayDetails.SHARED || wire[0] == ReplayDetails.PRIVATE)
+    return wire.length >= 7 && ReplayDetails.envelope(wire)
         && ((wire[1] & 7) == MOTION || (wire[1] & 7) == BARS || (wire[1] & 7) == BARS_AND_MOTION);
   }
 
@@ -234,7 +218,7 @@ final class ReplayPrecision {
 
   private static byte[] stripBlock(byte[] wire, int kind) {
     int remove = PREFIX + (ByteBuffer.wrap(wire).getShort(5) & 65535);
-    int size = ByteBuffer.wrap(wire).getShort(2) & 65535;
+    int size = ReplayDetails.detailsLength(wire);
     if (remove > size || size + 4 >= wire.length) throw new IllegalArgumentException("Invalid motion prefix");
     if (remove == size && kind == ReplayDetails.HCW && (wire[1] & ~7) == 0)
       return ReplayDetails.inner(wire);

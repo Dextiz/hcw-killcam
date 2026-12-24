@@ -1,0 +1,39 @@
+// Optional QA: compare every deterministic fixture against the exact approved release JAR.
+// gradlew --offline -I src/test/support/codec-parity.gradle -PcodecReferenceJar=<jar> codecCompare
+allprojects {
+    afterEvaluate {
+        def reference = providers.gradleProperty('codecReferenceJar')
+        def matrix = { String task, String directory, boolean baseline ->
+            tasks.register(task, JavaExec) {
+                dependsOn tasks.named('testClasses')
+                classpath = sourceSets.test.runtimeClasspath
+                if (baseline) {
+                    doFirst {
+                        def jar = file(reference.get())
+                        assert jar.isFile() : "Missing codec reference JAR"
+                        classpath = files(jar) + classpath
+                    }
+                }
+                mainClass = 'se.sandr.killcam.CodecWireParityTest'
+                args layout.buildDirectory.dir(directory).get().asFile.absolutePath
+            }
+        }
+        def old = matrix('codecReference', 'wire-reference', true)
+        def current = matrix('codecCandidate', 'wire-candidate', false)
+        tasks.register('codecCompare') {
+            dependsOn old, current
+            doLast {
+                def left = layout.buildDirectory.dir('wire-reference').get().asFile
+                def right = layout.buildDirectory.dir('wire-candidate').get().asFile
+                def names = left.listFiles().findAll { it.name.endsWith('.hcw') }.collect { it.name }.sort()
+                assert names == right.listFiles().findAll { it.name.endsWith('.hcw') }.collect { it.name }.sort()
+                assert names.size() == 11
+                names.each { name ->
+                    def a = new File(left, name), b = new File(right, name)
+                    assert java.nio.file.Files.mismatch(a.toPath(), b.toPath()) == -1 : "Changed replay: ${name}"
+                    logger.lifecycle("Identical ${name}, ${a.length()} bytes")
+                }
+            }
+        }
+    }
+}
