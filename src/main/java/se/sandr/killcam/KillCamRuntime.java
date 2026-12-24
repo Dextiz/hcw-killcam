@@ -844,7 +844,7 @@ final class KillCamRuntime {
     if (preview != null && "killcamtest".equalsIgnoreCase(event.getCommand())) {
       int kind = preview.command(event.getArguments(), client, worker, deathSources());
       if (kind != 0) {
-        Sample sample = newSample();
+        Sample sample = new Sample();
         sample.test = true;
         sample.kind = kind;
         observe(sample, null, null, false);
@@ -884,10 +884,6 @@ final class KillCamRuntime {
       a.barDelay = delay;
       a.previousBar = before;
       return a;
-    }
-
-    static ActorData from(Actor a) {
-      return from(a, false);
     }
 
     static ActorData from(Actor a, boolean precise) {
@@ -947,10 +943,6 @@ final class KillCamRuntime {
         : WorldPoint.fromLocal(view, point.getX(), point.getY(), server.getPlane());
   }
 
-  static int observedNpcModel(NPC npc) {
-    return resolvedNpcModel(npc);
-  }
-
   static int resolvedNpcModel(NPC npc) {
     NPCComposition base = npc.getComposition();
     if (base == null || base.getConfigs() == null) return npc.getId();
@@ -995,7 +987,7 @@ final class KillCamRuntime {
     boolean ordinaryDev() {
       return devCapture && !hcw && kind == ReplayDetails.HCW && !test;
     }
-    State state;
+    State state = new State();
     OverheadData overheads;
     ReplayStats stats;
     ReplayItems items;
@@ -1066,14 +1058,8 @@ final class KillCamRuntime {
     return out;
   }
 
-  private static Sample newSample() {
-    Sample sample = new Sample();
-    sample.state = new State();
-    return sample;
-  }
-
   private void observe(boolean death) {
-    Sample sample = newSample();
+    Sample sample = new Sample();
     sample.death = death;
     observe(sample, null, null, false);
   }
@@ -1136,7 +1122,7 @@ final class KillCamRuntime {
     d.max_hp = client.getRealSkillLevel(Skill.HITPOINTS);
     d.camera = ReplayClip.standardCamera();
     s.overheads = OverheadData.capture(p, opponent);
-    int opponentModel = opponent == null ? -1 : observedNpcModel(opponent);
+    int opponentModel = opponent == null ? -1 : resolvedNpcModel(opponent);
     if (opponentModel >= 0) {
       NpcData n = new NpcData();
       n.id = opponentModel;
@@ -1262,7 +1248,7 @@ final class KillCamRuntime {
     if (detailed && t >= nextMotion && eligible()) {
       Player player = client.getLocalPlayer();
       nextMotion = t + motionInterval(player, opponent);
-      int opponentModel = opponent == null ? -1 : observedNpcModel(opponent);
+      int opponentModel = opponent == null ? -1 : resolvedNpcModel(opponent);
       boolean arenaChanged = false;
       if (t >= nextArena) {
         nextArena = t + 100;
@@ -1276,7 +1262,7 @@ final class KillCamRuntime {
           || OverheadData.capture(player, opponent).changedFrom(lastOverheads)
           || opponentModel != lastOpponentId
           || (opponentModel >= 0 && ActorData.from(opponent, true).changedFrom(lastOpponent))) {
-        Sample sample = newSample();
+        Sample sample = new Sample();
         sample.state.actor = motion;
         observe(sample, null, null, false);
       }
@@ -1375,7 +1361,7 @@ final class KillCamRuntime {
       target = (Player) a;
       if (!ReplayCrowdCapture.relevantHit(p, target, splat.isMine()) && !crowd.recentlyFought(target, now())) return;
     }
-    Sample sample = newSample();
+    Sample sample = new Sample();
     sample.state.hit = hit(a instanceof NPC ? 1 : 0, splat);
     observe(sample, null, target, splat.isMine());
   }
@@ -1455,7 +1441,7 @@ final class KillCamRuntime {
       Actor npc = shot.outgoing ? proj.getTargetActor() : source;
       if (npc instanceof NPC) opponent = (NPC) npc;
     }
-    Sample sample = newSample();
+    Sample sample = new Sample();
     sample.state.shot = shot;
     if (shot == null) sample.crowdShot = crowdShot;
     observe(sample, null, null, false);
@@ -1545,7 +1531,7 @@ final class KillCamRuntime {
       Player target = (Player) e.getActor();
       if (onHcw() && crowd.recentlyFought(target, now())
           && replayMode != ReplayMode.LOCAL && target.getName() != null) {
-        Sample sample = newSample();
+        Sample sample = new Sample();
         sample.fallenOpponent = RecentDeaths.playerKey(target.getName());
         crowd.sampleChanged();
         observe(sample, null, null, false);
@@ -1554,10 +1540,18 @@ final class KillCamRuntime {
     }
     updateIron();
     if (onHcw()) observeLoss(DeathConfirmation.Signal.DEATH);
-    else if (iron.source(client.getLocalPlayer().getName(),client.getWorld(),now()) != 0) {
+    else regularDeath(client.getLocalPlayer());
+  }
+
+  // Returns whether the normal-world signal was handled instead of passing to HCW confirmation.
+  private boolean regularDeath(Player local) {
+    if (local != null && iron.source(local.getName(), client.getWorld(), now()) != 0) {
       if (!iron.marked()) observe(true);
+      return true;
     }
-    else if (DEVELOPMENT_CAPTURE) localDeathSignal();
+    if (!DEVELOPMENT_CAPTURE) return false;
+    localDeathSignal();
+    return true;
   }
 
   private void localDeathSignal() {
@@ -1583,13 +1577,8 @@ final class KillCamRuntime {
       iron.message(line,now());
     if (event.getType() == ChatMessageType.GAMEMESSAGE && "Oh dear, you are dead!".equals(line)) {
       // Like ActorDeath, this can mark a death but never establish a loss by itself.
-      Player local = client.getLocalPlayer();
-      if (local != null && !onHcw()
-          && iron.source(local.getName(),client.getWorld(),now()) != 0) {
-        if (!iron.marked()) observe(true);
-      } else if (DEVELOPMENT_CAPTURE && !onHcw()) {
-        localDeathSignal();
-      } else observeLoss(DeathConfirmation.Signal.DEATH, null, client.getBoostedSkillLevel(Skill.HITPOINTS) == 0);
+      if (onHcw() || !regularDeath(client.getLocalPlayer()))
+        observeLoss(DeathConfirmation.Signal.DEATH, null, client.getBoostedSkillLevel(Skill.HITPOINTS) == 0);
       return;
     }
     DeathBroadcast.Death death = DeathBroadcast.parse(line);
@@ -1605,7 +1594,7 @@ final class KillCamRuntime {
       observeLoss(DeathConfirmation.Signal.ANNOUNCEMENT, death.player);
     } else if (mode != ReplayMode.LOCAL && death.killedBy(name)
         && onHcw()) {
-      observe(newSample(), death, null, false);
+      observe(new Sample(), death, null, false);
     }
   }
 

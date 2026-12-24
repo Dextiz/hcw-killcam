@@ -136,6 +136,21 @@ public class ReplayRosterTest {
     assertEquals("Demo 0", marked[52].combatant);
     assertNull(full[52].combatant);
     assertSame(full[51],marked[51]);
+    // Departed combatants retain attribution evidence, not their appearance or old identity.
+    Player departed = players.get(0);
+    int oldKey = capture.key(departed);
+    players.set(0, stub(Player.class, method -> null));
+    capture.rosterChanged();
+    capture.sample(local, npcs.get(79), 1400, 510);
+    assertEquals(-1, capture.key(departed));
+    assertTrue(capture.recentlyFought(departed, 1400));
+    players.set(0, departed);
+    capture.rosterChanged();
+    capture.sample(local, npcs.get(79), 1600, 520);
+    assertTrue(capture.key(departed) >= 0);
+    assertNotEquals(oldKey, capture.key(departed));
+    assertEquals(oldKey, marked[52].key);
+    assertEquals("Demo 0", marked[52].localLabel);
   }
 
   @Test public void firstShotKeepsItsKeyAndStackedShootersNeedAnExplicitSource() {
