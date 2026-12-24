@@ -1031,7 +1031,7 @@ public class ReplaySharingTest {
         loading.add(assets);
       }
       @Override public void open(int id, ReplayClip clip, boolean cached) { opened.add(clip); }
-      @Override public void frame(byte[] frame) {}
+      @Override public void frame(ReplayRaster frame) {}
       @Override public void end() {}
       @Override public void death() { sounds.incrementAndGet(); }
       @Override public void notice(String notice) {}
@@ -1100,7 +1100,7 @@ public class ReplaySharingTest {
         loading.add(assets);
       }
       @Override public void open(int id, ReplayClip clip, boolean cached) { opened.add(clip.name); }
-      @Override public void frame(byte[] frame) {}
+      @Override public void frame(ReplayRaster frame) {}
       @Override public void end() {}
       @Override public void death() {}
       @Override public void notice(String notice) { notices.add(notice); }
@@ -1139,7 +1139,7 @@ public class ReplaySharingTest {
         played.add(clip.name);
       }
       @Override public void open(int id, ReplayClip clip, boolean cached) {}
-      @Override public void frame(byte[] frame) {}
+      @Override public void frame(ReplayRaster frame) {}
       @Override public void end() {}
       @Override public void death() {}
       @Override public void notice(String notice) { notices.add(notice); }
@@ -1209,7 +1209,7 @@ public class ReplaySharingTest {
         catch (InterruptedException stopped) { Thread.currentThread().interrupt(); }
       }
       @Override public void open(int id, ReplayClip clip, boolean cached) {}
-      @Override public void frame(byte[] frame) {}
+      @Override public void frame(ReplayRaster frame) {}
       @Override public void end() {}
       @Override public void death() {}
       @Override public void notice(String notice) {}
@@ -1319,7 +1319,7 @@ public class ReplaySharingTest {
         assets.ready();
       }
       @Override public void open(int id, ReplayClip clip, boolean cached) { opened.add(clip.name); }
-      @Override public void frame(byte[] frame) {}
+      @Override public void frame(ReplayRaster frame) {}
       @Override public void end() {}
       @Override public void death() {}
       @Override public void notice(String notice) { notices.add(notice); }
@@ -1553,7 +1553,7 @@ public class ReplaySharingTest {
       @Override public void received(RecentDeaths.Death entry) { arrivals.add(entry); }
       @Override public void loadAssets(ReplayEngine.Assets assets, CacheRequest request, ReplayClip c) { opened.add(c); }
       @Override public void open(int id, ReplayClip c, boolean cached) {}
-      @Override public void frame(byte[] bytes) {}
+      @Override public void frame(ReplayRaster bytes) {}
       @Override public void end() {}
       @Override public void death() {}
       @Override public void notice(String notice) {}
@@ -1588,7 +1588,7 @@ public class ReplaySharingTest {
         assets.ready();
       }
       public void open(int id, ReplayClip replay, boolean cached) {}
-      public void frame(byte[] frame) { frames.countDown(); }
+      public void frame(ReplayRaster frame) { frames.countDown(); }
       public void end() {}
       public void death() { alerts.incrementAndGet(); }
       public void notice(String notice) {}
@@ -1681,7 +1681,7 @@ public class ReplaySharingTest {
         clips.add(clip);
       }
       @Override public void open(int id, ReplayClip clip, boolean cached) {}
-      @Override public void frame(byte[] frame) {}
+      @Override public void frame(ReplayRaster frame) {}
       @Override public void end() {}
       @Override public void death() {}
       @Override public void notice(String notice) {}

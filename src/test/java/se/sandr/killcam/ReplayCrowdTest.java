@@ -49,7 +49,7 @@ public class ReplayCrowdTest {
     scene.prepareFlights();
     ReplayRaster raster = new ReplayRaster();
     scene.renderPixels(raster, 1, 5400, new ReplayPlayback(clip, 0));
-    assertTrue(raster.packedFrame().length > 12);
+    assertTrue(FrameFixture.pack(raster).length > 12);
     System.out.printf("14 seconds (serialized): 1 NPC %d B; 5 NPCs %d B; 10 NPCs + 10 players %d B.%n",
         solo.length, multi.length, full.length);
   }

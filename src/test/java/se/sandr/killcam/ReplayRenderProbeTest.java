@@ -24,11 +24,11 @@ public class ReplayRenderProbeTest {
     for(int i=-500;i<samples.length;i++){
       long start = System.nanoTime();
       scene.renderPixels(raster,1,100+Math.floorMod(i*40,9400),playback);
-      window.frame(raster.header.array(),raster);
+      window.frame(raster);
       long cost = System.nanoTime()-start;
       if(i>=0) {
         samples[i]=cost;
-        if(i%10==0)crc.update(raster.packedFrame());
+        if(i%10==0)crc.update(FrameFixture.pack(raster));
       }
     }
     org.junit.Assert.assertEquals("Baseline RGB and playback header", 682482311L, crc.getValue());

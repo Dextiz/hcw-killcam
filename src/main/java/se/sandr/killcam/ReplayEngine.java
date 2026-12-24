@@ -193,8 +193,7 @@ final class ReplayEngine implements AutoCloseable {
     void loadAssets(Assets assets, CacheRequest request, ReplayClip clip);
     void open(int id, ReplayClip replay, boolean cached);
     /** Consume the frame before returning. The renderer reuses its buffer. */
-    void frame(byte[] frame);
-    default void frame(ReplayRaster source) { frame(source.packedFrame()); }
+    void frame(ReplayRaster source);
     void end();
     void death();
     void notice(String message);

@@ -59,7 +59,7 @@ public class KillCamRuntimeLifecycleTest {
       public void historyChanged() { saved.countDown(); }
       public void loadAssets(ReplayEngine.Assets assets, CacheRequest request, ReplayClip clip) {}
       public void open(int id, ReplayClip clip, boolean cached) {}
-      public void frame(byte[] pixels) {}
+      public void frame(ReplayRaster pixels) {}
       public void end() {}
       public void death() {}
       public void notice(String notice) { fail(notice); }

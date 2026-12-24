@@ -211,8 +211,7 @@ final class KillCamRuntime {
         });
       }
 
-      @Override public void frame(byte[] frame) { viewer.frame(frame); }
-      @Override public void frame(ReplayRaster source) { viewer.frame(source.header.array(), source); }
+      @Override public void frame(ReplayRaster source) { viewer.frame(source); }
       @Override public void end() { viewer.end(); }
       @Override public void death() {
         if (window == viewer && soundEnabled(config)) queueDeathSound(viewer);

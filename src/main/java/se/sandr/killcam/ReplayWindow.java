@@ -8,7 +8,6 @@ import java.awt.event.MouseEvent;
 import java.awt.event.MouseWheelEvent;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferInt;
-import java.nio.ByteBuffer;
 import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import java.util.function.Supplier;
@@ -650,18 +649,10 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
 
   // Frames arrive serially from the replay worker. Scale there, never while holding
   // the overlay lock. The game thread only blits, even if it runs faster than playback.
-  void frame(byte[] bytes) {
-    frame(bytes, null);
-  }
-
-  void frame(byte[] bytes, ReplayRaster source) {
-    if (bytes.length != (source == null ? 12 + WIDTH * HEIGHT * 3 : 12)) return;
-    ByteBuffer frame = ByteBuffer.wrap(bytes);
-    int id = frame.getInt();
-    int flags = frame.get() & 255;
-    frame.get(); // Playback speed.
-    int frameTime = frame.getShort() & 65535;
-    frame.getInt(); // Current and maximum HP.
+  void frame(ReplayRaster source) {
+    int id = source.header.getInt(0);
+    int flags = source.header.get(4) & 255;
+    int frameTime = source.header.getShort(6) & 65535;
     Frame next;
     int width, height;
     synchronized (this) {
@@ -672,15 +663,13 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
       height = action == Action.RESIZE ? 0 : bounds.height - 4;
     }
     if (next == null) next = new Frame();
-    next.prepare(frame, source, width, height);
+    next.prepare(source, width, height);
     synchronized (this) {
       if (!currentScene(id)) return;
       // Frames may arrive faster than RuneLite paints. Only the overlay can change the visible hit map.
-      if (source != null) {
-        ReplayTargets recycled = queuedTargets;
-        queuedTargets = source.targets;
-        source.targets = recycled == null ? new ReplayTargets() : recycled;
-      } else queuedTargets = null;
+      ReplayTargets recycled = queuedTargets;
+      queuedTargets = source.targets;
+      source.targets = recycled == null ? new ReplayTargets() : recycled;
       unpainted = true;
       spare = displayed;
       displayed = next;
@@ -696,13 +685,8 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     private final int[] pixels = ((DataBufferInt) raw.getRaster().getDataBuffer()).getData();
     private BufferedImage scaled;
 
-    void prepare(ByteBuffer frame, ReplayRaster source, int width, int height) {
-      if (source != null) {
-        System.arraycopy(source.rgb, 0, pixels, 0, pixels.length);
-      } else {
-        for (int i = 0; i < pixels.length; i++)
-          pixels[i] = (frame.get() & 255) | ((frame.get() & 255) << 8) | ((frame.get() & 255) << 16);
-      }
+    void prepare(ReplayRaster source, int width, int height) {
+      System.arraycopy(source.rgb, 0, pixels, 0, pixels.length);
       // Bound the two scaled images to 8 MiB total, including on very large displays.
       if (width <= 0 || height <= 0 || (long) width * height > 1024 * 1024) {
         scaled = null;

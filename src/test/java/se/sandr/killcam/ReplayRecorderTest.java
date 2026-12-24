@@ -18,7 +18,7 @@ public class ReplayRecorderTest {
       }
 
       @Override public void open(int id, ReplayClip clip, boolean cached) { clips.add(clip); }
-      @Override public void frame(byte[] frame) { frames.offer(frame); }
+      @Override public void frame(ReplayRaster frame) { frames.offer(FrameFixture.pack(frame)); }
       @Override public void end() {}
       @Override public void death() { throw new AssertionError("A demo must not trigger a new-death alert"); }
       @Override public void notice(String notice) { throw new AssertionError(notice); }

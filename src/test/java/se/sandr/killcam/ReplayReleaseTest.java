@@ -247,7 +247,7 @@ public class ReplayReleaseTest {
       assets.ready();
     }
     public void open(int id, ReplayClip replay, boolean cached) {}
-    public void frame(byte[] frame) {}
+    public void frame(ReplayRaster frame) {}
     public void end() {}
     public void death() {}
     public void notice(String message) {}
@@ -275,7 +275,7 @@ public class ReplayReleaseTest {
     AtomicInteger frames = new AtomicInteger(), sounds = new AtomicInteger();
     AtomicLong clock = new AtomicLong();
     try (ReplayEngine engine = new ReplayEngine(new Listener() {
-      public void frame(byte[] frame) {
+      public void frame(ReplayRaster frame) {
         if (frames.incrementAndGet() == 1) throw new OutOfMemoryError("synthetic first frame");
       }
       public void death() { sounds.incrementAndGet(); }

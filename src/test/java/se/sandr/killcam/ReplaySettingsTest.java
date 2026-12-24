@@ -203,7 +203,7 @@ public class ReplaySettingsTest {
           ReplayFixture.loadPlayer(assets);
           assets.ready();
         }
-        public void frame(byte[] data) { frame.countDown(); }
+        public void frame(ReplayRaster data) { frame.countDown(); }
         public void end() {}
         public void notice(String notice) {}
         public void death() { alerts.incrementAndGet(); sound.countDown(); }

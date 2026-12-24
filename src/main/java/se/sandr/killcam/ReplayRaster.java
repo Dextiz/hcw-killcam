@@ -26,7 +26,6 @@ final class ReplayRaster {
   private int faceCount;
   private boolean overflow, translucentPass;
   private float[][] projected = NO_PROJECTED_VERTICES;
-  private ByteBuffer frame;
   final ByteBuffer header = ByteBuffer.allocate(12);
   private double brightness = Double.NaN;
   int textureTime;
@@ -59,27 +58,7 @@ final class ReplayRaster {
 
   ReplayRaster() { setBrightness(DEFAULT_BRIGHTNESS); }
 
-  ByteBuffer frame() {
-    if (frame == null) frame = ByteBuffer.allocate(12 + rgb.length * 3);
-    return frame.clear();
-  }
-
-  // Compatibility for byte consumers. The in-client overlay takes the RGB integers directly.
-  byte[] packedFrame() {
-    ByteBuffer out = frame();
-    out.put(header.array());
-    int offset = out.position();
-    byte[] bytes = out.array();
-    for (int pixel : rgb) {
-      bytes[offset++] = (byte) pixel;
-      bytes[offset++] = (byte) (pixel >> 8);
-      bytes[offset++] = (byte) (pixel >> 16);
-    }
-    return bytes;
-  }
-
   void release() {
-    frame = null;
     faceCount = 0;
     Arrays.fill(translucent, null);
     projected = NO_PROJECTED_VERTICES;

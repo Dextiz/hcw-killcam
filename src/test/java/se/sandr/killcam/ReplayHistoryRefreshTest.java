@@ -307,7 +307,7 @@ public class ReplayHistoryRefreshTest {
   private static class Listener implements ReplayEngine.Listener {
     public void loadAssets(ReplayEngine.Assets assets, CacheRequest request, ReplayClip clip) {}
     public void open(int id, ReplayClip clip, boolean cached) {}
-    public void frame(byte[] frame) {}
+    public void frame(ReplayRaster frame) {}
     public void end() {}
     public void death() {}
     public void notice(String message) {}

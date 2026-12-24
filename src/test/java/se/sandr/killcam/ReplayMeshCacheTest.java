@@ -23,14 +23,18 @@ public class ReplayMeshCacheTest {
     assertNotEquals(original[0], changed[0]);
   }
 
-  @Test public void reusesTheFrameDuringPlaybackAndReleasesItWhenDone() {
+  @Test public void reusesTheLiveFrameBuffersDuringPlayback() {
     ReplayRaster raster = new ReplayRaster();
-    ByteBuffer original = raster.frame();
-    original.putInt(123);
-    assertSame(original, raster.frame());
-    assertEquals(0, original.position());
+    ByteBuffer header = raster.header;
+    int[] rgb = raster.rgb;
+    header.putInt(123);
+    raster.reset(0, 0, 0, 0, 0, 1000);
+    assertSame(header, raster.header);
+    assertSame(rgb, raster.rgb);
+    assertEquals(123, raster.header.getInt(0));
     raster.release();
-    assertNotSame(original, raster.frame());
+    assertSame(header, raster.header);
+    assertSame(rgb, raster.rgb);
   }
 
   @Test public void sharedActorPosesCountAsLoadedAndMissingModelsStillFail() throws Exception {

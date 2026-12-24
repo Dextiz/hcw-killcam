@@ -136,7 +136,7 @@ public class LocalDeathTest {
       public void loadAssets(ReplayEngine.Assets assets,CacheRequest r,ReplayClip c) {}
       public void open(int id,ReplayClip clip,boolean cached) {}
       public void end() {}
-      public void frame(byte[] frame) {}
+      public void frame(ReplayRaster frame) {}
       public void notice(String notice) {}
       public void death() {}
       public void ownDeathSaved(FavoriteReplays.Entry entry) { saved.add(entry); }

@@ -29,7 +29,7 @@ public class ReplayOverlayTest {
   @Test public void paintsIntoTheGameFrameAndFollowsTheCanvas() {
     replay.setFixed(true);
     open();
-    replay.frame(frame());
+    replay.frame(FrameFixture.raster(frame()));
     assertEquals(OverlayLayer.ALWAYS_ON_TOP, replay.getLayer());
     BufferedImage game = render();
     Rectangle fixed = new Rectangle(replay.getBounds());
@@ -54,7 +54,7 @@ public class ReplayOverlayTest {
     // A repeating, non-uniform pattern catches swapped channels and interpolation changes.
     for (int pass = 0; pass < 4; pass++) {
       for (int i = 12; i < data.length; i++) data[i] = (byte) (i * 13 + pass * 51);
-      replay.frame(data);
+      replay.frame(FrameFixture.raster(data));
       if (pass == 2) size.setSize(928, 655);
       BufferedImage actual = render();
       Rectangle r = replay.getBounds();
@@ -72,10 +72,10 @@ public class ReplayOverlayTest {
           assertEquals(expected.getRGB(x, y), actual.getRGB(r.x + x, r.y + y));
     }
     replay.end();
-    replay.frame(data);
+    replay.frame(FrameFixture.raster(data));
     assertEquals(Color.BLACK.getRGB(), render().getRGB(size.width / 2, 20));
     replay.open(2, ReplayFixture.clip(243));
-    replay.frame(data);
+    replay.frame(FrameFixture.raster(data));
     BufferedImage game = render();
     Rectangle r = replay.getBounds();
     assertEquals(Color.BLACK.getRGB(), game.getRGB(r.x + r.width / 2, r.y + r.height / 2));
@@ -127,7 +127,7 @@ public class ReplayOverlayTest {
 
   @Test public void drawsTheHelpPanelIntoTheSameFrameAndClosesItWithTheHelpButton() {
     open();
-    replay.frame(frame());
+    replay.frame(FrameFixture.raster(frame()));
     render();
     Rectangle bounds = replay.getBounds();
     Point help = new Point(bounds.x + bounds.width - 55, bounds.y + 15);
@@ -145,7 +145,7 @@ public class ReplayOverlayTest {
       replay.setFixed(fixed);
       size.setSize(fixed ? 765 : 1500, fixed ? 503 : 950);
       open();
-      replay.frame(frame());
+      replay.frame(FrameFixture.raster(frame()));
       BufferedImage full = render();
       Rectangle r = replay.getBounds();
       // Locate the painted card below the title without depending on platform font metrics.
@@ -181,7 +181,7 @@ public class ReplayOverlayTest {
       click(toggle, 1, 0);
       replay.end();
       open();
-      replay.frame(frame());
+      replay.frame(FrameFixture.raster(frame()));
       assertEquals(expanded, render().getRGB(body.x, body.y));
       assertTrue(commands.isEmpty());
     }
@@ -192,7 +192,7 @@ public class ReplayOverlayTest {
     var clip = ReplayItemsTest.recorded();
     clip.levels.observe(0, Replay12Test.stats(0, 115, 1920));
     replay.open(1, clip);
-    replay.frame(frame());
+    replay.frame(FrameFixture.raster(frame()));
     render();
     Rectangle r = replay.getBounds();
     Point toggle = new Point(r.x + 132, r.y + 44);
@@ -216,7 +216,7 @@ public class ReplayOverlayTest {
       replay.setFixed(fixed);
       size.setSize(fixed ? 765 : 1500, fixed ? 503 : 950);
       replay.open(1, ReplayItemsTest.recorded());
-      replay.frame(frame());
+      replay.frame(FrameFixture.raster(frame()));
       render();
       Rectangle r = replay.getBounds();
       int tabX = r.x + (fixed ? 152 : 162);
@@ -235,7 +235,7 @@ public class ReplayOverlayTest {
       click(bag, 1, 0);
       replay.end();
       open();
-      replay.frame(frame());
+      replay.frame(FrameFixture.raster(frame()));
       assertEquals(closed, render().getRGB(content.x, content.y));
       assertTrue(commands.isEmpty());
     }
@@ -245,7 +245,7 @@ public class ReplayOverlayTest {
     replay.open(1, ReplayFixture.clip(243));
   }
 
-  @Test public void directAndPackedFramesHaveSameColoursAfterResize() {
+  @Test public void directRasterMatchesIndependentBgrFixtureAfterResize() {
     open();
     ReplayRaster raster = new ReplayRaster();
     raster.header.put(frame(),0,12);
@@ -254,9 +254,9 @@ public class ReplayOverlayTest {
     for(int width:new int[]{765,1180}) {
       size.setSize(width,600);
       render();
-      replay.frame(raster.packedFrame());
+      replay.frame(FrameFixture.raster(FrameFixture.pack(raster)));
       BufferedImage expected=render();
-      replay.frame(raster.header.array(),raster);
+      replay.frame(raster);
       BufferedImage actual=render();
       assertArrayEquals(expected.getRGB(0,0,width,600,null,0,width),actual.getRGB(0,0,width,600,null,0,width));
     }
@@ -268,14 +268,14 @@ public class ReplayOverlayTest {
     raster.targets.actor(-1, "Pilot", 10, 10);
     raster.header.put(frame(),0,12);
     raster.dot(new float[]{354,204,1},8,0xff00);
-    replay.frame(raster.header.array(),raster);
+    replay.frame(raster);
     raster.reset(0,0,0,0,0,1000);
     render();
     Rectangle r = replay.getBounds();
     Point center = new Point(r.x + r.width / 2,r.y + r.height / 2);
     // The next two frames are empty but neither has been painted.
-    replay.frame(raster.header.array(),raster);
-    replay.frame(raster.header.array(),raster);
+    replay.frame(raster);
+    replay.frame(raster);
     click(center,3,0);
     assertTrue(commands.isEmpty());
     BufferedImage withMenu = render();
@@ -287,7 +287,7 @@ public class ReplayOverlayTest {
     assertEquals(0xff5d5447, withMenu.getRGB(menuX,menuY + 36));
     raster.header.putShort(6,(short) 1900);
     java.util.Arrays.fill(raster.rgb,0x446688);
-    replay.frame(raster.header.array(),raster);
+    replay.frame(raster);
     BufferedImage later = render();
     assertEquals(background,later.getRGB(menuX,menuY));
     assertEquals(0xff446688,later.getRGB(center.x,center.y - 1));
@@ -305,7 +305,7 @@ public class ReplayOverlayTest {
     raster.targets.npcs = java.util.Map.of(14707, new ReplayMenu.Npc("Doom of Mokhaiotl", 558));
     raster.targets.actor(14707, null, 10, 10);
     raster.dot(new float[] {354, 204, 1}, 8, 0xff00);
-    replay.frame(raster.header.array(), raster);
+    replay.frame(raster);
     render();
     Rectangle r = replay.getBounds();
     Point center = new Point(r.x + r.width / 2, r.y + r.height / 2);
@@ -328,7 +328,7 @@ public class ReplayOverlayTest {
     raster.header.put(frame(),0,12).put(4,(byte)0);
     raster.targets.actor(2042,"Zulrah",10,10);
     raster.dot(new float[]{354,204,1},8,0xff00);
-    replay.frame(raster.header.array(),raster);
+    replay.frame(raster);
     render();
     Rectangle r=replay.getBounds();
     click(new Point(r.x+r.width/2,r.y+r.height/2),3,0);

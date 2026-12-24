@@ -44,7 +44,7 @@ public class ChatClickTest {
       assets.ready();
     }
     public void open(int id, ReplayClip clip, boolean cached) { opened.set(clip); }
-    public void frame(byte[] data) { frame.countDown(); }
+    public void frame(ReplayRaster data) { frame.countDown(); }
     public void death() { sounds.incrementAndGet(); }
     public void end() {}
     public void notice(String notice) {}

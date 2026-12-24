@@ -28,7 +28,7 @@ public class ReplayBoundaryTest {
         assets.ready();
       }
       public void open(int id, ReplayClip clip, boolean cached) { scene = id; }
-      public void frame(byte[] pixels) {
+      public void frame(ReplayRaster pixels) {
         rendered.countDown();
         try {
           resume.await(10, TimeUnit.SECONDS);
