@@ -53,7 +53,7 @@ public class ReplayCastTest {
     clip.arena.observe(time, new ReplayArena.Snapshot(List.of(),List.of(),List.of(effects)));
   }
 
-  private static Flight flight(ReplayClip clip, ReplayCasts.Path path) {
+  private static Flight flight(ReplayClip clip, ReplayFlightIndex.Event path) {
     return new Flight(clip, path, null, new ReplayMotion(clip,false), new ReplayMotion(clip,true),
         new ReplayCrowdMotion(clip));
   }
@@ -387,7 +387,7 @@ public class ReplayCastTest {
     }
     var paths = ReplayCasts.recover(clip);
     assertEquals(2, paths.size());
-    assertEquals(25, paths.get(1).member);
+    assertEquals(25, paths.get(1).member());
     assertEquals(2600, paths.get(1).end);
     assertTrue(flight(clip, paths.get(1)).at(1200)[0] > flight(clip, paths.get(0)).at(600)[0]);
     clip.frames.get(clip.frameAt(2600)).state.hitPlayer = 26;
@@ -436,7 +436,7 @@ public class ReplayCastTest {
     after.actor.spots = new ReplayPrecision.Spot[]{new ReplayPrecision.Spot(SpotanimID.FIREWAVE_IMPACT, 0, 124)};
     var paths = ReplayCasts.recover(clip);
     assertEquals(2, paths.size());
-    assertEquals(25, paths.get(1).member);
+    assertEquals(25, paths.get(1).member());
     clip.crowd.frames.add(1, new ReplayCrowd.Frame(2000, new Member[0]));
     assertTrue(ReplayCasts.recover(clip).isEmpty());
   }
@@ -478,7 +478,7 @@ public class ReplayCastTest {
       crowd(clip,t,member(25,(t-1400)/10,t == 1900),member(30,0,false));
     var paths = ReplayCasts.recover(clip);
     assertEquals(1,paths.size());
-    assertEquals(25,paths.get(0).member);
+    assertEquals(25,paths.get(0).member());
     float[] finish = flight(clip,paths.get(0)).at(500);
     assertEquals(X - 1 + 114/128f - clip.origin.x + ReplayGround.RADIUS,finish[0],.001);
     assertEquals(128,finish[2],.001);

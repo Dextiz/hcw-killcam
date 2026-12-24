@@ -16,7 +16,6 @@ import se.sandr.killcam.CacheRequest.TerrainMap;
 import se.sandr.killcam.KillCamRuntime.ActorData;
 import se.sandr.killcam.KillCamRuntime.NpcData;
 import se.sandr.killcam.KillCamRuntime.OverheadData;
-import se.sandr.killcam.KillCamRuntime.ShotData;
 import se.sandr.killcam.ReplayClip.Frame;
 import se.sandr.killcam.ReplayClip.Location;
 import se.sandr.killcam.ReplayCrowd.Member;
@@ -49,7 +48,7 @@ final class ReplayScene {
   double brightness = ReplayRaster.DEFAULT_BRIGHTNESS;
   private final Map<Integer, Effect> effects = new LinkedHashMap<>();
   private final List<Flight> flights = new ArrayList<>();
-  private final List<ReplayCasts.Path> recovered;
+  private final List<ReplayFlightIndex.Event> flightEvents;
   private final int[] poseTimes;
   private final ReplayTween[][] crowdPoses;
   private final ReplayTween[] primaryPoses;
@@ -69,7 +68,9 @@ final class ReplayScene {
     player = new ReplayMotion(clip, false);
     opponent = new ReplayMotion(clip, true);
     crowdMotion = new ReplayCrowdMotion(clip);
-    recovered = ReplayCasts.recover(clip);
+    var flightIndex = new ReplayFlightIndex(clip);
+    flightEvents = flightIndex.events;
+    flightEvents.addAll(ReplayCasts.recover(clip, flightIndex));
     ground = new ReplayGround[clip.sceneChanges.size() + 1];
     Set<Integer> times = new TreeSet<>();
     for (int t = 0; t <= clip.duration; t += POSE_STEP) times.add(t);
@@ -80,19 +81,11 @@ final class ReplayScene {
     for (int i = 0; i < clip.frames.size(); i++) {
       var frame = clip.frames.get(i);
       lastHit[i + 1] = frame.state.hit == null ? lastHit[i] : i;
-      // Reserve each distinct effect before spending the budget on animation frames.
-      var shot = frame.state.shot;
-      if (shot != null && shot.id >= 0) addEffect(shot.id,0);
-    }
-    for (var shot : clip.crowd.shots) addEffect(shot.effect,0);
-    for (var cast : recovered) addEffect(cast.effect, 0);
-    for (Frame frame : clip.frames) {
       times.add(frame.time);
-      ShotData shot = frame.state.shot;
-      if (shot != null && shot.id >= 0) addEffect(shot.id, shot.duration);
     }
-    for (ReplayCrowd.Shot shot : clip.crowd.shots) addEffect(shot.effect, shot.duration);
-    for (var cast : recovered) addEffect(cast.effect, cast.end - cast.start);
+    // Reserve each distinct effect before spending the budget on animation frames.
+    for (var event : flightEvents) addEffect(event.effect, 0);
+    for (var event : flightEvents) addEffect(event.effect, event.duration());
     player.addPoseTimes(times);
     opponent.addPoseTimes(times);
     poseTimes = times.stream().mapToInt(Integer::intValue).toArray();
@@ -359,19 +352,10 @@ final class ReplayScene {
   void prepareFlights() {
     keyframes.resolve(meshes);
     flights.clear();
-    ReplayImpacts impacts = new ReplayImpacts(clip);
-    for (Frame frame : clip.frames) {
-      ShotData s = frame.state.shot;
-      if (s == null || s.id < 0 || frame.time + s.delay + s.duration <= 0
-          || frame.time + s.delay > clip.duration) continue;
-      flights.add(new Flight(clip, frame, player, opponent, ground[clip.sceneAt(frame.time)], impacts, crowdMotion));
-    }
-    for (ReplayCrowd.Shot shot : clip.crowd.shots) {
-      if (shot.time + shot.delay + shot.duration > 0 && shot.time + shot.delay <= clip.duration)
-        flights.add(new Flight(clip, shot, ground[clip.sceneAt(shot.time)], player, opponent, impacts, crowdMotion));
-    }
-    for (var cast : recovered)
-      flights.add(new Flight(clip, cast, ground[clip.sceneAt(cast.start)], player, opponent, crowdMotion));
+    ReplayImpacts.align(clip, flightEvents);
+    for (var event : flightEvents)
+      if (event.recovered() || event.overlaps(clip.duration))
+        flights.add(new Flight(clip, event, ground[event.scene], player, opponent, crowdMotion));
   }
 
   boolean hasPlayerModel() {

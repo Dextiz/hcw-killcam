@@ -77,7 +77,7 @@ public class ReplayPkTimingTest {
     assertEquals(90,clip.levels.at(10_100).current(0));
     var shot = clip.crowd.shots.get(0);
     assertEquals(target, shot.target);
-    assertEquals(600,new ReplayImpacts(clip).duration(shot,shot.time,shot.duration));
+    assertEquals(600,FlightFixture.aligned(clip, shot).playDuration());
   }
 
   @Test public void delayedAnnouncementKeepsEarlyCombatAndCorrectHitRecipients() throws Exception {

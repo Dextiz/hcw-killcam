@@ -6,10 +6,10 @@ import java.util.Set;
 import java.util.function.IntFunction;
 import se.sandr.killcam.KillCamRuntime.ActorData;
 import se.sandr.killcam.KillCamRuntime.NpcData;
-import se.sandr.killcam.KillCamRuntime.ShotData;
 import se.sandr.killcam.ReplayClip.Frame;
 import se.sandr.killcam.ReplayClip.Location;
-import se.sandr.killcam.ReplayCrowd.Shot;
+import se.sandr.killcam.ReplayFlightIndex.Event;
+import static se.sandr.killcam.ReplayFlightIndex.*;
 
 final class ReplayMotion {
   static final int EFFECT_STEP = 20;
@@ -202,86 +202,42 @@ final class ReplayMotion {
     private static final int WIDTH = 5;
     private final float[] samples;
 
-    Flight(ReplayClip clip, Frame frame, ReplayMotion player, ReplayMotion opponent,
-        ReplayGround ground, ReplayImpacts impacts, ReplayCrowdMotion crowd) {
-      ShotData shot = frame.state.shot;
-      scene = clip.sceneAt(frame.time);
-      spot = shot.id;
-      start = frame.time + shot.delay;
-      duration = impacts.duration(frame,start,shot.duration);
-      Location location = clip.location(scene);
-      float[] local = player.position(frame.time, frame.state.actor, location);
-      float[] other = {local[0] + shot.dx, local[1] + shot.dy};
-      NpcData npc = frame.state.npc;
-      int targetNpc = npc != null && Math.abs(npc.actor.x - frame.state.actor.x - shot.dx) <= 1
-          && Math.abs(npc.actor.y - frame.state.actor.y - shot.dy) <= 1 ? ReplayImpacts.identity(npc) : -2;
-      float[] source = actorAt(clip, shot.outgoing ? player : opponent, location, start, scene,
-          shot.outgoing ? -1 : targetNpc);
-      if (source == null) source = shot.outgoing ? local : other;
-      IntFunction<float[]> follow = age -> {
-        int time = start + age;
-        if (!shot.outgoing) return actorAt(clip, player, location, time, scene, -1);
-        float[] point = actorAt(clip, opponent, location, time, scene, targetNpc);
-        // The player can switch opponents while the first projectile is still airborne.
-        if (point == null && targetNpc >= 0 && npc.crowdKey >= 0)
-          return memberAt(clip, opponent, crowd, location, time, scene, npc.crowdKey);
-        return point;
-      };
-      float[] target = follow.apply(0);
-      if (target == null) target = shot.outgoing ? other : local;
-      int height = shot.outgoing ? ReplayCasts.fromHand(clip, player, start, scene, spot, source)
-          : ReplayTrident.launchHeight(spot);
-      samples = trajectory(source, target, follow, ground, duration, height, arrival(clip, target, follow, -1));
-    }
-
-    Flight(ReplayClip clip, ReplayCasts.Path cast, ReplayGround ground, ReplayMotion player,
+    Flight(ReplayClip clip, Event event, ReplayGround ground, ReplayMotion player,
         ReplayMotion opponent, ReplayCrowdMotion crowd) {
-      spot = cast.effect;
-      start = cast.start;
-      duration = cast.end - start;
-      scene = clip.sceneAt(start);
-      var location = clip.location(scene);
-      ActorData actor = clip.frames.get(clip.frameAt(start)).state.actor;
-      float[] source = player.position(Math.max(0, start), actor, location);
-      int height = ReplayCasts.fromHand(clip, player, start, scene, spot, source);
-      IntFunction<float[]> follow = age -> cast.member >= 0
-          ? memberAt(clip, opponent, crowd, location, start + age, scene, cast.member)
-          : actorAt(clip, opponent, location, start + age, scene, cast.npc);
-      samples = trajectory(source, follow.apply(0), follow, ground, duration, height, cast.impactHeight);
+      scene = event.scene;
+      spot = event.effect;
+      start = event.start;
+      duration = event.playDuration();
+      Location location = clip.location(scene);
+      float[] origin = event.anchor == null ? null : player.position(event.time, event.anchor, location);
+      // Preserve the original floating-point translation for absolute crowd tiles.
+      float[] source = event.anchor == null ? tile(event.fromX, event.fromY, location)
+          : new float[]{origin[0] + event.fromX, origin[1] + event.fromY};
+      float[] target = event.anchor == null ? tile(event.toX, event.toY, location)
+          : new float[]{origin[0] + event.toX, origin[1] + event.toY};
+      float[] caster = tracked(clip, player, opponent, crowd, location, start, scene, event.from);
+      if (caster != null) source = caster;
+      IntFunction<float[]> follow = age -> {
+        float[] point = tracked(clip, player, opponent, crowd, location, start + age, scene, event.to);
+        return point == null ? tracked(clip, player, opponent, crowd, location, start + age, scene, event.backup) : point;
+      };
+      float[] first = follow.apply(0);
+      if (first != null || event.recovered()) target = first;
+      int height = event.hand || caster != null && event.anchor == null
+          ? ReplayCasts.fromHand(clip, player, start, scene, spot, source) : ReplayTrident.launchHeight(spot);
+      samples = trajectory(source, target, follow, ground, duration, height, event.recovered() ? event.impactHeight
+          : arrival(clip, target, follow, event.anchor == null ? event.member() : -1));
     }
 
-    Flight(ReplayClip clip, Shot shot, ReplayGround ground, ReplayMotion player,
-        ReplayMotion opponent, ReplayImpacts impacts, ReplayCrowdMotion crowd) {
-      scene = clip.sceneAt(shot.time);
-      spot = shot.effect;
-      start = shot.time + shot.delay;
-      duration = impacts.duration(shot,start,shot.duration);
-      Location location = clip.location(scene);
-      float[] source = {shot.fromX - location.x + ReplayGround.RADIUS + .5f,
-          shot.fromY - location.y + ReplayGround.RADIUS + .5f};
-      float[] target = {shot.toX - location.x + ReplayGround.RADIUS + .5f,
-          shot.toY - location.y + ReplayGround.RADIUS + .5f};
-      IntFunction<float[]> follow = null;
-      if (shot.target == Shot.LOCAL)
-        follow = age -> actorAt(clip, player, location, start+age, scene, -1);
-      else if (shot.target >= 0)
-        follow = age -> memberAt(clip, opponent, crowd, location, start+age, scene, shot.target);
-      int height = ReplayTrident.launchHeight(spot);
-      if (shot.target >= 0 && !shot.npcShot) {
-        var state = clip.frames.get(clip.frameAt(shot.time)).state;
-        if (state.visible && state.actor.x == shot.fromX && state.actor.y == shot.fromY) {
-          float[] caster = actorAt(clip, player, location, start, scene, -1);
-          if (caster != null) {
-            source = caster;
-            height = ReplayCasts.fromHand(clip, player, start, scene, spot, source);
-          }
-        }
-      }
-      if (follow != null) {
-        float[] first = follow.apply(0);
-        if (first != null) target = first;
-      }
-      samples = trajectory(source, target, follow, ground, duration, height, arrival(clip, target, follow, shot.target));
+    private static float[] tile(int x, int y, Location location) {
+      return new float[]{x - location.x + ReplayGround.RADIUS + .5f, y - location.y + ReplayGround.RADIUS + .5f};
+    }
+
+    private static float[] tracked(ReplayClip clip, ReplayMotion player, ReplayMotion opponent, ReplayCrowdMotion crowd,
+        Location loc, int time, int scene, int ref) {
+      if (ref == NONE) return null;
+      return ref < LOCAL ? memberAt(clip, opponent, crowd, loc, time, scene, memberKey(ref))
+          : actorAt(clip, ref == LOCAL ? player : opponent, loc, time, scene, ref);
     }
 
     private int arrival(ReplayClip clip, float[] target, IntFunction<float[]> follow, int member) {

@@ -1,47 +1,23 @@
 package se.sandr.killcam;
 
 import java.util.ArrayList;
-import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.Map;
+import se.sandr.killcam.ReplayFlightIndex.Event;
 
 /** Align only unambiguous projectile/ordinary hitsplat pairs. Never invent damage or a new shot. */
 final class ReplayImpacts {
   private static final int WINDOW = 120; // six client cycles
-  private final Map<Object, Integer> ends = new IdentityHashMap<>();
-
-  private static final class Candidate {
-    final Object shot;
-    final int start, end, scene, npc;
-    int hits;
-    Candidate(Object shot, int start, int duration, int scene, int npc) {
-      this.shot = shot;
-      this.start = start;
-      end = start + duration;
-      this.scene = scene;
-      this.npc = npc;
-    }
-  }
-
   // Two NPCs of the same type can trade places. Prefer the actual instance or scene key.
   static int identity(KillCamRuntime.NpcData npc) {
     return npc.index >= 0 ? 65536 + npc.index : npc.crowdKey >= 0 ? 131072 + npc.crowdKey : npc.id;
   }
 
-  ReplayImpacts(ReplayClip clip) {
-    List<Candidate> arrivals = new ArrayList<>();
-    for (var frame : clip.frames) {
-      var shot = frame.state.shot;
-      if (shot == null || shot.id < 0) continue;
-      var npc = frame.state.npc;
-      if (shot.outgoing && (npc == null || Math.abs(npc.actor.x-frame.state.actor.x-shot.dx)>1
-          || Math.abs(npc.actor.y-frame.state.actor.y-shot.dy)>1)) continue;
-      arrivals.add(new Candidate(frame,frame.time+shot.delay,shot.duration,clip.sceneAt(frame.time),
-          shot.outgoing ? identity(npc) : -1));
+  static void align(ReplayClip clip, List<Event> events) {
+    List<Event> arrivals = new ArrayList<>();
+    for (Event event : events) {
+      event.aligned = event.impactCount = 0;
+      if (!event.recovered() && event.to != ReplayFlightIndex.NONE) arrivals.add(event);
     }
-    for (var shot : clip.crowd.shots) if (shot.target != ReplayCrowd.Shot.TILE)
-      arrivals.add(new Candidate(shot,shot.time+shot.delay,shot.duration,clip.sceneAt(shot.time),
-          shot.target == ReplayCrowd.Shot.LOCAL ? -1 : -2-shot.target));
     if (arrivals.isEmpty()) return;
     arrivals.sort(java.util.Comparator.comparingInt(c -> c.end));
     int first = 0;
@@ -55,22 +31,19 @@ final class ReplayImpacts {
           : ReplayClip.npcHit(hit) ? identity(frame.state.npc) : -1;
       int scene = clip.sceneAt(frame.time);
       while (first < arrivals.size() && arrivals.get(first).end < frame.time-WINDOW) first++;
-      Candidate match = null;
+      Event match = null;
       int count = 0;
       for (int i=first; i<arrivals.size(); i++) {
-        Candidate candidate = arrivals.get(i);
+        Event candidate = arrivals.get(i);
         if (candidate.end > frame.time+WINDOW) break;
-        if (candidate.scene != scene || target != candidate.npc || frame.time <= candidate.start
+        if (candidate.scene != scene || target != candidate.to || frame.time <= candidate.start
             || frame.time-candidate.start > 5000) continue;
         count++;
         match = candidate;
-        if (++candidate.hits > 1) ends.remove(candidate.shot);
+        if (++candidate.impactCount > 1) candidate.aligned = 0;
       }
-      if (count == 1 && match.hits == 1) ends.put(match.shot, frame.time);
+      if (count == 1 && match.impactCount == 1) match.aligned = frame.time - match.start;
     }
   }
 
-  int duration(Object shot, int start, int original) {
-    return ends.getOrDefault(shot, start + original) - start;
-  }
 }

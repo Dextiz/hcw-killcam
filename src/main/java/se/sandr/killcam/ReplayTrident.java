@@ -95,7 +95,7 @@ enum ReplayTrident {
 
   // At the clip boundary the caster can already have turned away. Only restore a tail
   // with the matching weapon, lingering cast and a new trident-specific impact on the same NPC.
-  ReplayCasts.Path inProgress(ReplayClip clip, Impact cast) {
+  ReplayFlightIndex.Event inProgress(ReplayClip clip, Impact cast) {
     var first = clip.frames.get(clip.frameAt(0));
     if (clip.availableFrom != 0 || first.state.npc == null || cast.frame < 4 || cast.frame > 18
         || first.look < 0 || first.look >= clip.looks.size()) return null;
@@ -114,7 +114,7 @@ enum ReplayTrident {
       for (var hit : frame.snapshot.impacts) {
         if (hit.id != impact || !ReplayCasts.at(hit, state.npc.actor)) continue;
         if (frame.time == 0 || hit.frame > 2) return null;
-        return new ReplayCasts.Path(-age, frame.time, cast, id, -1, impactHeight(hit.id, hit.height));
+        return ReplayFlightIndex.Event.cast(clip, -age, frame.time, cast, id, -1, impactHeight(hit.id, hit.height));
       }
     }
     return null;

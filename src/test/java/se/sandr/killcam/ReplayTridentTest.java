@@ -173,7 +173,7 @@ public class ReplayTridentTest {
     }
     var paths = ReplayCasts.recover(clip);
     assertEquals(1,paths.size());
-    assertEquals(25,paths.get(0).member);
+    assertEquals(25,paths.get(0).member());
     var shot = new ReplayCrowd.Shot(3900,ORB,0,900,X,Y+4,X-4,Y).tracking(25);
     clip.crowd.shots.add(shot);
     assertTrue(ReplayCasts.recover(clip).isEmpty());
