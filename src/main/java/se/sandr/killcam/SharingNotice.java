@@ -63,14 +63,6 @@ final class SharingNotice {
       this(content(initial, live), choices(initial, live), Style.SHARE, INFORMATION_MESSAGE);
     }
 
-    static Prompt withHighlights(boolean askToShare) {
-      ReleaseHighlights news = new ReleaseHighlights();
-      if (!askToShare) return new Prompt(new Object[]{news}, new String[]{"Got it"},
-          Style.SHARE, PLAIN_MESSAGE);
-      news.setBorder(BorderFactory.createEmptyBorder(0, 0, 12, 0));
-      return new Prompt(content(true, true, news), choices(true, true), Style.SHARE, PLAIN_MESSAGE);
-    }
-
     static Prompt viewerOnly() {
       return new Prompt(new Object[]{INTRO
           + "<b>Watch replays without automatic uploads.</b><br>"
@@ -110,10 +102,6 @@ final class SharingNotice {
   }
 
   static Object[] content(boolean initial, boolean live) {
-    return content(initial, live, null);
-  }
-
-  private static Object[] content(boolean initial, boolean live, ReleaseHighlights news) {
     String summary = live
         ? "<b>Auto-share ONLY</b> your hardcore deaths and HCW kills.<br>"
             + "Up to 14s of game data, no video. Public up to <b>7 days</b>.<br>"
@@ -150,7 +138,6 @@ final class SharingNotice {
       JToggleButton expand = new JToggleButton("What's shared?");
       expand.addActionListener(event -> {
         boolean open = expand.isSelected();
-        if (news != null) news.setVisible(!open);
         more.setVisible(open);
         expand.setText(open ? "Hide details" : "What's shared?");
         // The option pane caches its message size. Recalculate before packing the dialog.
@@ -169,6 +156,6 @@ final class SharingNotice {
     learn.addActionListener(event -> LinkBrowser.browse(GUIDE));
     links.add(learn);
     String notice = INTRO + summary + END;
-    return news == null ? new Object[]{notice, links, more} : new Object[]{news, notice, links, more};
+    return new Object[]{notice, links, more};
   }
 }

@@ -303,11 +303,6 @@ final class KillCamRuntime {
       if (LIVE_RELAY != null) {
         history.offerModes(() -> chooseFromHistory(worker, ReplayMode.SHARE),
             () -> chooseFromHistory(worker, ReplayMode.VIEWER_ONLY));
-        // Existing viewers and sharers should not be interrupted when the game starts.
-        history.onOpen(() -> {
-          if (worker == engine && claimHighlights())
-            Prompt.withHighlights(false).show(client.getCanvas(), KillCamPlugin.NAME);
-        });
       }
       if (preview != null)
         preview.panel(history, () -> playFromHistory(worker, revision -> worker.playDemo(ReplayDemo.first(), revision)));
@@ -449,16 +444,9 @@ final class KillCamRuntime {
     else invokeLater(() -> askModeConsent(viewer, change, choice));
   }
 
-  private boolean claimHighlights() {
-    if (LIVE_RELAY == null || flag(ReleaseHighlights.SEEN_KEY)) return false;
-    save(ReleaseHighlights.SEEN_KEY, true);
-    return true;
-  }
-
   private void askInitialSharingConsent(ReplayWindow viewer, long change) {
     if (!currentModeChange(viewer, change)) return;
-    Prompt prompt = claimHighlights() ? Prompt.withHighlights(true)
-        : new Prompt(true, LIVE_RELAY != null);
+    Prompt prompt = new Prompt(true, LIVE_RELAY != null);
     boolean accepted = prompt.show(client.getCanvas(), SHARING_TITLE);
     // Closing the window is not consent. The settings remain available in local mode.
     completeModeChange(viewer, change, accepted ? ReplayMode.SHARE : ReplayMode.LOCAL);

@@ -101,7 +101,6 @@ final class ReplayHistoryPanel extends PluginPanel {
   private boolean busy;
   private boolean reloadSaved;
   private String message;
-  private Runnable onOpen;
 
   ReplayHistoryPanel(ReplayEngine replays, FavoriteReplays favorites, DownloadedReplays downloads,
       Function<Entry, CompletableFuture<Boolean>> archiveFilter,
@@ -245,8 +244,6 @@ final class ReplayHistoryPanel extends PluginPanel {
     modeChoices.add(hint(detail, Color.LIGHT_GRAY));
   }
 
-  void onOpen(Runnable action) { onOpen = action; }
-
   @Override public void onActivate() {
     if (closed) return;
     active = true;
@@ -255,9 +252,6 @@ final class ReplayHistoryPanel extends PluginPanel {
     showArchive();
     files.execute(this::loadDownloads);
     if (!busy) updateFavorites(() -> {});
-    if (onOpen != null) invokeLater(() -> {
-      if (!closed && isShowing()) onOpen.run();
-    });
   }
 
   @Override public void onDeactivate() {
