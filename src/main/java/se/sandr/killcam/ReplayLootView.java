@@ -90,10 +90,7 @@ final class ReplayLootView {
           continue;
         }
         m.label.setBounds(x, y - 10, w + 2, 12);
-        g.setColor(Color.BLACK);
-        g.drawString(label, x + 1, y + 1);
-        g.setColor(Color.WHITE);
-        g.drawString(label, x, y);
+        ReplayProfileCard.draw(g, label, x, y, Color.WHITE);
         baseline = y - 12;
         occupied[placed++] = m.label;
       }

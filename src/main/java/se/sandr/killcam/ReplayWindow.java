@@ -106,7 +106,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
   private int pressedButton, blockedButtons, blockedClicks, clickedButton, clickedSceneId;
   private boolean moved;
   private int sceneId, time, duration, availableFrom, replayArea;
-  private boolean fixed, open, closed, playing, hideHelp, helpOpen;
+  private boolean fixed, open, closed, playing, helpOpen;
   private String title = TITLE, playerName, bankValue;
   private ReplayStats displayedProfile;
   private ReplayItemPanel itemPanel;
@@ -144,7 +144,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     bounds.setBounds(next);
     if (bounds.isEmpty()) return null;
     if (layout == null || layout.width != bounds.width || layout.height != bounds.height) {
-      layout = new Layout(bounds.width, bounds.height, hideHelp);
+      layout = new Layout(bounds.width, bounds.height);
     }
     // OverlayRenderer translates to its previous reported location before calling render.
     Graphics2D g = (Graphics2D) graphics.create();
@@ -205,7 +205,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     caption.drawString(title, 8, 3 + metrics.getAscent());
     caption.dispose();
     paintButton(g, layout.close, "×", 26f);
-    if (!hideHelp) paintButton(g, layout.help, "?", 16f);
+    paintButton(g, layout.help, "?", 16f);
     return header.y + header.height;
   }
 
@@ -598,16 +598,6 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
   synchronized void setFixed(boolean fixed) { this.fixed = fixed; }
   synchronized void setReplayArea(int area) { replayArea = area; }
 
-  synchronized void setHelpHidden(boolean hidden) {
-    if (hidden == hideHelp) return;
-    hideHelp = hidden;
-    if (layout != null) layout = new Layout(layout.width, layout.height, hidden);
-    if (hidden) {
-      helpOpen = false;
-      guideBounds.setBounds(0, 0, 0, 0);
-    }
-  }
-
   synchronized void open(int id, ReplayClip clip) {
     if (closed) return;
     end();
@@ -774,12 +764,12 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     final int width, height, headerWidth;
     final Rectangle close, help, grip, controls, play, timeline;
 
-    Layout(int width, int height, boolean hideHelp) {
+    Layout(int width, int height) {
       this.width = width;
       this.height = height;
       int contentWidth = max(0, width - 4), contentHeight = max(0, height - 4);
       int button = min(42, min(contentWidth, contentHeight));
-      int helpWidth = hideHelp ? 0 : min(26, contentWidth - button);
+      int helpWidth = min(26, contentWidth - button);
       headerWidth = contentWidth - button - helpWidth;
       close = new Rectangle(width - 2 - button, 2, button, button);
       help = new Rectangle(close.x - helpWidth, 2, helpWidth, button);

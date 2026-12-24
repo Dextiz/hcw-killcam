@@ -125,7 +125,7 @@ public class ReplayOverlayTest {
     assertEquals(List.of('p', 't', 'x'), commands);
   }
 
-  @Test public void drawsTheHelpPanelIntoTheSameFrameAndHidesItFromTheSetting() {
+  @Test public void drawsTheHelpPanelIntoTheSameFrameAndClosesItWithTheHelpButton() {
     open();
     replay.frame(frame());
     render();
@@ -135,7 +135,7 @@ public class ReplayOverlayTest {
     int before = render().getRGB(x, y);
     click(help, 1, 0);
     assertNotEquals(before, render().getRGB(x, y));
-    replay.setHelpHidden(true);
+    click(help, 1, 0);
     assertEquals(before, render().getRGB(x, y));
     assertTrue(commands.isEmpty());
   }

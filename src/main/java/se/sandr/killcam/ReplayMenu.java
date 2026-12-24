@@ -154,12 +154,11 @@ final class ReplayMenu {
       return x + image.getWidth() - 1;
     }
     // RuneLite's bundled font also works in previews and while the game cache is loading.
-    if (shadow) {
-      g.setColor(Color.BLACK);
-      g.drawString(part, x + 1, baseline + 3);
+    if (shadow) ReplayProfileCard.draw(g, part, x, baseline + 2, color);
+    else {
+      g.setColor(color);
+      g.drawString(part, x, baseline + 2);
     }
-    g.setColor(color);
-    g.drawString(part, x, baseline + 2);
     return x + g.getFontMetrics().stringWidth(part);
   }
 }
