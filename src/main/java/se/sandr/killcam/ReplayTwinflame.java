@@ -7,7 +7,7 @@ import net.runelite.api.gameval.ItemID;
 import net.runelite.api.kit.KitType;
 import se.sandr.killcam.ReplayFlightIndex.Event;
 
-/** Recover a missing Twinflame echo from the caster's gear and the target's recorded hit pair. */
+/** Recover Twinflame echo from caster gear and recorded hit pair. */
 final class ReplayTwinflame {
   private ReplayTwinflame() {}
 
@@ -16,7 +16,7 @@ final class ReplayTwinflame {
   private static final int IMPACT_WINDOW = 360;
   private static final int SHOT_WINDOW = 240;
 
-  // Called only for a recognised casting effect at release, never the outfit at death.
+  // Recognised cast at release only, never death outfit.
   static boolean equipped(ReplayClip clip, ReplayClip.Frame release) {
     if (release.look < 0 || release.look >= clip.looks.size()) return false;
     int[] slots = clip.looks.get(release.look).slots;
@@ -30,7 +30,7 @@ final class ReplayTwinflame {
       if (!observed) paths.add(path);
       return;
     }
-    // Both missiles leave the same cast. The second travels longer, even for a zero hit.
+    // Shared cast; second missile travels longer even on zero hits.
     int recordedIndex = -1;
     if (observed) {
       int arrival = recordedArrival(clip, index, path);
@@ -46,8 +46,7 @@ final class ReplayTwinflame {
     }
   }
 
-  // The target may show just one impact graphic between the two hitsplats. Use actual
-  // hitsplat times, not a synthetic damage event or a fixed delay after the graphic.
+  // One graphic may cover two hits; use actual hitsplat times, not synthetic damage or fixed graphic delay.
   private static int[] hits(ReplayClip clip, Event path) {
     int[] pair = null;
     int previous = 0, amount = -1;
@@ -86,8 +85,7 @@ final class ReplayTwinflame {
     return true;
   }
 
-  // With partial recordings fill a gap only if exactly one shot is accounted for
-  // on this target at the other hit. Never stack estimates on uncertain raw shots.
+  // Partial recordings: fill gap only with exactly one known shot on same target at other hit; no stacking on uncertain shots.
   private static int recordedArrival(ReplayClip clip, ReplayFlightIndex index, Event path) {
     int arrival = -1;
     var caster = clip.frames.get(clip.frameAt(path.start)).state;

@@ -15,7 +15,7 @@ import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 
-/** Optional event-time boss ranking. Playback and manual uploads never invoke this service. */
+/** Optional boss rank at event time; never queried by playback/manual upload. */
 final class ReplayHiscores {
   private static final HttpUrl ENDPOINT = HttpUrl.get("https://hcw.sandr.se/api/killcam/hiscores");
   private static final long MAX_RESPONSE = 128 * 1024;
@@ -60,7 +60,7 @@ final class ReplayHiscores {
       if (skill != null && skill.getType() == HiscoreSkillType.BOSS && row.score > 0 && row.score <= Integer.MAX_VALUE)
         entries.put(skill, row);
     }
-    // EnumMap keeps the original deterministic skill ordering for ties, including repeated rows.
+    // EnumMap preserves skill tie order, including repeated rows.
     Row overall = entries.get(HiscoreSkill.OVERALL), highest = null, best = null;
     HiscoreSkill skill = null, boss = null;
     for (var entry : entries.entrySet()) {

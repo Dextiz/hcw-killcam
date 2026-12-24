@@ -24,7 +24,6 @@ import se.sandr.killcam.ReplayArena.Impact;
 import se.sandr.killcam.ReplayArena.Snapshot;
 import se.sandr.killcam.ReplayArena.Tornado;
 
-/** Samples visible hazards and spot animations from the recording client. */
 final class ReplayArenaCapture {
   private static final int RANGE = 16;
   private Scene scene;

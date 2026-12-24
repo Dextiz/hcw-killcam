@@ -13,7 +13,7 @@ import okhttp3.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** Publishes one compact record and long-polls for new records from other players. */
+/** Publishes a replay and long-polls for others. */
 final class ReplayRelay implements AutoCloseable {
   private static final Logger LOG = LoggerFactory.getLogger(ReplayRelay.class);
   private static final MediaType EVENTS = MediaType.parse("application/octet-stream");
@@ -28,7 +28,7 @@ final class ReplayRelay implements AutoCloseable {
   private final OkHttpClient http, reads;
   private final HttpUrl endpoint;
   final ReplayArchiveClient archive;
-  // Keep the original arrival order and times while decoding is paused.
+  // Preserve arrival order and times during decode pause.
   private static final int MAX_PACKETS = 64;
   private static final int MAX_BROADCASTS = 128;
   private final Deque<Event> events = new ArrayDeque<>();
@@ -105,7 +105,7 @@ final class ReplayRelay implements AutoCloseable {
     if (closed || eligible == (publisher != null)) return;
     if (publisher != null) publisher.clear();
     publisher = eligible ? new HcwNoticePublisher(http, endpoint) : null;
-    // Keep the replay cursor, but invalidate any late response for the old world or mode.
+    // Preserve cursor; discard late responses for old world/mode.
     cancelPoll();
   }
 
@@ -117,7 +117,7 @@ final class ReplayRelay implements AutoCloseable {
     if (enabled == notices) return;
     notices = enabled;
     if (!enabled) events.removeIf(event -> event.notice != null);
-    // Keep the replay cursor and queued packets while renegotiating this one header.
+    // Preserve cursor and queue during header renegotiation.
     cancelPoll();
   }
 
@@ -170,7 +170,7 @@ final class ReplayRelay implements AutoCloseable {
     this.http = ReplayNetwork.direct(http)
         .readTimeout(25, TimeUnit.SECONDS).retryOnConnectionFailure(false).build();
     this.endpoint = endpoint;
-    // Allow OkHttp to replace a stale pooled connection only for idempotent reads.
+    // OkHttp stale-pool retries: idempotent reads only.
     reads = this.http.newBuilder().retryOnConnectionFailure(true).build();
     archive = new ReplayArchiveClient(reads, endpoint);
     loopback = "127.0.0.1".equals(endpoint.host());
@@ -183,7 +183,7 @@ final class ReplayRelay implements AutoCloseable {
         .header(RICH, "1").header(ITEMS, "1").header(ReplayNames.HEADER, ReplayNames.WEEK)
         .header(MAX_PAYLOAD, Integer.toString(ReplayCodec.STANDARD_LIMIT))
         .header(ReplayCodec.BATTLE_HEADER, Integer.toString(ReplayCodec.LIMIT));
-    // The local JDK relay can close a socket after replying, before OkHttp detects it in its pool.
+    // JDK relay may close a replied socket before OkHttp notices.
     if ("127.0.0.1".equals(url.host())) request.header("Connection", "close");
     return request;
   }
@@ -238,7 +238,7 @@ final class ReplayRelay implements AutoCloseable {
       bytes = body.byteStream().readNBytes(limit + 1);
       if (!announcement && (bytes.length == 0 || bytes.length > limit)) throw new IOException("Invalid relay payload");
     } else if (status != 204) throw new IOException("Unexpected replay response");
-    // Parsing takes place outside the session lock; only the current subscription can publish state.
+    // Parse outside session lock; only current subscription publishes.
     synchronized (this) {
       if (!active(call)) return;
       if (announcement && bytes != null) {

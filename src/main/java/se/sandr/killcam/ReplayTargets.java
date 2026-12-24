@@ -3,7 +3,7 @@ package se.sandr.killcam;
 import java.util.Arrays;
 import java.util.Map;
 
-/** Reused with the rendered frame. Pixel 0 is scenery, the rest index the current actors. */
+/** Frame target map: pixel 0 = scenery; others index actors. */
 final class ReplayTargets {
   private static final int CAP = ReplayCrowd.ACTOR_LIMIT + 6; // background, player, opponent and three Olm parts
   final byte[] pixels = new byte[ReplayWindow.WIDTH * ReplayWindow.HEIGHT];
@@ -48,7 +48,7 @@ final class ReplayTargets {
     if (!clip.publicTrack && !clip.fromRelay)
       return clip.names.get(key);
     if (clip.publicTrack && clip.sharedNames.get(key) != null) return clip.sharedNames.get(key);
-    // Older clients reserve slot zero for the observed opponent.
+    // Legacy slot 0 = observed opponent.
     if (!clip.publicTrack || key != 0) return null;
     return clip.pkVictim != null ? clip.pkVictim : clip.broadcastOpponent;
   }

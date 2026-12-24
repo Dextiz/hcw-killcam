@@ -1,6 +1,6 @@
 package se.sandr.killcam;
 
-/** Correlates one character's HCW loss signals on the client thread, in either order. */
+/** Correlate one character's HCW loss signals in either order (client thread). */
 final class DeathConfirmation {
   enum Signal { DEATH, CHOICE, ANNOUNCEMENT }
 
@@ -33,8 +33,8 @@ final class DeathConfirmation {
     return this.world == world && marker >= 0 && !confirmed && now - marker <= ReplayRecorder.CONFIRM_WINDOW;
   }
 
-  // A scene transition can unload the player between the fatal hit and the game's notice.
-  // Never start a new capture from the name on an announcement.
+  // Scene transitions may unload players between fatal hit and notice.
+  // Never capture based on announcement names.
   boolean duringLoad(int world, Signal signal, String announcedPlayer, long now) {
     if (!active(now) || this.world != world) return false;
     if (signal == Signal.CHOICE) choice = now;
@@ -43,7 +43,7 @@ final class DeathConfirmation {
     return true;
   }
 
-  // Use observed HP, never the zero forced into a replay's death frame.
+  // Use observed HP, not synthetic replay death-frame zero.
   void health(String name, int world, int hp) {
     if (marker < 0 || confirmed || recovered || !matches(name, world)) return;
     if (hp == 0) sawZero = true;
@@ -55,8 +55,7 @@ final class DeathConfirmation {
   }
 
   void signal(String name, int world, Signal signal, long now, boolean canStartNextLife) {
-    // ActorDeath and game chat may straddle the end of the post-roll. Keep a
-    // corroborated marker even if the worker has not yet admitted its confirmation.
+    // ActorDeath/chat may straddle post-roll; retain corroborated markers pending worker confirmation.
     boolean nextDeath = signal == Signal.DEATH && canStartNextLife && recovered
         && !confirmed && now - marker > ReplayClip.AFTER && ready(now) < 0;
     if (!matches(name, world) || nextDeath || marker >= 0 && now - marker > ReplayRecorder.CONFIRM_WINDOW) {
@@ -73,7 +72,7 @@ final class DeathConfirmation {
   }
 
   boolean needsMarker(long now) {
-    // Choice and an exact self announcement together cover a missing ActorDeath.
+    // Choice + exact self announcement covers missing ActorDeath.
     return marker < 0 && (recent(death, now) || recent(choice, now) && recent(announcement, now));
   }
 

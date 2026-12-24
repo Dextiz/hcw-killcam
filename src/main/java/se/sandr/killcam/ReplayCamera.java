@@ -10,7 +10,7 @@ import java.util.UUID;
 import java.util.function.Consumer;
 import net.runelite.client.ui.FontManager;
 
-/** Transparent when idle. Pulses only on frames the game already draws. */
+/** Transparent when idle; pulses only on game frames. */
 final class ReplayCamera {
   private static final int SIZE = ReplayItemPanel.TAB_SIZE;
   private static final Color LAMP_OFF = new Color(0x563325);
@@ -57,7 +57,7 @@ final class ReplayCamera {
   boolean visible() { return visible(inbox.count()); }
   boolean contains(Point p) { return visible() && area.contains(p); }
 
-  // Decide on press so releasing Alt before the mouse can never play or dismiss a replay.
+  // Decide on press: early Alt release must not play/dismiss.
   void press(Point pointer, boolean alt) {
     pressed = inbox.first();
     grab = alt ? new Point(pointer.x - area.x, pointer.y - area.y) : null;
@@ -105,13 +105,13 @@ final class ReplayCamera {
       x = Math.max(6,Math.min(width-SIZE-6,replay.x+replay.width-118));
       y = replay.y+5;
     }
-    // An undersized canvas only changes what is drawn, never the saved position.
+    // Small canvas changes rendering, not saved position.
     x = clamp(x,width);
     y = clamp(y,canvas.height);
     area.setBounds(x,y,SIZE,SIZE);
     boolean hover = pointer != null && area.contains(pointer);
     ReplayItemPanel.tab(g,area,ICON,grab != null || hover && pressed != null,hover,"");
-    // Placement alone never creates a notice. Light up only for actual unread replays.
+    // Light only for unread replays, never placement.
     if (count == 0) g.setColor(LAMP_OFF);
     else {
       double phase = Math.cos((System.nanoTime()%2500000000L)*(2*Math.PI/2500000000L));

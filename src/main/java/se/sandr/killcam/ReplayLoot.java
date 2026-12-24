@@ -10,7 +10,7 @@ import java.util.Map;
 import java.util.zip.Deflater;
 import lombok.AllArgsConstructor;
 
-/** One interval per visible tile/item/quantity, in the coordinates of the current replay scene. */
+/** Visible tile/item/quantity intervals in replay-scene coordinates. */
 final class ReplayLoot {
   static final int RADIUS = 20, SIDE = RADIUS * 2 + 1, MAX = 4096;
   private static final int STRIDE = 14;
@@ -38,7 +38,7 @@ final class ReplayLoot {
     }
   }
 
-  /** Construct on the worker once the death tile and all respawns are known. */
+  /** Worker builds track after death tile and all respawns are known. */
   static final class Recorder {
     private List<Stack> last = List.of();
     private ReplayClip.Location previous;
@@ -74,8 +74,7 @@ final class ReplayLoot {
     drops.sort(Comparator.comparingInt(Drop::distance).thenComparingInt(d -> d.tile));
   }
 
-  // Optional data never displaces a death. If the track is unusually dense keep the nearest
-  // complete tiles. Every interval carries its own end, including when a stack was removed.
+  // Never displace death for optional loot; dense tracks keep nearest complete tiles. Every interval carries its end, including removals.
   byte[] encode(int room) {
     if (room < STRIDE + 4 || drops.isEmpty() || drops.size() > MAX) return EMPTY;
     ByteBuffer raw = ByteBuffer.allocate(STRIDE * drops.size());
@@ -95,7 +94,7 @@ final class ReplayLoot {
         if (n + 4 <= room)
           return ByteBuffer.allocate(n + 4).putShort((short)count).putShort((short)n)
               .put(compressed ? packed : raw.array(), 0, n).array();
-        // Limit compression retries even for data which compresses irregularly.
+        // Bound compression retries despite irregular compression.
         int next = Math.min(count * (room - 4) / n, count * 15 / 16);
         while (next > 0 && drops.get(next - 1).tile == drops.get(next).tile) next--;
         count = next;

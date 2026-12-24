@@ -6,7 +6,7 @@ import java.util.List;
 import java.util.Map;
 import lombok.AllArgsConstructor;
 
-/** Resolve short, forward-only gaps against the cache after all recorded poses have priority. */
+/** Fill short forward gaps from cache after prioritizing recorded poses. */
 final class ReplayKeyframes {
   private static final int LIMIT = 96;
   private final List<Gap> gaps = new ArrayList<>();
@@ -23,7 +23,7 @@ final class ReplayKeyframes {
     extra.clear();
     Map<Integer, CacheRequest.Pose> poses = new HashMap<>();
     for (var p : request.poses) {
-      // The legacy main track is already advanced by the client's AnimationController.
+      // Legacy main track advances via AnimationController.
       if (!p.observed && p.id < ReplayScene.CROWD_MESH_START) continue;
       poses.put(p.id, p);
       known.putIfAbsent(key(p, p.frame), p);
@@ -94,7 +94,7 @@ final class ReplayKeyframes {
         if (!base.compatible(meshes.get(p.id))) return;
         total += p.cycles;
       }
-      // Normalize native frame lengths to the two observed timestamps, without shifting a hit.
+      // Fit native frame lengths to observed times; preserve hit timing.
       ReplayTween current = new ReplayTween(start.mesh, start.time);
       ReplayTween first = current;
       int elapsed = 0;

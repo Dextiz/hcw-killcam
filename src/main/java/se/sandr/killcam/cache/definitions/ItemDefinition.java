@@ -25,7 +25,7 @@
 package se.sandr.killcam.cache.definitions;
 
 
-/** Cache fields needed for worn equipment and ground piles. */
+/** Worn equipment and ground-pile cache fields. */
 public class ItemDefinition
 {
 	public int resizeX = 128, resizeY = 128, resizeZ = 128;

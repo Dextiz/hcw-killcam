@@ -5,8 +5,7 @@ import java.util.Set;
 import se.sandr.killcam.ReplayArena.Prop;
 import se.sandr.killcam.ReplayArena.PropKey;
 
-/** Old instance captures could use the server's next chunk instead of the rendered one.
- * Correct only simple maps corroborated by the receiving client's own scenery. */
+/** Legacy captures could use the server chunk, not rendered chunk. Correct only simple maps corroborated by local scenery. */
 final class ReplayInstanceAlignment {
   private ReplayInstanceAlignment() {}
 
@@ -25,7 +24,7 @@ final class ReplayInstanceAlignment {
     return true;
   }
 
-  // A runner can be on the other side of a boundary only close to the edge of a chunk.
+  // Chunk mismatch while running occurs only near an edge.
   private static int shift(int tile) {
     int local = tile & 7;
     return local <= 1 ? 8 : local >= 6 ? -8 : 0;
@@ -62,7 +61,7 @@ final class ReplayInstanceAlignment {
       }
     }
     if (matched.size() < 3 || !spreadX || !spreadY) return;
-    // Keep the correction local to this prepared map and its already loaded cache region.
+    // Correction stays within this map and loaded cache region.
     for (int[] tile : map.tiles) {
       if (tile != null && (((tile[0] + moveX) >> 6) != (tile[0] >> 6)
           || ((tile[1] + moveY) >> 6) != (tile[1] >> 6))) return;

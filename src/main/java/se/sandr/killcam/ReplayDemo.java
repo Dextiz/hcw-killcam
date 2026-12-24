@@ -4,7 +4,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import lombok.RequiredArgsConstructor;
 
-/** Bundled event replays available without a recorded death. */
 @RequiredArgsConstructor
 enum ReplayDemo {
   GAUNTLET("gauntlet", "Demo CG"),
@@ -34,7 +33,7 @@ enum ReplayDemo {
     try (InputStream input = ReplayDemo.class.getResourceAsStream(command + "-demo.hcw")) {
       if (input == null) throw new IOException("Bundled replay is missing: " + command);
       ReplayClip clip = ReplayCodec.decode(input.readNBytes(ReplayCodec.LOCAL_LIMIT + 1));
-      // The bundled demo can use the current cache. Live replays remain tied to their own revision.
+      // Demo may use current cache; live replays use their own revision.
       clip.revision = cacheRevision;
       clip.test = true;
       return clip;

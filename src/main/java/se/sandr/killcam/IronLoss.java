@@ -3,7 +3,7 @@ package se.sandr.killcam;
 import java.util.Locale;
 import net.runelite.api.vars.AccountType;
 
-/** Binds a loss to the local player, never to a change in a teammate's life counter alone. */
+/** Bind loss to local player, never teammate life-counter changes alone. */
 final class IronLoss {
   private String owner;
   private int world, kind, before;

@@ -5,7 +5,7 @@ import net.runelite.api.gameval.ItemID;
 import net.runelite.api.gameval.SpotanimID;
 import se.sandr.killcam.ReplayArena.Impact;
 
-/** A trident's cast, projectile and impact are not necessarily consecutive spot animations. */
+/** Trident cast/travel/impact IDs need not be consecutive. */
 enum ReplayTrident {
   SEAS(SpotanimID.SLAYER_TOTS_CASTING, SpotanimID.SLAYER_TOTS_PROJECTILE, SpotanimID.SLAYER_TOTS_IMPACT),
   SWAMP(SpotanimID.TOXIC_TOTS_CASTING, SpotanimID.TOXIC_TOTS_PROJECTILE, SpotanimID.TOXIC_TOTS_IMPACT),
@@ -16,7 +16,7 @@ enum ReplayTrident {
 
   final int cast, travel, impact;
   private static final ReplayTrident[] TYPES = values();
-  // All four travel effects loop eight poses, each lasting five client cycles.
+  // Four travel FX: eight poses, five cycles each.
   static final int POSE_MS = 100, LOOP_MS = 8 * POSE_MS;
 
   ReplayTrident(int cast, int travel, int impact) {
@@ -45,7 +45,7 @@ enum ReplayTrident {
     return effect == SpotanimID.FAILEDSPELL_IMPACT ? height : height + 144;
   }
 
-  // A recorded flight owns its timing. Only adjust the orb's centre to a nearby impact on its target.
+  // Preserve recorded timing; adjust centre only to nearby target impact.
   static int arrivalHeight(ReplayClip clip, int effect, int scene, int time, float[] target, int member) {
     ReplayTrident type = travelling(effect);
     if (type == null) return 90;
@@ -96,8 +96,7 @@ enum ReplayTrident {
     }
   }
 
-  // At the clip boundary the caster can already have turned away. Only restore a tail
-  // with the matching weapon, lingering cast and a new trident-specific impact on the same NPC.
+  // Boundary caster may turn away; restore tail only with matching weapon, lingering cast and fresh trident impact on same NPC.
   ReplayFlightIndex.Event inProgress(ReplayClip clip, Impact cast) {
     var first = clip.frames.get(clip.frameAt(0));
     if (clip.availableFrom != 0 || first.state.npc == null || cast.frame < 4 || cast.frame > 18
@@ -107,7 +106,7 @@ enum ReplayTrident {
     if (Math.hypot(target.x - actor.x, target.y - actor.y) > 16) return null;
     int[] slots = clip.looks.get(first.look).slots;
     if (slots.length <= 3 || !equipped(slots[3] - PlayerComposition.ITEM_OFFSET)) return null;
-    // Sequence 5460 holds frame 0 for 15 cycles and then advances every 5 cycles.
+    // Sequence 5460: 15 cycles at frame 0, then 5 per frame.
     int age = (cast.frame - 3) * 100;
     int id = ReplayImpacts.identity(first.state.npc);
     for (var frame : clip.arena.frames) {
@@ -123,8 +122,7 @@ enum ReplayTrident {
     return null;
   }
 
-  // The travelling sphere's centre is about (-10,-188,-16) in model space.
-  // Undo the rotated offset once per draw so pitch cannot swing the orb away from its path.
+  // Sphere centre ~(-10,-188,-16) in model space; undo rotated offset each draw to keep path independent of pitch.
   static void alignMesh(float[] pose) {
     double yaw = pose[3] * ReplayMotion.ANGLE, pitch = pose[4];
     double sin = Math.sin(yaw), cos = Math.cos(yaw);

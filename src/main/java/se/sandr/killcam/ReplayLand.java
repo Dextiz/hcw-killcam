@@ -6,7 +6,7 @@ import se.sandr.killcam.cache.definitions.*;
 import se.sandr.killcam.cache.definitions.loaders.*;
 import se.sandr.killcam.cache.region.*;
 
-/** Rebuild the recorded map window from JS5 map groups on the receiving client. */
+/** Rebuild recorded map window from local JS5 map groups. */
 final class ReplayLand {
   private static final int SIZE = ReplayGround.SIDE;
   final SceneModels bank;
@@ -58,7 +58,7 @@ final class ReplayLand {
     if (maps == null) return null;
     int[] files = maps.getFileIds(id);
     if (files == null || Arrays.binarySearch(files, 0) < 0) {
-      // This square is empty. Distinguish it from a cache group that is still loading.
+      // Empty square, not a pending cache load.
       regions.put(id, null);
       return null;
     }
@@ -94,7 +94,7 @@ final class ReplayLand {
 
   enum Progress { YIELD, WAIT, READY }
 
-  // Keep the cursor between client ticks. Only a genuine cache miss needs a delayed retry.
+  // Resume next tick; delay retries only for cache misses.
   Progress prepare(long deadline) {
     if (regionIds == null) {
       Set<Integer> ids = new HashSet<>();
@@ -123,8 +123,7 @@ final class ReplayLand {
         Region region = region(t[0], t[1]);
         if (region == null) continue;
         int x = t[0] & 63, y = t[1] & 63, plane = t[2];
-        // Bridge flags belong to tiles. A shared corner needs both physical heights,
-        // even at the edge of a map square (e.g. the pillars on Zulrah's island).
+        // Bridge flags are per tile; shared corners require both heights, even at map edges (e.g. Zulrah pillars).
         heights[i][j] = -region.getTileHeight(plane, x, y);
         bridgeHeights[i][j] = -region.getTileHeight(Math.min(3, plane + 1), x, y);
         if (i == SIZE || j == SIZE) continue;
@@ -198,7 +197,7 @@ final class ReplayLand {
     List<Location> list = locations.get(key(tile[0], tile[1], plane));
     if (list == null) return;
     for (Location location : list) {
-      // Roofs would obscure the replay.
+      // Roofs obscure replay.
       if (location.getType() >= 12 && location.getType() <= 17) continue;
       Scenery prop = new Scenery();
       prop.x = x;

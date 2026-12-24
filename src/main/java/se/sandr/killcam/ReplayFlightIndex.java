@@ -6,7 +6,7 @@ import se.sandr.killcam.KillCamRuntime.ActorData;
 import se.sandr.killcam.ReplayArena.Impact;
 import se.sandr.killcam.ReplayCrowd.Shot;
 
-/** Normalize recorded and recovered flights once, without changing the saved wire format. */
+/** Normalize recorded/recovered flights once; preserve wire format. */
 final class ReplayFlightIndex {
   static final int NONE = Integer.MIN_VALUE, LOCAL = -1;
   static int memberRef(int key) { return -2 - key; }

@@ -7,7 +7,7 @@ import lombok.EqualsAndHashCode;
 import net.runelite.api.gameval.NpcID;
 import net.runelite.api.gameval.ObjectID;
 
-/** Changes to the arena that cannot be reconstructed from the static map. */
+/** Arena state absent from static maps. */
 final class ReplayArena {
   static final int MAX_FLOORS = 256, MAX_TORNADOES = 8, MAX_IMPACTS = 16, MAX_PROPS = 128;
   final List<Frame> frames = new ArrayList<>();
@@ -55,7 +55,7 @@ final class ReplayArena {
 
     boolean wallDecoration() {
       if (type >= 4 && type <= 8) return true;
-      // The Gauntlet places these symbols as type-10 objects on the wall's tile.
+      // Gauntlet symbols: type-10 wall-tile objects.
       switch (id) {
         case ObjectID.PRIF_GAUNTLET_WALL_ARCH_RED_LIT_HM:
         case ObjectID.PRIF_GAUNTLET_WALL_ARCH_RED_LIT_INACTIVE_HM:

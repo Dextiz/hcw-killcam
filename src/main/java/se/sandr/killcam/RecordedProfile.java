@@ -5,10 +5,10 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import lombok.AllArgsConstructor;
 
-/** One immutable event card. No dependency on the client's HiscoreSkill enum in the relay. */
+/** Immutable event card; no relay dependency on HiscoreSkill. */
 @AllArgsConstructor
 final class RecordedProfile {
-  final int total, skill, level; // skill is the Skills tab position, or -1 if unavailable
+  final int total, skill, level; // Skills tab index; -1 if unavailable.
   final String boss;
   final int kc, rank;
 

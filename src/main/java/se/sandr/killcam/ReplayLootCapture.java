@@ -11,7 +11,7 @@ import net.runelite.api.Tile;
 import net.runelite.api.TileItem;
 import net.runelite.api.WorldView;
 
-/** Client thread only. Invalidate the affected tile and read the finished pile after the event. */
+/** Client thread: invalidate tile, read final pile after event. */
 final class ReplayLootCapture {
   private final BitSet changed = new BitSet();
   private final Map<Integer, List<ReplayLoot.Stack>> piles = new HashMap<>();

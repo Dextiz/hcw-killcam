@@ -1,6 +1,6 @@
 package se.sandr.killcam;
 
-/** One continuous occurrence of a pose, regardless of how many samples repeat it. */
+/** One continuous pose across repeated samples. */
 final class ReplayTween {
   private static final int MAX_BLEND_MS = 600;
   final int mesh, time;

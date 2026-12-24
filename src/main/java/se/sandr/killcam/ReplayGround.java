@@ -74,7 +74,7 @@ final class ReplayGround {
     for (int i = 0; i < materials.length; i++) {
       if (map.floor[i] >= 0) materials[i] = floors.computeIfAbsent(map.floor[i], ReplayGround::underlay);
     }
-    // A continuous surface shares vertex colours. Only the overlay has a hard boundary.
+    // Only overlays have hard colour boundaries.
     int[] tint = new int[GRID * GRID];
     for (int x = 0; x < GRID; x++) {
       for (int y = 0; y < GRID; y++) tint[x * GRID + y] = blend(materials, x, y);
@@ -124,7 +124,7 @@ final class ReplayGround {
     return pack(def.getHue(), def.getSaturation(), def.getLightness());
   }
 
-  // Blend the cache's weighted hue over a ten-tile window, ignoring empty map squares.
+  // Blend weighted hue over ten tiles, excluding empty squares.
   private static int blend(UnderlayDefinition[] materials, int x, int y) {
     int hue = 0, weight = 0, saturation = 0, lightness = 0, count = 0;
     for (int i = Math.max(0, x - 5); i < Math.min(SIDE, x + 5); i++) {
@@ -156,7 +156,7 @@ final class ReplayGround {
         int i = x * GRID + y;
         int dx = heights[x == SIDE ? i : i + GRID] - heights[x == 0 ? i : i - GRID];
         int dy = heights[y == SIDE ? i : i + 1] - heights[y == 0 ? i : i - 1];
-        // The replay measures height upwards. Two adjacent tile steps span 256 model units.
+        // Height is upward; two tile steps = 256 model units.
         int length = (int) Math.sqrt((double) dx * dx + (double) dy * dy + 65536);
         int nx = dx * 256 / length, ny = dy * 256 / length, up = 65536 / length;
         int diffuse = 96 + (50 * nx + 50 * ny - 10 * up) / 213;
@@ -187,8 +187,7 @@ final class ReplayGround {
     return light;
   }
 
-  // Each split tile has the four square corners and at most two extra points.
-  // Rotate the basis once, keeping the height and light attached to the world corner.
+  // Split tile: four corners, <=2 extras. Rotate basis, preserving corner height/light.
   private final class Tile {
     final int x, y, texture;
     final int color;
@@ -238,7 +237,7 @@ final class ReplayGround {
         face(path == 8, south, ne, nw);
         face(path == 8, south, se, ne);
       } else if (path <= 10) {
-        // A rounded corner and its inverse share the same two inset edge points.
+        // Rounded corner and inverse share two inset points.
         Corner west = sw.midpoint(nw).inset();
         Corner north = nw.midpoint(ne).inset();
         face(path == 9, sw, west, nw);
@@ -248,7 +247,7 @@ final class ReplayGround {
         face(path == 10, west, se, north);
         face(path == 10, north, se, ne);
       } else {
-        // The end of a path is a short trapezoid spanning only one quarter of a tile.
+        // Path end: quarter-tile trapezoid.
         Corner left = sw.inset(), right = se.inset();
         face(true, sw, se, right);
         face(true, sw, right, left);
@@ -264,7 +263,7 @@ final class ReplayGround {
     return map.bridges[tile] && !map.paintsBelow[tile];
   }
 
-  // Actors can stand on a transparent bridge even when only the lower floor is drawn.
+  // Transparent bridges remain walkable above the drawn lower floor.
   float height(float x, float y) {
     int tile = (int) clamp(x, 0, SIDE - .001f) * SIDE + (int) clamp(y, 0, SIDE - .001f);
     return surfaceHeight(x, y, map.bridges[tile]);
@@ -280,7 +279,7 @@ final class ReplayGround {
     float sw = heights[corner], se = heights[corner + GRID];
     float nw = heights[corner + 1], ne = heights[corner + GRID + 1];
     if (sw == se && sw == nw && sw == ne) return sw;
-    // Keep feet and contact shadows on the triangle that was drawn, including split slopes.
+    // Ground feet/shadows on the drawn triangle, including split slopes.
     int tile = i * SIDE + j;
     if (paintedBridge(tile) == bridge && map.shape[tile] >= 4) {
       for (int k = tileStart[tile]; k < tileStart[tile + 1]; k++) {

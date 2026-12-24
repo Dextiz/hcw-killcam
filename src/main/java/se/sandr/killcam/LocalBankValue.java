@@ -17,7 +17,7 @@ import okhttp3.Call;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 
-/** Values the last local bank seen in the replay's world mode. */
+/** Values last local bank by replay world mode. */
 final class LocalBankValue {
   private static final String UNKNOWN = "null";
   private static final String HCW_PRICES = "https://hcw.sandr.se/api/prices";

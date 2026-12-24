@@ -7,7 +7,7 @@ import net.runelite.api.ColorTextureOverride;
 import net.runelite.api.PlayerComposition;
 import net.runelite.api.kit.KitType;
 
-/** Local-only description of the assets to resolve on RuneLite's client thread. */
+/** Local-only assets for RuneLite's client thread. */
 final class CacheRequest {
   int revision;
   TerrainMap[] maps;
@@ -83,7 +83,7 @@ final class CacheRequest {
           && Arrays.deepEquals(dyes, other.dyes) && Arrays.deepEquals(textures, other.textures);
     }
 
-    // Compare with the live composition in place. Copy only when something has changed.
+    // Compare in place; copy only changes.
     boolean matches(PlayerComposition current) {
       if (gender != current.getGender() || morph != current.getTransformedNpcId()
           || !Arrays.equals(slots, current.getEquipmentIds()) || !Arrays.equals(colors, current.getColors()))
@@ -116,7 +116,7 @@ final class CacheRequest {
     }
 
     private static int handEquipment(int itemId) {
-      // Animation exposes item IDs. The cache's empty-slot override is exposed as -512.
+      // Animation item IDs; empty-slot override = -512.
       if (itemId == -1) return -1;
       return itemId < 0 ? 0 : PlayerComposition.ITEM_OFFSET + itemId;
     }

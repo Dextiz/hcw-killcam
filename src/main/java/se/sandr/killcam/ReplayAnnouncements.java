@@ -4,7 +4,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
-/** Correlates incoming replays with the viewer's own game broadcasts on the replay worker. */
+/** Matches incoming replays to the viewer's own broadcasts on the worker. */
 final class ReplayAnnouncements<T> {
   private static final long REPLAY_WAIT = TimeUnit.SECONDS.toMillis(15);
   private static final long ANNOUNCEMENT_WAIT = TimeUnit.SECONDS.toMillis(90);

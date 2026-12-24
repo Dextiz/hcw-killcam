@@ -4,7 +4,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 
-/** Optional outer envelope. Its inner track remains readable by HCW-only viewers after stripping it. */
+/** Optional outer envelope; strip for HCW-only readers. */
 final class ReplayDetails {
   static final byte PRIVATE = 19, SHARED = 20;
   static final int HCW = 1, HCIM = 2, HCGIM = 4;
@@ -43,23 +43,23 @@ final class ReplayDetails {
     profile = card == null ? new byte[0] : card.encode();
     levels = clip.levels.encode();
     ReplayLevels single = new ReplayLevels();
-    // If the history won't fit, show the death snapshot throughout the available clip.
+    // Oversized history: hold death snapshot throughout clip.
     single.observe(clip.availableFrom, clip.levels.at(clip.eventTime()));
     snapshot = single.encode();
     targets(clip);
   }
 
-  // One byte per shot for normal rosters. Large local keys use an escaped unsigned short.
+  // One byte per shot; escaped unsigned short for large local keys.
   void targets(ReplayClip clip) throws IOException {
     var shots = clip.crowd.shots;
     source = clip;
-    // Reserve visible HP on the final roster before spending any room on motion or optional detail.
+    // Reserve final roster HP before motion/optional detail.
     bars = ReplayPrecision.encodeBars(clip, kind);
     targetCount = shots.size();
     if (shots.size() > ReplayCrowd.MAX_SHOTS) throw new IOException("Too many projectiles");
     overflow = new byte[0];
     if (clip.publicTrack && shots.size() > ReplayCrowd.LEGACY_SHOTS) {
-      // Only already-filtered shots go here. Older clients receive the unchanged inner track.
+      // Filtered shots only; old clients receive unchanged inner track.
       ReplayCodec.validateCrowd(clip);
       int extra = shots.size() - ReplayCrowd.LEGACY_SHOTS;
       ByteBuffer out = ByteBuffer.allocate(2 + extra * SHOT_BYTES).putShort((short)extra);
@@ -161,7 +161,7 @@ final class ReplayDetails {
         .put(bars).put(motion).put(profile).put(overflow).put(targets).put(piles).put(combat).put(timeline).put(events).array();
   }
 
-  // A negotiated downgrade can thin or remap the roster after the optional data was prepared.
+  // Downgrade may thin/remap roster after preparing details.
   private static boolean sameRoster(ReplayClip a, ReplayClip b) {
     if (a.crowd.frames.size() != b.crowd.frames.size()) return false;
     for (int i = 0; i < a.crowd.frames.size(); i++) {

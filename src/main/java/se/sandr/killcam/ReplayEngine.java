@@ -32,7 +32,7 @@ import se.sandr.killcam.KillCamConfig.Display;
 import se.sandr.killcam.RecentDeaths.Death;
 import se.sandr.killcam.RecentDeaths.Delivery;
 
-/** Owns capture, playback and rendering on a single JVM worker thread. */
+/** Single JVM worker for capture, playback and rendering. */
 final class ReplayEngine implements AutoCloseable {
   private static final Logger LOG = LoggerFactory.getLogger(ReplayEngine.class);
   private static final int MAX_PENDING = 64;
@@ -54,18 +54,18 @@ final class ReplayEngine implements AutoCloseable {
   private final AtomicInteger tasks = new AtomicInteger();
   private final ReplayRecorder recorder = new ReplayRecorder();
   private final List<ReplayRecorder> pkRecorders = new ArrayList<>();
-  // Reserve the frame buffers before optional models. The JVM can reclaim them independently
-  // even when a mesh is being decoded and both threads still have the scene on their stack.
+  // Reserve frame buffers before optional models; independently reclaimable
+  // during mesh decoding while both threads retain scene.
   private volatile SoftReference<ReplayRaster> raster;
   private final RecentDeaths recent = new RecentDeaths();
   private final Deque<PendingReplay> pending = new ArrayDeque<>();
-  // Only the worker touches a matcher's contents. Replacing it also invalidates pending audience checks.
+  // Matcher worker-only; replacement invalidates pending audience checks.
   private volatile ReplayAnnouncements<Death> announcements = new ReplayAnnouncements<>();
   private final Listener listener;
   private final boolean reportSize;
   private final LongSupplier clock;
   private volatile long memoryRetryAt = Long.MIN_VALUE;
-  private long lastObservation = Long.MIN_VALUE; // Only accessed on the client thread.
+  private long lastObservation = Long.MIN_VALUE; // Client thread only.
   private volatile ReplayRelay relay;
   private volatile FavoriteReplays favorites;
   private volatile String localPlayerName;
@@ -123,7 +123,7 @@ final class ReplayEngine implements AutoCloseable {
   synchronized void notices(boolean enabled) {
     if (notices == enabled) return;
     notices = enabled;
-    // Keep native HCW announcements and the replay cursor/queue intact when only the extra feed changes.
+    // Extra feed changes preserve native HCW announcements/replay cursor/queue.
     if (regularWorld) announcements = new ReplayAnnouncements<>();
     if (relay != null) relay.notices(regularWorld && enabled);
   }
@@ -157,7 +157,7 @@ final class ReplayEngine implements AutoCloseable {
   }
 
   private boolean allowed(Death entry) { return inbox.allowed(entry.kind,entry.filterTotal,entry.player); }
-  // Disk retention is independent of announcement matching, autoplay and icon deduplication.
+  // Disk retention independent of announcement matching/autoplay/icon dedup.
   private void cacheIncoming(Death entry) {
     if (!entry.fromRelay || entry.cacheQueued || !allowed(entry)) return;
     entry.cacheQueued = true;
@@ -169,10 +169,10 @@ final class ReplayEngine implements AutoCloseable {
   }
 
   private void notifyReady(Death entry) {
-    // A broadcast can fill in a missing total and make the replay eligible here.
+    // Broadcast may supply total and qualify replay.
     cacheIncoming(entry);
     if (!inbox.offer(entry)) return;
-    // Popup playback owns its alert until the first frame succeeds. Manual play is silent.
+    // Popup owns alert until first frame succeeds; manual play silent.
     Display mode = display;
     if (!automaticEnabled && (mode == Display.CAMERA || mode == Display.SOUND))
       listener.death();
@@ -192,7 +192,7 @@ final class ReplayEngine implements AutoCloseable {
     default void announcement(HcwNotice notice) {}
     void loadAssets(Assets assets, CacheRequest request, ReplayClip clip);
     void open(int id, ReplayClip replay, boolean cached);
-    /** Consume the frame before returning. The renderer reuses its buffer. */
+    /** Consume before returning; renderer reuses buffer. */
     void frame(ReplayRaster source);
     void end();
     void death();
@@ -291,7 +291,7 @@ final class ReplayEngine implements AutoCloseable {
     updateNoticeRole();
   }
 
-  // This name is used locally to restrict the Share action to the recorded character.
+  // Local name restricts Share to recorded character.
   void localPlayerName(String name) {
     String key = favorites == null || name == null ? null : RecentDeaths.playerKey(name);
     if (java.util.Objects.equals(key, localPlayerName)) return;
@@ -363,7 +363,7 @@ final class ReplayEngine implements AutoCloseable {
     if (reportSize) submit(() -> openDemo(null, revision));
   }
 
-  // The dev-only battle fixture is outside the public demo rotation.
+  // Dev battle fixture excluded from public demo rotation.
   private boolean openDemo(ReplayDemo demo, int revision) {
     if (!canPlay()) return false;
     try {
@@ -420,7 +420,7 @@ final class ReplayEngine implements AutoCloseable {
 
   void allocationFailed() { memoryRetryAt = clock.getAsLong() + MEMORY_RETRY_MS; }
 
-  // Keep the rolling timeline at roughly game-tick resolution under pressure.
+  // Maintain ~game-tick timeline resolution under pressure.
   boolean captureDue(long now, boolean event) {
     return event || !lowOnMemory() || lastObservation == Long.MIN_VALUE
         || now < lastObservation || now - lastObservation >= 500;
@@ -432,7 +432,7 @@ final class ReplayEngine implements AutoCloseable {
     if (!captureDue(now, marker || sample.crowdShot != null || sample.state.hit != null || sample.state.shot != null)) return false;
     boolean accepted = submit(() -> {
       if (version != modeVersion) return;
-      // A genuine second death can arrive before the first post-roll's next timer pulse.
+      // Second death may precede first post-roll timer.
       if (sample.death && recorder.recordingEvent()) finish(now, version);
       for (ReplayRecorder pk : pkRecorders) pk.sample(now, sample);
       if (pkVictim != null && (sending || (viewerOnly() && favorites != null))
@@ -510,7 +510,7 @@ final class ReplayEngine implements AutoCloseable {
       relay.cancelUploads();
     }
     lastObservation = Long.MIN_VALUE;
-    // Logout must run even when ordinary work admission is saturated.
+    // Logout bypasses saturated ordinary work admission.
     worker.execute(() -> {
       recorder.reset();
       pkRecorders.clear();
@@ -544,8 +544,8 @@ final class ReplayEngine implements AutoCloseable {
 
   void onBroadcast(DeathBroadcast.Death death, int timestamp, String localPlayer) {
     ReplayRelay transport = relay;
-    // RuneLite can deliver the announcement while a map is loading. Keep its arrival
-    // order in the relay queue until tick() sees the client revision again.
+    // During map loading, retain announcement queue order
+    // until tick() sees client revision.
     if (death == null || transport == null) return;
     long now = now();
     boolean ownDeath = localPlayer != null
@@ -576,8 +576,8 @@ final class ReplayEngine implements AutoCloseable {
   private boolean submit(Runnable task, TaskKind kind) {
     long session = sessionVersion;
     if (closed) return false;
-    // Reserve room for a death and its confirmation behind queued render work.
-    // A scene exit and a viewer close must retain FIFO order even when that reserve is full.
+    // Reserve death/confirmation capacity behind renders;
+    // scene exit and viewer close stay FIFO even if full.
     boolean counted = kind != TaskKind.BOUNDARY;
     if (counted && tasks.incrementAndGet() > (kind == TaskKind.DEATH ? 264 : 256)) {
       tasks.decrementAndGet();
@@ -642,7 +642,7 @@ final class ReplayEngine implements AutoCloseable {
       if (reportSize) listener.notice(String.format(Locale.ROOT,
           "HC Kill Cam replay: %,d bytes (%.2f kB).", data.length, data.length / 1000.0));
     } catch (IOException e) {
-      // Playback still works for a scene that is too large for the compact history.
+      // In-memory playback works even without compact history.
       LOG.debug("HCW replay could not be cached", e);
       if (reportSize) listener.notice("HC Kill Cam could not measure this replay: " + e.getMessage());
     }
@@ -664,7 +664,7 @@ final class ReplayEngine implements AutoCloseable {
             : "HC Kill Cam could not save this replay permanently. Try the star in Death replays.");
       }
     }
-    // Local retention is independent of permission to upload and of the relay response.
+    // Local retention independent of upload consent/server response.
     if (!local) publish(clip, entry, version);
     if (entry != null) {
       notifyReady(entry);
@@ -695,7 +695,7 @@ final class ReplayEngine implements AutoCloseable {
     return canShare(entry) ? new SavedShare(entry) : null;
   }
 
-  // Created before the modal dialog opens. Consent cannot cross a mode switch or logout.
+  // Created before modal; consent expires on mode switch/logout.
   final class SavedShare {
     private final Entry entry;
     private final FavoriteReplays store = favorites;
@@ -735,7 +735,7 @@ final class ReplayEngine implements AutoCloseable {
           listener.notice("Could not open this saved replay. Nothing was uploaded.");
           return;
         }
-        // An older recording may include a bank estimate from a different sharing mode.
+        // Older bank estimate may come from different sharing mode.
         if (!sharingEnabled || entry.pk) clip.bank = null;
         upload = ReplayUpload.prepare(clip, version, session, transport.capabilities(), entry.id);
         if (!valid()) return;
@@ -793,7 +793,7 @@ final class ReplayEngine implements AutoCloseable {
 
   private void setDelivery(Death entry, Delivery state) { persistDelivery(entry, null, state); }
 
-  /** Saved explicit shares and automatic uploads update the same replay status, not its authority. */
+  /** Manual shares/auto uploads update status, not authority. */
   private void persistDelivery(Death entry, SavedShare share, Delivery state) {
     boolean explicit = share != null;
     if (!explicit && entry.delivery == state) return;
@@ -876,7 +876,7 @@ final class ReplayEngine implements AutoCloseable {
     }
   }
 
-  // Serialize the final permission check and POST with mode changes and logout.
+  // Serialize permission check/POST with mode changes/logout.
   private synchronized void send(ReplayUpload upload, Death entry) {
     if (!current(upload) || entry != null && (entry.upload != upload || entry.expiresAt <= now())) return;
     if (!upload.publish(relay, status -> {
@@ -886,7 +886,6 @@ final class ReplayEngine implements AutoCloseable {
             applyUpload(upload, entry, upload.response(status));
         });
       } catch (RejectedExecutionException stopped) {
-        // Shutdown revoked this session.
       }
     })) applyUpload(upload, entry, ReplayUpload.Action.FAILED);
   }
@@ -894,8 +893,8 @@ final class ReplayEngine implements AutoCloseable {
   private void receive(ReplayRelay.Event event) {
     var matcher = announcements;
     if (event.notice != null) {
-      // Never pass network notices through local status loss or PK capture. An HCW
-      // viewer uses only their own game client's broadcast for automatic playback.
+      // Network notices never trigger local status loss or PK capture.
+      // HCW autoplay requires the viewer's own client broadcast.
       if (!regularWorld || !notices) return;
       DeathBroadcast.Death death = DeathBroadcast.parse(event.notice.text);
       if (death == null || !death.player.equals(event.notice.victim)) return;
@@ -930,7 +929,7 @@ final class ReplayEngine implements AutoCloseable {
     }
   }
 
-  // On regular worlds an unverified HCW replay gets only a chat link, never an alert.
+  // Regular worlds: unverified HCW replays get links, never alerts.
   private void checkAudience(Death entry) { checkAudience(entry, null, null); }
 
   private void checkAudience(Death entry, ReplayAnnouncements<Death> matcher, DeathBroadcast.Death observed) {
@@ -1124,7 +1123,7 @@ final class ReplayEngine implements AutoCloseable {
 
   private void retainPreparingReplay() {
     if (preparingReplay == null || ++preparingReplay.attempts > 2) return;
-    // An oversized local replay may only have its in-memory clip. The same retry cap applies.
+    // Oversized replay may be memory-only; same retry cap.
     if (preparingReplay.manual) manualPending = preparingReplay;
     else if (automaticEnabled) retryPending = preparingReplay;
   }
@@ -1157,8 +1156,8 @@ final class ReplayEngine implements AutoCloseable {
   final class Assets {
     private final ReplayScene target;
     private final ReplayMesh.FaceCache faces = new ReplayMesh.FaceCache();
-    // Animation frames normally share the same packed length. Recycle only fully consumed
-    // buffers from this scene and keep at most 512 KiB outside the in-flight queue.
+    // Frames normally share packed length. Recycle consumed scene buffers only;
+    // at most 512 KiB outside in-flight queue.
     private final ByteBuffer[] spareModels = new ByteBuffer[4];
     private int nextSpare;
     private long assetBytes, queuedBytes;
@@ -1172,7 +1171,7 @@ final class ReplayEngine implements AutoCloseable {
 
     boolean canLoad() { return active() && !lowOnMemory(); }
 
-    // Terrain warms first. Leave room for actor poses and projectiles on dense maps.
+    // Terrain first; reserve actor poses/projectiles for dense maps.
     void loadingTerrain(boolean loading) {
       assetLimit = loading ? TERRAIN_BUDGET : ASSET_BUDGET;
     }
@@ -1193,10 +1192,10 @@ final class ReplayEngine implements AutoCloseable {
     private synchronized AssetAdmission reserve(long bytes) {
       if (!canLoad()) return AssetAdmission.SKIP;
       if (bytes > assetLimit - assetBytes) {
-        // Pending models may still release part of their reservation when duplicate faces are shared.
+        // Shared duplicate faces may release pending-model reservations.
         return queuedAssets == 0 ? AssetAdmission.SKIP : AssetAdmission.RETRY;
       }
-      // A single large model may pass when idle. Otherwise let the worker drain first.
+      // Single large model allowed when idle; otherwise drain worker.
       if (queuedAssets > 0 && bytes > QUEUED_ASSET_BUDGET - queuedBytes) return AssetAdmission.RETRY;
       queuedBytes += bytes;
       assetBytes += bytes;
@@ -1308,7 +1307,7 @@ final class ReplayEngine implements AutoCloseable {
       long estimated = ReplayMesh.estimatedBytes(n, f, textured);
       AssetAdmission admission = reserve(estimated);
       if (admission != AssetAdmission.LOAD) return admission == AssetAdmission.SKIP;
-      // Exact packed size avoids resizing the buffer and copying it again on the game thread.
+      // Exact size avoids buffer resize/copy on game thread.
       ByteBuffer payload = modelBuffer(8 + n * 12 + f * 28 + textured * 12);
       payload.putInt(n);
       payload.putInt(f);

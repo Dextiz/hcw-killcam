@@ -5,7 +5,7 @@ import javax.swing.*;
 import static javax.swing.JOptionPane.*;
 import net.runelite.client.util.LinkBrowser;
 
-/** No consent changes until the parent dialog's explicit action is chosen. */
+/** Consent changes only on explicit parent-dialog action. */
 final class SharingNotice {
   private static final String GUIDE = "https://github.com/Dextiz/hcw-killcam#how-it-works";
   private static final String INTRO = "<html><body style='width: 280px'>";
@@ -15,12 +15,11 @@ final class SharingNotice {
   private SharingNotice() {}
 
   static String acceptanceKey(boolean live) {
-    // Neither the old replay-only agreement nor the local test can enable forwarding.
+    // Legacy replay-only agreement/local test cannot enable forwarding.
     return live ? "replayAndHcwNotices120Accepted" : "localRecording120Accepted";
   }
 
-  // The dev and live clients can share a settings profile. A local opt-in must
-  // never reactivate a live agreement left over from an earlier session.
+  // Shared dev/live profile: local opt-in must not revive previous live agreement.
   static void recordChoice(boolean live, boolean accepted, java.util.function.BiConsumer<String, Boolean> save) {
     save.accept(acceptanceKey(true), live && accepted);
     if (!live) save.accept(acceptanceKey(false), accepted);
@@ -53,7 +52,7 @@ final class SharingNotice {
     return button;
   }
 
-  // Use the entire dialog width, including the space below the information icon.
+  // Full width, including below info icon.
   static final class Prompt {
     final JOptionPane pane;
     final JButton accept, cancel;
@@ -140,7 +139,7 @@ final class SharingNotice {
         boolean open = expand.isSelected();
         more.setVisible(open);
         expand.setText(open ? "Hide details" : "What's shared?");
-        // The option pane caches its message size. Recalculate before packing the dialog.
+        // Recalculate cached option-pane message size before packing.
         for (Container parent = more.getParent(); parent != null && !(parent instanceof Window);
             parent = parent.getParent()) parent.invalidate();
         Window window = SwingUtilities.getWindowAncestor(links);

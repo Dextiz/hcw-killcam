@@ -10,12 +10,12 @@ import lombok.AllArgsConstructor;
 import se.sandr.killcam.KillCamRuntime.ActorData;
 import se.sandr.killcam.KillCamRuntime.MotionData;
 
-/** Visible player bars and motion in the exact order of the filtered crowd. */
+/** Visible HP/motion in exact filtered crowd order. */
 final class ReplayPrecision {
   static final String HEADER = "HCW-Actor-Motion";
   static final String BARS_HEADER = "HCW-Player-Bars";
   static final int BAR_WIDTH = 30;
-  // These masks cannot be a single death type. The real category is in the first block.
+  // Masks cannot be one death type; category is in first block.
   static final int MOTION = 7, BARS = 5, BARS_AND_MOTION = 3;
   static final int MAX_SPOTS = 3;
   private static final int MAX_ACTORS = ReplayCrowd.MAX_SNAPSHOTS * ReplayCrowd.ACTOR_LIMIT;
@@ -48,8 +48,7 @@ final class ReplayPrecision {
       if (full != null) return full;
       if (!dense) return EMPTY;
 
-      // If the full extension won't fit, keep continuous tracks for a smaller set. All actors
-      // retain their base animations and tile positions. Keep spot effects across both teams.
+      // If full extension cannot fit, keep fewer continuous tracks. Preserve all actors' base animations/tiles and both teams' spot effects.
       int index = Math.max(0, clip.crowd.frameAt(clip.eventTime()));
       while (index > 0 && clip.crowd.frames.get(index).members.length == 0) index--;
       var focus = clip.crowd.frames.get(index);
@@ -102,8 +101,7 @@ final class ReplayPrecision {
     return Arrays.copyOf(block, end);
   }
 
-  // One byte per player pose in the filtered roster. A hit between poses also carries
-  // the previous fill and the delay to impact, so seeking never shows damage early.
+  // One byte per filtered player pose. Between-pose hits include previous fill and impact delay to prevent early damage on seek.
   static byte[] encodeBars(ReplayClip clip, int kind) throws IOException {
     int count = 0;
     boolean visible = false;
@@ -169,7 +167,7 @@ final class ReplayPrecision {
           int effects = flags >>> 3;
           if (effects > MAX_SPOTS || (flags & 6) != 0 && (flags & 1) == 0)
             throw new IOException("Motion flags");
-          // Unchanged base samples share their actor. Never mutate a previous observation.
+          // Unchanged samples share actor; never mutate earlier observations.
           ActorData a = member.actor.withBar(bar, delay, previous);
           if ((flags & 1) != 0) {
             int x = data.get(), y = data.get();

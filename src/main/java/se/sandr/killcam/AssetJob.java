@@ -7,7 +7,7 @@ import net.runelite.api.Client;
 import net.runelite.api.Model;
 import net.runelite.api.TextureProvider;
 
-/** Only the receiving client's game thread can request RuneLite cache assets and native poses. */
+/** Cache assets and native poses: receiving client's game thread only. */
 final class AssetJob implements BooleanSupplier {
   private static final long SLICE_NANOS = 2_000_000L;
   private final Client client;
@@ -51,7 +51,7 @@ final class AssetJob implements BooleanSupplier {
     try {
       long slice = System.nanoTime() + SLICE_NANOS;
       if (!ready) {
-        // Resume at the next item on the next client tick. Only a cache miss needs a new pass.
+        // Resume next tick; only cache misses need another pass.
         while (warmMap < maps.length) {
           if (!assets.canLoad()) return finish();
           ReplayLand.Progress progress = maps[warmMap].prepare(slice);
@@ -111,7 +111,7 @@ final class AssetJob implements BooleanSupplier {
         if (!assets.canLoad()) return finish();
         if (!modelQueue.advance() || System.nanoTime() >= slice) return false;
       }
-      // Resolve ground models last. An unavailable item must not hold up the actual fight.
+      // Ground models last: missing items must not delay combat.
       if (pileDeadline == 0) pileDeadline = System.nanoTime() + 400_000_000L;
       while (pileIndex < loot.length) {
         if (!assets.canLoad()) return finish();
@@ -166,7 +166,7 @@ final class AssetJob implements BooleanSupplier {
     return true;
   }
 
-  /** Rotate across client ticks, so a long animation cannot consume the entire scene budget first. */
+  /** Rotate each tick so one animation cannot exhaust the scene budget. */
   static final class ModelQueue {
     private final BooleanSupplier[] groups;
     private int next;

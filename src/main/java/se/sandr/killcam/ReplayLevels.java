@@ -7,7 +7,7 @@ import java.util.Arrays;
 import java.util.List;
 import lombok.AllArgsConstructor;
 
-/** Recorder's skill levels in the 8 x 3 Skills tab order. No XP or other actors. */
+/** Recorder levels in 8 x 3 Skills tab order; no XP/other actors. */
 final class ReplayLevels {
   static final int COUNT = 24;
   @AllArgsConstructor

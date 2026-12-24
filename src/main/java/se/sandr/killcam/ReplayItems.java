@@ -2,7 +2,7 @@ package se.sandr.killcam;
 
 import lombok.AllArgsConstructor;
 
-/** Recording player's containers at the event. Null container = unavailable, null slot = empty. */
+/** Recorder containers at event: null container = unavailable; null slot = empty. */
 @AllArgsConstructor
 final class ReplayItems {
   static final int CAPACITY = 28;

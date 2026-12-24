@@ -10,9 +10,9 @@ import se.sandr.killcam.cache.IndexType;
 import se.sandr.killcam.cache.definitions.HitSplatDefinition;
 import se.sandr.killcam.cache.definitions.loaders.HitSplatLoader;
 
-/** Copies sprite and font pixels from RuneLite's cache for the replay renderer. */
+/** Copies cache sprite/font pixels. */
 final class ReplaySprites {
-  // HitsplatID and FontID are constants in the RuneLite API source, stripped from runtime jars.
+  // API constants HitsplatID/FontID are absent from runtime jars.
   static final int BLOCK_ME = 12, DAMAGE_ME = 16;
   private static final int PLAIN_11 = 494;
   private final Client client;

@@ -7,7 +7,7 @@ import java.nio.file.StandardCopyOption;
 import net.runelite.client.util.Filepath;
 import org.slf4j.LoggerFactory;
 
-/** The common local file boundary; headers, expiry and authorization stay with each file type. */
+/** Local I/O; file types own headers, expiry and authorization. */
 final class ReplayFiles {
   private ReplayFiles() {}
 

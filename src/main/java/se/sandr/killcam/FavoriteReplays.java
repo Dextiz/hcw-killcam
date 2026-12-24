@@ -12,7 +12,7 @@ import org.slf4j.LoggerFactory;
 import se.sandr.killcam.RecentDeaths.Death;
 import se.sandr.killcam.RecentDeaths.Delivery;
 
-/** Stores starred clips and personal HCW replays in RuneLite's local plugin directory. */
+/** RuneLite-local starred clips and personal HCW replays. */
 @RequiredArgsConstructor
 final class FavoriteReplays {
   private static final Logger LOG = LoggerFactory.getLogger(FavoriteReplays.class);
@@ -82,7 +82,7 @@ final class FavoriteReplays {
       if (bytes.length > 1 && bytes.length <= 128 && "DPdpVOK".indexOf(bytes[0]) >= 0) {
         String[] fields = new String(bytes, 1, bytes.length - 1, StandardCharsets.UTF_8).split("\n", 4);
         Delivery delivery = fields.length >= 2 ? savedDelivery(fields[1]) : Delivery.LOCAL;
-        // Old favorites and unlabelled files are playable but never gain a Share button.
+        // Legacy/unlabelled files play but cannot Share.
         int ownTotal = -1;
         boolean ownPk = bytes[0] == 'K', ownDeath = bytes[0] == 'V' || bytes[0] == 'O';
         String owner = null;
@@ -96,7 +96,7 @@ final class FavoriteReplays {
       }
     } catch (IOException e) {
       LOG.debug("Could not read a saved replay label", e);
-      return null; // Unreadable, not a missing or malformed legacy label.
+      return null; // Unreadable, not absent/malformed legacy label.
     }
     return new Entry(id, at, null, false);
   }
@@ -124,7 +124,7 @@ final class FavoriteReplays {
       if (!clip.isOwnRecording() || !clip.name.equals(entry.ownerName)
           || (clip.pkVictim != null) != entry.pk || !clip.deceased().equals(entry.displayName))
         throw new IOException("Not a private HCW replay");
-      // Older personal deaths have no selection sidecar.
+      // Older personal deaths lack a selection sidecar.
       Filepath selection = folder.joinSegment(entry.basename() + ".pk");
       if (entry.pk || selection.exists()) SavedTracks.restore(clip, data, ReplayFiles.read(selection, SavedTracks.LIMIT));
       clip.archiveTotalLevel = entry.ownTotal;
@@ -136,7 +136,7 @@ final class FavoriteReplays {
           && entry.pk == (clip.pkVictim != null) && ReplayCodec.validRelayPayload(clip);
       if (entry.displayName == null) {
         try {
-          // The label may only have been locked during the sidebar scan.
+          // Label may be locked only during sidebar scan.
           Entry current = metadata(folder, entry.id, entry.receivedAt);
           if (current != null && current.displayName == null)
             writeLabel(folder, new Entry(entry.id, entry.receivedAt, clip.deceased(), clip.pkVictim != null));
@@ -161,7 +161,7 @@ final class FavoriteReplays {
   }
 
   private static Entry label(Death death) {
-    // An interrupted upload may be retried by hand. Never resume uploads on startup.
+    // Manual retry only; never resume uploads on startup.
     Delivery state = death.delivery;
     if (state == Delivery.SENDING)
       state = death.ownTotal >= 0 ? Delivery.FAILED : Delivery.LOCAL;
@@ -199,7 +199,7 @@ final class FavoriteReplays {
         (type + entry.displayName + status).getBytes(StandardCharsets.UTF_8));
   }
 
-  // Absence of the expiry marker means permanent. Pre-existing favorites stay permanent.
+  // No expiry marker = permanent (including existing favorites).
   synchronized void setStarred(Entry entry, boolean keep, long now) throws IOException {
     Filepath folder = directory();
     String base = entry.basename();
@@ -214,7 +214,7 @@ final class FavoriteReplays {
     return folder.exists() && scan(folder, now, null);
   }
 
-  // A prune-only pass needs the expiry markers, not every favorite's metadata.
+  // Pruning needs expiry markers only.
   private boolean scan(Filepath folder, long now, List<Entry> result) throws IOException {
     String extension = result == null ? ".temporary" : ".hcw";
     return ReplayFiles.scan(folder, (path, name) -> {
@@ -235,7 +235,7 @@ final class FavoriteReplays {
 
   synchronized void remove(Entry entry) throws IOException {
     Filepath folder = directory();
-    // A missing label may hide a PK. Always remove its tracks and delete the marker last.
+    // Absent label may hide a PK; remove tracks, then marker.
     for (String extension : List.of(".hcw", ".meta", ".pk", ".temporary"))
       folder.joinSegment(entry.basename() + extension).deleteIfExists();
   }

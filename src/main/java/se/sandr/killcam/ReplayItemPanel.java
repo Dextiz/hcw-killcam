@@ -12,7 +12,7 @@ import net.runelite.client.game.ItemManager;
 import net.runelite.client.game.SpriteManager;
 import net.runelite.client.ui.FontManager;
 
-/** One read-only snapshot for the character whose perspective is being replayed. */
+/** Read-only snapshot of the replayed character. */
 final class ReplayItemPanel {
   static final int TAB_SIZE = 34;
   private static final Color STONE = new Color(65, 55, 43), EDGE = new Color(33, 28, 22);
@@ -55,7 +55,7 @@ final class ReplayItemPanel {
     int[] look = clip.looks.get(frame.look).slots;
     for (int i = 0; i < slots.length; i++) {
       int slot = ReplayItems.WORN[i];
-      // The old appearance model has no ring or ammunition container.
+      // Legacy appearance lacks ring/ammo containers.
       if (slot >= 12 || slot >= look.length) continue;
       int id = look[slot] - PlayerComposition.ITEM_OFFSET;
       if (id >= 0 && id <= ReplayItems.MAX_ID) slots[i] = new ReplayItems.Stack(id, 1);
@@ -71,7 +71,7 @@ final class ReplayItemPanel {
     if (selected != 0) load.run();
   }
 
-  // Client thread, a few icons per tick, never during ordinary recording or frame rendering.
+  // Client-thread icon batches; never during normal recording/rendering.
   boolean loadBatch(SpriteManager sprites, ItemManager items, int itemCount) {
     if (selected == 0) return true;
     if (selected == 3) return skills.load(sprites);

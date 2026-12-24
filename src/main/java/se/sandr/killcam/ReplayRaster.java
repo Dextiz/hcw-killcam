@@ -8,7 +8,7 @@ import se.sandr.killcam.ReplayMesh.Texture;
 import static se.sandr.killcam.ReplayMotion.ANGLE;
 import static se.sandr.killcam.ReplayMotion.mix;
 
-/** Perspective projection and depth-tested rendering of local cache assets. */
+/** Perspective rendering of cache assets. */
 final class ReplayRaster {
   static final int WIDTH = ReplayWindow.WIDTH, HEIGHT = ReplayWindow.HEIGHT;
   static final float FOCAL = 595 * 1.5f;
@@ -148,7 +148,7 @@ final class ReplayRaster {
 
   boolean scenery(ReplayMesh mesh, Map<Integer, Texture> textures, float x, float y,
       ReplayGround ground, ReplayLand.TerrainProp prop, float[][] subject) {
-    // A wide model must stay on the plane of its origin, including its outlying vertices.
+    // Keep all model vertices on the origin plane.
     float h = prop.contour < 0 ? ground.surfaceHeight(x, y, prop.bridge) : ground.contourHeight(x, y, prop.bridge);
     return mesh(mesh, null, 0, textures, x, y, h, prop.yaw, 0, subject, ground, prop, false);
   }
@@ -187,16 +187,16 @@ final class ReplayRaster {
     if (subject != null && obscuresSubject(mesh, textures, subject)) return true;
     for (int i = 0; i < mesh.faceCount(); i++) {
       float[] p = projected[mesh.a(i)], q = projected[mesh.b(i)], r = projected[mesh.c(i)];
-      // Cache actor faces are wound towards the camera when the screen determinant is negative.
-      // Never use stale screen coordinates for a vertex behind the near plane.
+      // Negative screen determinant = front-facing cache actor.
+      // Behind near plane: discard stale screen coordinates.
       if (cullBackfaces && p[2] > 0 && q[2] > 0 && r[2] > 0 && determinant(p,q,r) >= 0) continue;
       int alpha = mesh.transparency(i), material = mesh.material(i);
       if (tween != null && mesh.material(i) == tween.material(i) && alpha != tween.transparency(i))
         alpha = Math.round(mix(alpha, tween.transparency(i), blend));
       if ((translucentPass && alpha == 0) || (overflow && alpha != 0)) continue;
       Texture texture = material < 0 ? null : textures.get(material);
-      // Like the client depth bias, priority breaks near-coplanar ties only.
-      // Keep perspective interpolation on the unmodified depth.
+      // Priority only breaks near-coplanar ties, like client depth bias.
+      // Interpolate using original depth.
       depthScale = 1 + mesh.priority(i) / (128f * NEAR);
       mesh.colors(i, faceColors, tween, blend);
       float[][] uv = mesh.uv(i);
@@ -315,7 +315,7 @@ final class ReplayRaster {
   }
 
   private void clearFaces() {
-    // Reuse the vertex and color arrays within this replay without pinning textures.
+    // Reuse replay arrays without pinning textures.
     while (faceCount > 0) {
       TranslucentFace face = translucent[--faceCount];
       face.texture = null;
@@ -323,7 +323,7 @@ final class ReplayRaster {
     }
   }
 
-  // Dense scenes replay transparency in bounded batches against the finished opaque depth buffer.
+  // Batch transparency against finished opaque depth, bounding memory.
   boolean repeatForTransparency() {
     if (!overflow) return false;
     clearFaces();
@@ -354,7 +354,7 @@ final class ReplayRaster {
 
   private void triangle(float[] a, float[] b, float[] c, int[] colors, Texture texture,
       float[][] uv, int transparency) {
-    // Nothing to cover during terrain and scenery. Avoid writing a second full screen of zeroes.
+    // Skip redundant clears during terrain/scenery.
     byte[] pick = targets.hasActors() ? targets.pixels : null;
     byte tag = targets.current;
     float det = determinant(a, b, c);

@@ -63,7 +63,7 @@ public final class InputStream
 		return buffer.getShort();
 	}
 
-	/** Signed cache recolour/retexture pairs, shared by every model definition. */
+	/** Shared signed recolour/retexture pairs. */
 	public void readPairs(short[] find, short[] replace)
 	{
 		for (int i = 0; i < find.length; i++)
@@ -130,7 +130,7 @@ public final class InputStream
 		int start = buffer.position();
 		while (buffer.get() != 0)
 		{
-			// Cache strings are zero terminated.
+			// Zero-terminated cache strings.
 		}
 		return new String(buffer.array(), start, buffer.position() - start - 1, CP1252)
 			.replace('\uFFFD', '?');
@@ -142,7 +142,7 @@ public final class InputStream
 		return readString();
 	}
 
-	// Sub-operation, conditional operation or conditional sub-operation, then text.
+	// Sub-op, conditional op/sub-op, then text.
 	public void skipOp(int kind)
 	{
 		skip(kind == 0 ? 2 : kind == 1 ? 13 : 15);

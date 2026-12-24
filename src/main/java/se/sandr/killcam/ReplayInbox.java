@@ -6,7 +6,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.Set;
 
-/** Compact unread state. Never retains the replay payload or references to a game actor. */
+/** Unread state only; no payloads or game actor references. */
 final class ReplayInbox {
   private static final class Notice {
     final UUID id;

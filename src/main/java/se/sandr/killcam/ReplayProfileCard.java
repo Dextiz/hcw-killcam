@@ -7,7 +7,6 @@ import java.util.Random;
 import javax.swing.plaf.basic.BasicGraphicsUtils;
 import net.runelite.client.ui.FontManager;
 
-/** Paints the stats panel at its displayed size. */
 final class ReplayProfileCard {
   static final int WIDTH = 124, HEIGHT = 115;
   static final double MIN_SCALE = .55;

@@ -96,7 +96,7 @@ public class ItemLoader
 			case 113: def.ambient = in.readByte(); break;
 			case 114: def.contrast = in.readByte(); break;
 
-			// Consume unused properties without retaining their values.
+			// Consume unused properties without retaining them.
 			case 11: case 15: case 16: case 65: case 160: case 251:
 				break;
 			case 13: case 14: case 27: case 42: case 115:

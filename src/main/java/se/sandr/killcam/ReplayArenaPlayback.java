@@ -19,7 +19,6 @@ import se.sandr.killcam.ReplayArena.Tornado;
 import se.sandr.killcam.ReplayClip.Location;
 import se.sandr.killcam.ReplayMesh.Texture;
 
-/** Resolves the cached models for the recorded states and draws them at the observed positions. */
 final class ReplayArenaPlayback {
   private final ReplayClip clip;
   private final Map<Integer, Effect> crowdEffects = new LinkedHashMap<>();
@@ -96,7 +95,7 @@ final class ReplayArenaPlayback {
 
   void assets(CacheRequest request) {
     if (clip.arena.frames.isEmpty() && crowdEffects.isEmpty()) return;
-    // Secure a recorded pose for each part before filling the model budget with animation frames.
+    // Reserve each part's recorded pose before animation frames.
     List<CacheRequest.Prop> props = new ArrayList<>(firstOlmPose.values());
     props.addAll(floorModels.values());
     for (CacheRequest.Prop model : objectModels.values())
@@ -143,7 +142,7 @@ final class ReplayArenaPlayback {
         if (object.model < 0 || objectMesh(object, meshes) != null) return true;
       }
     }
-    // The active model includes its recess. Replace only the matching empty recess on this wall.
+    // Active model includes recess; replace only its matching empty recess.
     if (!prop.below && !firstOlmPose.isEmpty()) {
       ReplayOlm cave = ReplayOlm.cave(prop.key.id);
       if (cave != null) {
@@ -168,7 +167,7 @@ final class ReplayArenaPlayback {
         float x = tileX(prop.x, location), y = tileY(prop.y, location);
         ReplayOlm part = ReplayOlm.object(prop.model);
         if (part != null) {
-          // A boss is an interactive target, never a wall to hide when it overlaps the player.
+          // Bosses are targets, not walls to hide on player overlap.
           raster.targets.actor(part.npc, part.label, x, y);
           raster.mesh(mesh, null, 0, textures, x, y, prop.height, prop.yaw, 0);
           raster.targets.current = 0;

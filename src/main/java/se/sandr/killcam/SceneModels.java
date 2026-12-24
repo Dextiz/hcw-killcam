@@ -8,7 +8,7 @@ import se.sandr.killcam.ReplayEngine.Assets;
 import se.sandr.killcam.cache.definitions.*;
 import se.sandr.killcam.cache.definitions.loaders.*;
 
-/** Builds private, lit models from the viewer's cache. Called only on RuneLite's client thread. */
+/** Private lit models from viewer cache; client thread only. */
 final class SceneModels {
   private static final int HUMAN_READY = 808, HUMAN_WALK = 819, HUMAN_RUN = 824;
   private final Set<Integer> sentTextures = new HashSet<>();
@@ -35,14 +35,13 @@ final class SceneModels {
     Texture material = table != null && texture >= 0 && texture < table.length ? table[texture] : null;
     int direction = material == null ? 0 : material.getAnimationDirection();
     int speed = material == null ? 0 : material.getAnimationSpeed();
-    // Start animated materials from their original cache image, not the live client's
-    // current animation cycle. The same seek should show the same phase every time.
+    // Animated materials use original cache image, not live cycle, for deterministic seeks.
     int[] pixels = null;
     if (direction > 0 && speed > 0) {
       try {
         pixels = originalTexture(texture, direction, speed, provider.getBrightness());
       } catch (RuntimeException unavailable) {
-        // A missing archive or unsupported sprite can still be handled by the provider.
+        // Provider fallback for missing archive/unsupported sprite.
       }
     }
     if (pixels == null) pixels = provider.load(texture);
@@ -68,7 +67,7 @@ final class SceneModels {
     IndexDataBase index = client.getIndex(se.sandr.killcam.cache.IndexType.TEXTURES.getNumber());
     if (index == null) return null;
     byte[] definition = index.loadData(0, texture);
-    // Only the simple single-sprite format. Leave composite or unfamiliar entries to the provider.
+    // Single sprites only; provider handles composite/unknown entries.
     if (definition == null || definition.length != 7 || (definition[5] & 255) != direction
         || (definition[6] & 255) != speed) return null;
     int sprite = (definition[0] & 255) << 8 | (definition[1] & 255);
@@ -119,7 +118,7 @@ final class SceneModels {
 
   private <T> T definition(Map<Integer, T> cache, int group, int id,
       java.util.function.BiFunction<Integer, byte[], T> read) {
-    // A missing archive is not cached: the next client tick may have loaded it.
+    // Don't cache missing archives; retry on later tick.
     return cache.computeIfAbsent(id, key -> {
       byte[] bytes = config(group, key);
       return bytes == null ? null : read.apply(key, bytes);
@@ -249,8 +248,7 @@ final class SceneModels {
   }
 
   Model player(Look look, Pose pose) {
-    // Older secondary actors have only the active sequence. Its hand overrides
-    // are still authoritative even when the action flag was not recorded.
+    // Legacy secondary actors have only active sequence; its hand overrides apply even without action flag.
     boolean legacy = !pose.observed && pose.id >= ReplayScene.CROWD_MESH_START;
     if ((!pose.action && !legacy) || pose.seq < 0 || look.morph >= 0) return player(look);
     Animation action = sequences.computeIfAbsent(pose.seq, client::loadAnimation);
@@ -286,12 +284,12 @@ final class SceneModels {
     if (client.getIndexConfig() == null) return null;
     return definition(movement, se.sandr.killcam.cache.ConfigType.NPC.getId(), id, (key, raw) -> {
       try {
-        // configureForRevision expects the archive revision, not the client build number.
+        // configureForRevision uses archive revision, not client build.
         NpcLoader loader = new NpcLoader();
         if (client.getRevision() < 210) loader.configureForRevision(0);
         return loader.load(key, raw);
       } catch (RuntimeException unsupported) {
-        // The API composition still provides the basic geometry and recolours.
+        // API composition supplies geometry and recolours.
         return null;
       }
     });
@@ -346,8 +344,7 @@ final class SceneModels {
   }
 
   void warmPose(Model base, Pose pose) {
-    // Maya tracks load a sequence as a unit. Legacy frames can reside in different
-    // archives, so still touch each of those before playback. Never retain a posed model.
+    // Maya loads whole sequence; touch all legacy frame archives before playback. Never retain posed models.
     if (pose.observed && maya(pose.seq) && (pose.movement < 0 || maya(pose.movement))) {
       long key = ((long) pose.seq << 32) | (pose.movement & 0xFFFFFFFFL);
       if (!warmedTracks.add(key)) return;
@@ -388,8 +385,7 @@ final class SceneModels {
     int frame = Math.min(pose.frame, anim.getNumFrames() - 1);
     int[] lengths = anim.getFrameLengths();
     int frameMs = lengths != null && frame < lengths.length ? (lengths[frame] + 1) * 20 : 20;
-    // Repeated snapshots bound the phase. If the span exceeds a native keyframe,
-    // it may contain a loop, so restart the estimate from the latest observation.
+    // Repeats bound phase; beyond native keyframe, possible loop means estimate from latest observation.
     int elapsed = pose.confirmed >= frameMs ? pose.elapsed - pose.confirmed : pose.elapsed;
     AnimationController action = new AnimationController(client, anim).setFrame(frame);
     if (pose.hold) action.setOnFinished(a -> a.setFrame(-1));

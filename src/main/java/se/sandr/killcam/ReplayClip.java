@@ -31,14 +31,14 @@ final class ReplayClip {
   String pkVictim;
   ReplayItems items;
   boolean test, normalWorld, localMotion;
-  // Both full-length formats are 14 s. Never infer the marker from HP or duration alone.
+  // Both formats: 14s. Never infer marker from HP/duration alone.
   boolean tenFour;
-  // Transient auto-save instruction. On disk these remain non-shareable test clips.
+  // Transient auto-save; stored test clips remain non-shareable.
   boolean devDeath;
   boolean unconfirmed;
-  // v15 has two variants. Only the filtered copy may be accepted by the relay.
+  // v15 variants: relay accepts only filtered copy.
   boolean rich, publicTrack;
-  // Local provenance only. Decoding bytes never authorizes a lookup.
+  // Local provenance; decoding bytes never authorizes lookup.
   boolean fromRelay;
   int availableFrom;
 
@@ -55,7 +55,7 @@ final class ReplayClip {
   final List<Overheads> overheads = new ArrayList<>();
   final ReplayCrowd crowd = new ReplayCrowd();
   final ReplayArena arena = new ReplayArena();
-  // Used to select the PvP track before encoding. Neither field is written to a replay.
+  // PvP pre-encoding selection; neither field serialized.
   final Map<Integer, String> combatants = new HashMap<>();
   String killer;
 
@@ -93,7 +93,7 @@ final class ReplayClip {
     return Math.max(0, lastAt(frames, time, f -> f.time));
   }
 
-  /** Last sample at or before time, or -1 if the track has not begun. */
+  /** Last sample <= time; -1 before track starts. */
   static <T> int lastAt(List<T> samples, int time, ToIntFunction<T> timestamp) {
     int lo = 0, hi = samples.size();
     while (lo < hi) {

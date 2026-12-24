@@ -29,14 +29,14 @@ import se.sandr.killcam.ReplayClip.Location;
 import se.sandr.killcam.ReplayCrowd.Member;
 import se.sandr.killcam.ReplayCrowd.Shot;
 
-/** The original HCW event format, with Postcard integers and raw DEFLATE. */
+/** Original HCW wire format: Postcard integers, raw DEFLATE. */
 final class ReplayCodec {
   static final int LEGACY_RELAY_LIMIT = 8 * 1024;
   static final int STANDARD_LIMIT = 20 * 1024;
   static final int LIMIT = 80_000;
-  // Separate negotiation preserves the exact HCW-Max-Payload value understood by 1.1.3.
+  // Separate negotiation preserves 1.1.3 HCW-Max-Payload value.
   static final String BATTLE_HEADER = "HCW-Battle-Max-Payload";
-  // A flag on the base track, never on a wrapper. It also signals per-hit player targets.
+  // Base-track-only flag; also enables per-hit player targets.
   private static final int TEN_FOUR = 0x40;
   static boolean baseTrack(int tag) {
     return tag >= BASE && tag <= WITH_ITEMS || tag >= (TEN_FOUR | LONG) && tag <= (TEN_FOUR | RICH);
@@ -79,7 +79,7 @@ final class ReplayCodec {
       ReplayClip view = project(clip, ShareKind.LEGACY, stride, count, 0, false, fighters, 0, false);
       byte[] data = fitRelay(view, payloadLimit);
       if (data != null) return data;
-      // Drop secondary fighters before thinning the main track.
+      // Drop secondary fighters before thinning primary.
       if (count > 0) count--;
       else if (stride >= clip.frames.size()) throw new IOException("replay exceeds the relay budget");
       else stride *= 2;
@@ -103,7 +103,7 @@ final class ReplayCodec {
     int npcStart = battle && fighters.size() > ReplayCrowd.STANDARD_PER_TYPE
         ? ReplayCrowd.PLAYER_LIMIT : ReplayCrowd.STANDARD_PER_TYPE;
     int max = battle ? ReplayCrowd.PLAYER_LIMIT : ReplayCrowd.STANDARD_PER_TYPE;
-    // Keep every participant for the first four levels before reducing the roster.
+    // All participants through first four levels.
     int[] caps = {max, max, max, max, battle ? 25 : 5, battle ? 10 : 2, battle ? 2 : 1, 0, 0};
     for (int level = 0; level < caps.length; level++) {
       int stride = level < 2 ? 1 : 1 << Math.min(level - 1, 6);
@@ -138,8 +138,8 @@ final class ReplayCodec {
     boolean privateSource() { return this == LEGACY || this == RICH; }
   }
 
-  /** One traversal for every public roster. A private projection remaps only authorized
-   * participants; the public reductions preserve existing actor keys exactly. */
+  /** Shared roster traversal: private remaps only authorized participants;
+    * public reductions preserve actor keys. */
   private static Set<Integer> projectCrowd(ReplayClip source, ReplayClip shared, Map<Integer, Integer> looks,
       Map<String, Integer> fighters, int limit, int stride, Map<Integer, Integer> npcKeys, int npcStart,
       ShareKind mode) {
@@ -178,7 +178,7 @@ final class ReplayCodec {
     return kept;
   }
 
-  // Re-negotiate or shrink only the anonymised upload, never a private recording.
+  // Renegotiate/shrink only anonymised upload, never private recording.
   static byte[] adaptUpload(byte[] payload, int budget, boolean rich, boolean pvp, boolean pk) throws IOException {
     ReplayClip clip = decode(payload);
     check(validRelayPayload(clip) && budget > 0 && budget <= LIMIT, "invalid upload");
@@ -189,7 +189,7 @@ final class ReplayCodec {
     return reduced(clip, budget, rich && clip.rich, pvp);
   }
 
-  // An HTTP 413 retry can only remove detail from the already negotiated public track.
+  // HTTP 413: thin only the negotiated public track.
   static byte[] reduceUpload(byte[] payload, int budget) throws IOException {
     ReplayClip clip = decode(payload);
     check(validRelayPayload(clip) && budget > 0 && budget < payload.length, "invalid reduced upload");
@@ -206,7 +206,7 @@ final class ReplayCodec {
     return bytes;
   }
 
-  // The server only calls this on an already validated, anonymised v15 track.
+  // Server uses only validated, anonymised v15 tracks.
   static byte[] legacyCopy(ReplayClip clip, int budget) throws IOException {
     check(clip.rich && validRelayPayload(clip), "not a shared track");
     clip = previousWindow(clip);
@@ -214,9 +214,8 @@ final class ReplayCodec {
     return fitPublic(clip, Math.min(budget, STANDARD_LIMIT), false, true, null);
   }
 
-  // 1.1.3 validates a real death at exactly 7 s. Align its view by trimming the oldest
-  // three seconds, never by faking a death or moving individual attacks. The old player
-  // holds the last observation once the four seconds of post-roll have run out.
+  // 1.1.3 requires death at 7s: trim oldest 3s, never fake death
+  // or retime attacks. Old player holds final pose after 4s post-roll.
   static ReplayClip previousWindow(ReplayClip from) {
     if (!from.tenFour) return from;
     int cut = ReplayClip.BEFORE - ReplayClip.LEGACY_BEFORE;
@@ -235,8 +234,8 @@ final class ReplayCodec {
     to.killer = from.killer;
     to.archiveTotalLevel = from.archiveTotalLevel;
     to.combatants.putAll(from.combatants);
-    // Trimming before or after relay negotiation must retain the same outfits.
-    // Number only appearances still used in the shorter view, recorder first.
+    // Trimming either side of negotiation preserves outfits.
+    // Renumber surviving appearances, recorder first.
     Map<Integer, Integer> looks = new HashMap<>();
     for (var map : from.sceneChanges)
       to.sceneChanges.add(new Location(map.time-cut,map.plane,map.x,map.y,map.chunks));
@@ -274,7 +273,7 @@ final class ReplayCodec {
     return track.subList(Math.max(0, ReplayClip.lastAt(track, time, timestamp)), track.size());
   }
 
-  // Input is the already filtered standard public track. Newer clients keep the full recording.
+  // Input: filtered standard public track; newer clients keep full recording.
   static byte[] previousTrack(byte[] narrow) throws IOException {
     byte[] named = ReplayDetails.inner(narrow);
     byte[] inner = ReplayNames.withoutNames(named);
@@ -286,7 +285,7 @@ final class ReplayCodec {
     return result != null ? result : reduced(view, STANDARD_LIMIT, view.rich, true);
   }
 
-  // A sparse 50-player battle can fit in 20 KiB and still exceed an older decoder's actor limit.
+  // Sparse 50-player battle may fit 20 KiB but exceed old actor limits.
   static boolean needsBattle(ReplayClip clip, int bytes) {
     if (bytes > STANDARD_LIMIT) return true;
     for (var frame : clip.crowd.frames) {
@@ -299,8 +298,8 @@ final class ReplayCodec {
     return false;
   }
 
-  // Project only an already filtered public recording. Never promote private names or bystanders.
-  // Keep the original keys so that attacks cannot be redirected to a different participant.
+  // Project filtered public data only; never private names/bystanders.
+  // Preserve keys to avoid redirecting attacks.
   static byte[] standardCopy(ReplayClip clip) throws IOException {
     return standardCopy(clip, STANDARD_LIMIT);
   }
@@ -315,8 +314,8 @@ final class ReplayCodec {
     return data;
   }
 
-  // Prepare extensions against the final filtered roster, then reserve their bytes before
-  // packing the legacy-readable base. Only the standard-client path wraps names immediately.
+  // Build extensions from final filtered roster; reserve before legacy base.
+  // Only standard-client path wraps names immediately.
   private static byte[] fitDetailed(ReplayClip clip, int budget, ReplayDetails details, ReplayNames names) throws IOException {
     if (details != null) details.targets(clip);
     trimLegacyShots(clip);
@@ -348,8 +347,8 @@ final class ReplayCodec {
     }
   }
 
-  // The recorder's scene keys must not leak into public data or accidentally designate
-  // a different fighter after filtering, key remapping or a smaller retry.
+  // Scene keys must never leak or refer to another fighter after
+  // filtering, remapping or smaller retry.
   private static void mapPlayerHits(ReplayClip from, ReplayClip to, Map<String,Integer> fighters) {
     Set<Integer> players = null;
     for (int i=0; i<to.frames.size(); i++) {
@@ -393,8 +392,8 @@ final class ReplayCodec {
     return opponentObserved ? fighters : Map.of();
   }
 
-  /** The same public view construction serves upload negotiation, retries and old viewer copies.
-   * Policy selects only the compatible roster, arena detail and projectile budget. */
+  /** Shared public view for negotiation, retries and old viewers.
+    * Policy selects roster, arena detail and projectile budget only. */
   private static ReplayClip project(ReplayClip source, ShareKind mode, int stride, int cap, int level,
       boolean rich, Map<String, Integer> fighters, int npcStart, boolean detailed) {
     Map<Integer, Integer> looks = new HashMap<>(), npcs = new HashMap<>();
@@ -440,7 +439,7 @@ final class ReplayCodec {
   private static void projectShots(ReplayClip source, ReplayClip copy, ShareKind mode, Map<String,Integer> fighters,
       Map<Integer,Integer> npcs, Set<Integer> kept, int cap, int stride, int level, boolean detailed) {
     if (mode == ShareKind.RETRY) {
-      // A retry starts from filtered public data; keep ordering for the target table.
+      // Retry filtered data; preserve target-table ordering.
       if (copy.rich && stride < 1024) copy.crowd.shots.addAll(source.crowd.shots);
       return;
     }
@@ -498,7 +497,7 @@ final class ReplayCodec {
         || clip.sceneChanges.stream().anyMatch(location -> frame.time == location.time);
   }
 
-  // Keep short attacks and movement transitions between samples during the first size reductions.
+  // Preserve short attacks/motion transitions in first reductions.
   private static boolean animationChanged(State current, State previous) {
     return current.actor.seq != previous.actor.seq || current.npc != null && previous.npc != null
         && current.npc.actor.seq != previous.npc.actor.seq;
@@ -527,7 +526,7 @@ final class ReplayCodec {
     if (!eligibleForRelay(clip)) return false;
     if (clip.rich) {
       if (!clip.publicTrack) return false;
-      // Older public tracks assigned NPCs from slot 10. Large tracks reserve 0..49 for players.
+      // Old tracks: NPC slots >=10; large tracks reserve 0..49 for players.
       int firstNpc = Integer.MAX_VALUE, lastPlayer = -1;
       for (var frame : clip.frames) {
         NpcData primary = frame.state.npc;
@@ -600,7 +599,7 @@ final class ReplayCodec {
     byte[] events = Arrays.copyOf(wire, count);
     if (clip.items == null) return events;
     check(version == RICH && (clip.items.inventory != null || clip.items.equipment != null), "invalid item snapshot");
-    // Keep the v15 event stream independently readable by older clients.
+    // v15 event stream independently readable by old clients.
     Wire items = new Wire();
     items.stacks(clip.items.inventory, ReplayItems.CAPACITY);
     items.stacks(clip.items.equipment, ReplayItems.WORN.length);
@@ -621,7 +620,7 @@ final class ReplayCodec {
         .put(items.out.toByteArray()).put(events).array();
   }
 
-  // Only for already validated or locally encoded messages.
+  // Validated or locally encoded messages only.
   static byte[] withoutItems(byte[] wire) {
     if (wire[0] != WITH_ITEMS) return wire;
     int offset = 3 + Short.toUnsignedInt(ByteBuffer.wrap(wire).getShort(1));
@@ -675,7 +674,7 @@ final class ReplayCodec {
     return clip;
   }
 
-  /** Strictly expand one complete stream, including its boundary and all compressed bytes. */
+  /** Strictly expand one complete stream and all compressed bytes. */
   static ByteBuffer inflate(byte[] packed, int offset, int length, int max, boolean raw) throws IOException {
     check(max >= 0 && max < Integer.MAX_VALUE, "invalid expansion limit");
     int limit = max + 1;
@@ -718,7 +717,7 @@ final class ReplayCodec {
   @FunctionalInterface
   interface ByteSource { int read() throws IOException; }
 
-  /** Unsigned LEB128. The caller chooses 32-bit bit patterns or 63-bit nonnegative values. */
+  /** Unsigned LEB128: caller chooses 32-bit pattern or nonnegative 63-bit value. */
   static long readUnsigned(ByteSource source, int bits) throws IOException {
     long result = 0;
     for (int shift = 0; shift < bits; shift += 7) {
@@ -849,8 +848,8 @@ final class ReplayCodec {
     if (!valid) throw new IOException(explanation);
   }
 
-  /** One schema for both directions of the existing wire format. Bounds are checked by
-   * both directions, and source objects remain untouched by the writer. */
+  /** Shared existing wire schema; validate both directions,
+    * writer never mutates source. */
   private static final class Wire {
     final ByteBuffer in;
     final ByteArrayOutputStream out;
@@ -1052,7 +1051,7 @@ final class ReplayCodec {
       return actor(source, null, ALL_FIELDS);
     }
 
-    // Both the full and delta pose use the same fields; only position and yaw change encoding.
+    // Full/delta pose fields identical; encode position/yaw differently.
     ActorData actor(ActorData source, ActorData previous, int fields) throws IOException {
       ActorData out = new ActorData(), old = previous == null ? INITIAL_ACTOR : previous;
       if (reading) source = out;
@@ -1127,7 +1126,7 @@ final class ReplayCodec {
       return out;
     }
 
-    /** Crowd poses use one delta schema, retaining exactly the legacy actor keys and order. */
+    /** Shared crowd delta schema; preserve legacy keys and order. */
     void crowd(ReplayClip clip, ReplayNames retained) throws IOException {
       var crowd = clip.crowd;
       var rows = new CrowdRows(clip, retained);
@@ -1251,7 +1250,7 @@ final class ReplayCodec {
       PropKey key = new PropKey(u(source.key.x, 16383), u(source.key.y, 16383), u(source.key.id, MAX_OBJECT_ID), b(source.key.type, 31));
       int model = u(source.model + 1, MAX_OBJECT_ID + 1) - 1;
       if (model < 0) {
-        // Absent models omit these fields on wire; still reject invalid caller data.
+        // Omit fields of absent models on wire; still validate caller data.
         check(validLocalPoint(source.x, source.y) && source.height >= -16384 && source.height < 16384
             && source.yaw >= 0 && source.yaw < 2048 && validAnimation(source.sequence, source.frame), "invalid absent object");
         return Prop.absent(key);

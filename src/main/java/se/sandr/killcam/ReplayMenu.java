@@ -17,7 +17,7 @@ import net.runelite.api.NPCComposition;
 import net.runelite.api.gameval.NpcID;
 import net.runelite.client.ui.FontManager;
 
-/** A read-only replica. These rows have no connection to the live game's menu or input. */
+/** Read-only replica, disconnected from live menu/input. */
 @RequiredArgsConstructor
 final class ReplayMenu {
   static final String TITLE = "Choose Option";
@@ -28,7 +28,7 @@ final class ReplayMenu {
       new Color(0xc0ff00), new Color(0x80ff00), new Color(0x40ff00), Color.GREEN
   };
 
-  /** Copy only the display metadata. No reference to the game or its menu actions. */
+  /** Display metadata only; no game/menu-action references. */
   @RequiredArgsConstructor
   static final class Npc {
     final String name;
@@ -38,14 +38,14 @@ final class ReplayMenu {
       String name = definition.getName();
       if (name == null || name.isBlank() || "null".equalsIgnoreCase(name) || name.length() > 80) name = null;
       int level = definition.getCombatLevel();
-      // The unscaled Doom cache entry is below the first playable delve.
+      // Unscaled Doom cache entry is below first playable delve.
       if (id == NpcID.DOM_BOSS && level == 508) level = 558;
       return new Npc(name, level);
     }
   }
 
   static int combat(ReplayLevels.State s) {
-    // Convert SkillTab indices to the order expected by Experience.getCombatLevel.
+    // Map SkillTab indices to Experience.getCombatLevel order.
     return s == null ? 0 : Experience.getCombatLevel(s.base(0), s.base(3), s.base(6), s.base(1),
         s.base(15), s.base(9), s.base(12));
   }
@@ -153,7 +153,7 @@ final class ReplayMenu {
       g.drawImage(image, x, baseline - font.ascent, null);
       return x + image.getWidth() - 1;
     }
-    // RuneLite's bundled font also works in previews and while the game cache is loading.
+    // Bundled font works in previews and during cache loading.
     if (shadow) ReplayProfileCard.draw(g, part, x, baseline + 2, color);
     else {
       g.setColor(color);

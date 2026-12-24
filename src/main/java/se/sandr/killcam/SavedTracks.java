@@ -5,7 +5,7 @@ import java.nio.ByteBuffer;
 import java.util.Map;
 import java.util.zip.CRC32;
 
-/** Local-only role selection for a later Share. Names are held separately in the private clip. */
+/** Local-only share roles; names separate in private clip. */
 final class SavedTracks {
   private static final byte OTHER = -1, NPC = -2;
   static final int LIMIT = Integer.BYTES + ReplayCrowd.MAX_SNAPSHOTS * ReplayCrowd.PLAYER_LIMIT
@@ -13,7 +13,7 @@ final class SavedTracks {
 
   private SavedTracks() {}
 
-  // Keep the original role slots when a personal PvP death is reopened for a manual Share.
+  // Manual share of reopened personal PvP death retains role slots.
   static byte[] encode(ReplayClip clip, byte[] replay) {
     boolean roles = clip.pkVictim != null || ReplayDetails.inner(replay)[0] == ReplayNames.PRIVATE && clip.killer != null;
     Map<String, Integer> fighters = roles ? ReplayCodec.pvpFighters(clip) : Map.of();

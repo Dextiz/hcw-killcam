@@ -8,7 +8,7 @@ import net.runelite.api.MessageNode;
 import net.runelite.api.events.ChatMessage;
 import net.runelite.client.util.Text;
 
-/** Matches an actual game broadcast to one local replay. */
+/** Match a game broadcast to one local replay. */
 final class DeathBroadcast {
   private static final String NAME = "([a-z0-9 _-]{1,12})";
   private static final Pattern PLAYER_NAME = Pattern.compile(NAME, Pattern.CASE_INSENSITIVE);
@@ -24,7 +24,7 @@ final class DeathBroadcast {
   static String plain(String line) {
     if (line == null) return "";
     String text = Text.removeTags(line).replace('\u00a0', ' ').strip();
-    // RuneLite can expose the game's leading colour token before converting it to a <col> tag.
+    // RuneLite may expose the leading colour token before <col> conversion.
     text = CHAT_TIME.matcher(text).replaceFirst("");
     return ORANGE.matcher(text).replaceFirst("");
   }
@@ -70,7 +70,7 @@ final class DeathBroadcast {
     ChatMessageType type = event.getType();
     if (type != ChatMessageType.BROADCAST && type != ChatMessageType.GAMEMESSAGE) return null;
     String line = plain(event.getMessage());
-    // A mirrored notification is display-only, including after chat history is restored.
+    // Mirrored notifications stay display-only after history restore.
     if (line.startsWith("[HCW] ") || line.startsWith("New Kill Cam for ")) return null;
     if (type == ChatMessageType.BROADCAST) return line;
     if ((event.getName() != null && !event.getName().isBlank())
@@ -78,12 +78,12 @@ final class DeathBroadcast {
     return line;
   }
 
-  // Replayed chat history must not confirm or display a new loss.
+  // Chat history never confirms or displays new losses.
   static boolean fresh(ChatMessage event, long nowMillis) {
     return Math.abs(nowMillis / 1000 - event.getTimestamp()) <= 15;
   }
 
-  /** Forward only fresh, public system lines. Never send a chat event or its metadata. */
+  /** Forward fresh public system lines only, never events or metadata. */
   static HcwNotice publicNotice(ChatMessage event, long nowMillis) {
     if (event == null || !fresh(event, nowMillis)
         || event.getName() != null && !event.getName().isBlank()

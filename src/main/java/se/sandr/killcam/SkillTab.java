@@ -61,7 +61,7 @@ final class SkillTab {
     ReplayProfileCard.draw(g, text, x, y, Color.YELLOW);
   }
 
-  /** Cache one native-size panel until a level or a sprite changes. */
+  /** Cache native-size panel until level/sprite changes. */
   BufferedImage draw(ReplayLevels.State state) {
     if (drawn == state && image != null) return image;
     if (image == null) image = new BufferedImage(196,266,BufferedImage.TYPE_INT_RGB);

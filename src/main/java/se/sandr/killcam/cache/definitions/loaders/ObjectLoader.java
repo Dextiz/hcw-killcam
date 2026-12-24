@@ -60,7 +60,7 @@ public class ObjectLoader {
         case 65: def.setModelSizeX(in.readUnsignedShort()); break;
         case 66: def.setModelSizeHeight(in.readUnsignedShort()); break;
         case 67: def.setModelSizeY(in.readUnsignedShort()); break;
-        // Translations are signed, unlike model IDs and scale factors.
+        // Signed translations; unsigned IDs/scales.
         case 70: def.setOffsetX(in.readShort()); break;
         case 71: def.setOffsetHeight(in.readShort()); break;
         case 72: def.setOffsetY(in.readShort()); break;
@@ -84,7 +84,7 @@ public class ObjectLoader {
     def.setObjectTypes(types);
   }
 
-  // Consume non-rendering attributes without building interaction, audio or variant tables.
+  // Skip interaction, audio and variant tables.
   private static void skipAttribute(InputStream in, int op) {
     switch (op) {
       case 17: case 18: case 22: case 23: case 27: case 62:
@@ -105,7 +105,7 @@ public class ObjectLoader {
         if (op == 92 || op == 98) in.skip(width); // fallback
         in.skip((in.readUnsignedByte() + 1) * width);
         break;
-      // Current (revision 220+) sound records include the retain byte.
+      // Revision 220+ sounds include retain byte.
       case 78: in.skip(4); break;
       case 79:
         in.skip(6);

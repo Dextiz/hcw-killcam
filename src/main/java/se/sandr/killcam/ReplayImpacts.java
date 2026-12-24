@@ -4,10 +4,10 @@ import java.util.ArrayList;
 import java.util.List;
 import se.sandr.killcam.ReplayFlightIndex.Event;
 
-/** Align only unambiguous projectile/ordinary hitsplat pairs. Never invent damage or a new shot. */
+/** Align unambiguous projectile/ordinary hitsplat pairs; never invent damage or shots. */
 final class ReplayImpacts {
   private static final int WINDOW = 120; // six client cycles
-  // Two NPCs of the same type can trade places. Prefer the actual instance or scene key.
+  // Prefer NPC instance/scene key: same-type NPCs can trade places.
   static int identity(KillCamRuntime.NpcData npc) {
     return npc.index >= 0 ? 65536 + npc.index : npc.crowdKey >= 0 ? 131072 + npc.crowdKey : npc.id;
   }

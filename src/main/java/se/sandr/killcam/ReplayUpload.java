@@ -5,7 +5,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.function.IntConsumer;
 
-/** One filtered payload, bound to the login and consent that created it. Worker thread only. */
+/** Filtered upload bound to original login/consent. Worker only. */
 final class ReplayUpload {
   enum Action { WAIT, SEND, RETRY_LATER, SENT, FAILED, REJECTED }
   static final long POLL_MS = 250, RETRY_MS = 5000;
@@ -30,7 +30,7 @@ final class ReplayUpload {
   static ReplayUpload prepare(ReplayClip clip, long mode, long session, ReplayRelay.Capabilities known, UUID id)
       throws IOException {
     if (known != null && clip.pkVictim != null && !known.pk) throw new IOException("Relay lacks PK support");
-    // Let the relay negotiate optional snapshots before falling back to an older format.
+    // Negotiate optional snapshots before legacy fallback.
     boolean wait = known == null && (clip.rich || clip.pkVictim != null || clip.availableFrom > 0 || clip.items != null);
     int limit = known != null ? known.limit : wait ? ReplayCodec.LIMIT : ReplayCodec.LEGACY_RELAY_LIMIT;
     if (clip.kind != ReplayDetails.HCW && known != null && !known.details)
@@ -40,7 +40,7 @@ final class ReplayUpload {
     Map<String, Integer> slots = named ? ReplayCodec.pvpFighters(clip) : Map.of();
     ReplayNames names = named ? ReplayNames.fighters(clip, slots) : null;
     int budget = limit - (named ? names.bytes() : 0);
-    // Name slots and actors must use the same roster. A legacy time cut needs a fresh selection.
+    // Name slots match actor roster; reselect after legacy time cut.
     if (known != null && !known.details) clip = ReplayCodec.previousWindow(clip);
     ReplayDetails details = named && (known == null || known.details) ? new ReplayDetails(clip, names) : null;
     byte[] filtered = details != null
@@ -75,7 +75,7 @@ final class ReplayUpload {
     waitingForRelay = wait;
   }
 
-  // Only an explicit retry can renew an expired handshake. Keep the same id and filtered bytes.
+  // Explicit retry alone renews expired handshake; retain ID and filtered bytes.
   void begin(long now) {
     retries = 0;
     deadline = now + NEGOTIATION_MS;
@@ -83,13 +83,13 @@ final class ReplayUpload {
 
   Action next(ReplayRelay.Capabilities known, long now) {
     if (!waitingForRelay) return Action.SEND;
-    // A reply may have arrived after the deadline but before this worker tick.
+    // Reply may arrive between deadline and worker tick.
     if (now >= deadline) return Action.FAILED;
     if (known == null) return Action.WAIT;
     try {
       if (kind != ReplayDetails.HCW && !known.details) return Action.REJECTED;
       ReplayNames names = details == null ? null : details.publicNames;
-      // The first death can precede the relay handshake. Narrow the already filtered copy only.
+      // Death may precede handshake; narrow filtered copy only.
       if (known.limit <= ReplayCodec.STANDARD_LIMIT && details != null
           && details.needsBattle(bytes.length + names.bytes())) {
         ReplayClip full = ReplayCodec.decode(details.wrap(names.share(bytes, ReplayCodec.LIMIT),
@@ -135,13 +135,13 @@ final class ReplayUpload {
           ? ReplayCodec.LEGACY_RELAY_LIMIT : bytes.length / 2;
       try {
         if (bytes.length > ReplayCodec.STANDARD_LIMIT || ReplayPrecision.hasBars(bytes)) {
-          // Thin the already public actors and their health together on a smaller retry.
+          // Shrink public actors and HP together on retry.
           bytes = ReplayCodec.standardCopy(ReplayCodec.decode(bytes),
               bytes.length > ReplayCodec.STANDARD_LIMIT ? ReplayCodec.STANDARD_LIMIT : budget);
         } else if (bytes[0] == ReplayDetails.SHARED) {
           byte[] inner = ReplayDetails.inner(bytes);
           ReplayClip original = ReplayCodec.decode(bytes);
-          // The smaller retry still contains every target from the compatible inner track.
+          // Retain all compatible inner-track targets.
           ReplayCodec.trimLegacyShots(original);
           ReplayDetails retained = new ReplayDetails(original);
           int room = budget - retained.reserve();

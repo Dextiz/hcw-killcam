@@ -28,7 +28,7 @@ package se.sandr.killcam.cache.definitions;
 import lombok.Getter;
 import lombok.Setter;
 
-/** Object attributes consumed by the replay renderer. */
+/** Replay object attributes. */
 @Getter
 @Setter
 public class ObjectDefinition {

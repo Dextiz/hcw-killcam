@@ -177,7 +177,7 @@ final class ReplayMotion {
     } else if (current.state.actor != actor) return null;
     if (other.motion == null) return null;
     float dx = Math.abs(actor.preciseX() - other.preciseX()), dy = Math.abs(actor.preciseY() - other.preciseY());
-    // A real step can travel up to 16 local units per client cycle.
+    // Real step: <=16 local units/client cycle.
     float maximumStep = Math.min(2, Math.max(16, gap * (16f / 20)) / 128);
     return Math.max(dx, dy) <= maximumStep ? other : null;
   }
@@ -210,7 +210,7 @@ final class ReplayMotion {
       duration = event.playDuration();
       Location location = clip.location(scene);
       float[] origin = event.anchor == null ? null : player.position(event.time, event.anchor, location);
-      // Preserve the original floating-point translation for absolute crowd tiles.
+      // Preserve float translation for absolute crowd tiles.
       float[] source = event.anchor == null ? tile(event.fromX, event.fromY, location)
           : new float[]{origin[0] + event.fromX, origin[1] + event.fromY};
       float[] target = event.anchor == null ? tile(event.toX, event.toY, location)
@@ -277,7 +277,7 @@ final class ReplayMotion {
         float dt = Math.min(EFFECT_STEP, remaining);
         float vx = (target[0] - x) / remaining, vy = (target[1] - y) / remaining;
         float acceleration = 2 * (height(ground, target, endHeight) - z - vz * remaining) / (remaining * remaining);
-        // Projectile heads point along model -Z. ReplayRaster uses positive world height.
+        // Projectile heads face model -Z; raster world height is positive.
         yaw = (float) Math.atan2(-vx, -vy) / ANGLE;
         pitch = (float) Math.atan2(-vz, 128 * Math.hypot(vx, vy));
         write(samples, i * WIDTH, x, y, z, yaw, pitch);

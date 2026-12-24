@@ -28,7 +28,7 @@ import static se.sandr.killcam.ReplayMotion.mix;
 final class ReplayScene {
   private static final int POSE_STEP = 40;
   static final int CROWD_MESH_START = ReplayMeshId.CROWD.key(0);
-  // Keep the 100-actor timeline from requesting a native model for all 14,100 samples.
+  // Bound model requests across 14,100 samples/100 actors.
   static final int MAX_DENSE_POSES = 2048;
   final ReplayClip clip;
   ReplayLootView.Item[] loot = new ReplayLootView.Item[0];
@@ -40,7 +40,7 @@ final class ReplayScene {
   final Map<Integer, ReplaySprites.Style> hitsplats = new HashMap<>();
   private final int[] lastHit;
   private final int[] hitSlots = new int[ReplayCrowd.ACTOR_LIMIT + 2];
-  // Scratch positions for the overhead pass. Model and bar use the same tween and floor.
+  // Shared tween/floor scratch positions for models and bars.
   private final float[][] barPositions = new float[ReplayCrowd.PLAYER_LIMIT][2];
   private final float[] barHeights = new float[ReplayCrowd.PLAYER_LIMIT];
   private final int[] barFills = new int[ReplayCrowd.PLAYER_LIMIT];
@@ -62,7 +62,7 @@ final class ReplayScene {
 
   ReplayScene(ReplayClip clip) {
     this.clip = clip;
-    // Keep the choice stable when actors arrive or leave during a large fight.
+    // Stable choice across actor churn.
     denseCrowd = clip.crowd.frames.stream().anyMatch(frame -> frame.members.length > 2 * ReplayCrowd.STANDARD_PER_TYPE);
     arenaPlayback = new ReplayArenaPlayback(clip);
     player = new ReplayMotion(clip, false);
@@ -75,7 +75,7 @@ final class ReplayScene {
     Set<Integer> times = new TreeSet<>();
     for (int t = 0; t <= clip.duration; t += POSE_STEP) times.add(t);
     for (ReplayClip.Overheads event : clip.overheads) times.add(event.time);
-    // A seek starts at its frame's latest hit, then visits only earlier hits.
+    // Seek backward from frame's latest hit.
     lastHit = new int[clip.frames.size() + 1];
     lastHit[0] = -1;
     for (int i = 0; i < clip.frames.size(); i++) {
@@ -83,7 +83,7 @@ final class ReplayScene {
       lastHit[i + 1] = frame.state.hit == null ? lastHit[i] : i;
       times.add(frame.time);
     }
-    // Reserve each distinct effect before spending the budget on animation frames.
+    // Budget distinct effects before animation frames.
     for (var event : flightEvents) addEffect(event.effect, 0);
     for (var event : flightEvents) addEffect(event.effect, event.duration());
     player.addPoseTimes(times);
@@ -180,8 +180,7 @@ final class ReplayScene {
         addPrimaryPose(npc, result, shared);
       }
     }
-    // Only the first occurrence of a new pose is a keyframe. Overheads, hits and
-    // repeated observations must not restart the blend.
+    // Keyframe = first new pose; overheads, hits and repeats cannot restart blending.
     for (int i = 0; i < primaryMeshes.length; i++) {
       ReplayTween previous = i >= 2 && continuous(i, false) ? primaryPoses[i - 2] : null;
       primaryPoses[i] = ReplayTween.append(previous, primaryMeshes[i], poseTimes[i / 2]);
@@ -209,7 +208,7 @@ final class ReplayScene {
         && crossfade(first, second);
   }
 
-  // Never start an attack or a player's death early. Ease back into locomotion.
+  // Never advance attacks/death; ease into locomotion.
   private static boolean crossfade(ActorData a, ActorData b) {
     if (a.seq == 836 || b.seq == 836 || b.seq < 0) return false;
     return b.motion != null ? !b.motion.action : b.seq == 808 || b.seq == 813 || b.seq == 819
@@ -227,8 +226,7 @@ final class ReplayScene {
 
   private void addPrimaryPose(Pose pose, List<Pose> result,
       Map<List<Integer>, Integer> shared) {
-    // Measured tracks use exact frames. Estimated tracks tick in 20 ms units and may
-    // restart at the last observation, so both clocks and the hold flag must match.
+    // Measured: exact frames. Estimated: 20 ms ticks/restart at last observation; both clocks and hold must match.
     List<Integer> key = pose.observed
         ? List.of(pose.look, pose.npc, pose.seq, pose.frame, pose.movement,
             pose.movement < 0 ? 0 : pose.movementFrame, pose.action ? 1 : 0)
@@ -260,7 +258,7 @@ final class ReplayScene {
           ids.put(key, id);
           int look = member.model < 0 ? ~member.model : -1;
           int npc = member.model >= 0 ? member.model : -1;
-          // Give each distinct outfit and NPC a model before spending the budget on extra poses.
+          // Budget distinct outfits/NPCs before extra poses.
           if (!denseCrowd) result.add(pose(id, look, npc, actor, 0, 0, 0, false));
           else if (firstCrowdPose.size() < MAX_DENSE_POSES) {
             if (firstCrowdPose.putIfAbsent(member.model,id) == null)
@@ -387,7 +385,7 @@ final class ReplayScene {
   }
 
   Camera camera(int time) {
-    // Modern replays stay player-centred, including the final ticks before a scene change.
+    // Modern replays stay player-centred through scene end.
     if (!clip.rich && !clip.test) {
       int i = clip.frameAt(time);
       Frame a = clip.frames.get(i), b = next(a, i);
@@ -586,7 +584,7 @@ final class ReplayScene {
     return drawActor(raster, time, mesh, pose, xy[0], xy[1], height(land, xy[0], xy[1]), yaw, npc, false);
   }
 
-  /** Primary and nearby actors share their mesh interpolation and missing-model fallback. */
+  /** Shared actor interpolation and missing-model fallback. */
   private float drawActor(ReplayRaster raster, int time, ReplayMesh mesh, ReplayTween pose,
       float x, float y, float floor, float yaw, boolean npc, boolean dense) {
     if (mesh == null) {

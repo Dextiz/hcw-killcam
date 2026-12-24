@@ -8,7 +8,7 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
 
-/** Separate, bounded tables for a private recording and a negotiated seven-day replay. */
+/** Separate bounded name tables for private and negotiated seven-day replays. */
 final class ReplayNames {
   static final byte PRIVATE = 17;
   static final byte SHARED = 18;
@@ -44,8 +44,7 @@ final class ReplayNames {
 
   int combat(int key) { return combat.getOrDefault(key, 0); }
 
-  // The optional details block uses one byte per name in the *final* table. A
-  // reduced upload may have dropped players, so never use the original roster order.
+  // Details block: one byte/name in the final table; reduced uploads may drop original players.
   byte[] combatBlock(byte[] named) throws IOException {
     if (combat.isEmpty() || (named[0] != SHARED && named[0] != PRIVATE)) return new byte[0];
     ByteBuffer in = ByteBuffer.wrap(named);
@@ -64,7 +63,7 @@ final class ReplayNames {
   }
 
   void readCombat(ByteBuffer in) throws IOException {
-    // A skills timeline starts with a time from 0 to 14000, so its top bit is always clear.
+    // Skill timeline starts at 0..14000: top bit clear.
     if (!in.hasRemaining() || in.get(in.position()) >= 0) return;
     int count = in.get() & 127;
     if (count == 0 || count != labels.size() || in.remaining() < count)
@@ -102,7 +101,7 @@ final class ReplayNames {
     return out.put(events).array();
   }
 
-  // Only slots already present in the filtered public track can receive a name.
+  // Name only slots in filtered public track.
   static ReplayNames fighters(ReplayClip source) {
     return fighters(source, ReplayCodec.pvpFighters(source));
   }
@@ -134,7 +133,7 @@ final class ReplayNames {
     return result;
   }
 
-  // Caller has already validated the envelope. Older clients receive the original v15/v16 stream.
+  // Caller validates envelope; older clients receive original v15/v16 stream.
   static byte[] withoutNames(byte[] payload) {
     if (payload[0] != SHARED) return payload;
     int start = 2;

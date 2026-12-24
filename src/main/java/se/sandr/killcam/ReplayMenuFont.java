@@ -7,7 +7,7 @@ import net.runelite.api.Client;
 import net.runelite.api.SpritePixels;
 import se.sandr.killcam.cache.IndexType;
 
-/** The game's bold menu typeface. Keep just the advances and opaque pixel coordinates. */
+/** Game bold menu font: advances and opaque pixel coordinates only. */
 final class ReplayMenuFont {
   private static final int BOLD_12 = 496;
   private final byte[] advances;

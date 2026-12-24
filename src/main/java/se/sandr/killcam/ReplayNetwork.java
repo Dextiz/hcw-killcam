@@ -10,7 +10,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import okhttp3.*;
 
-/** Shared direct HTTP boundary. Endpoint-specific protocol validation stays in the caller. */
+/** Direct HTTP boundary; callers validate endpoint protocols. */
 final class ReplayNetwork {
   private ReplayNetwork() {}
 
@@ -35,7 +35,7 @@ final class ReplayNetwork {
     return response(call, read, Function.identity());
   }
 
-  /** A callback can never retain an open response or complete twice. */
+  /** Callbacks cannot retain open responses or complete twice. */
   static <T> CompletableFuture<T> response(Call call, Read<T> read,
       Function<IOException, IOException> transportError) {
     var result = new CompletableFuture<T>();
@@ -58,14 +58,14 @@ final class ReplayNetwork {
     return result;
   }
 
-  /** Optional JSON fields are best effort; never parse more than the service's limit. */
+  /** Optional JSON best effort; respect service parse limit. */
   static <T> T json(Response response, long limit, Function<Reader, T> parse) throws IOException {
     ResponseBody body = response.body();
     return response.isSuccessful() && body != null && body.contentLength() <= limit
         && !body.source().request(limit + 1) ? parse.apply(body.charStream()) : null;
   }
 
-  /** Own in-flight requests and invalidate their results on cancellation. Closing is permanent. */
+  /** Own requests; invalidate results on cancel. Close is permanent. */
   static final class Scope {
     private final Set<Call> calls = new HashSet<>();
     private boolean closed;

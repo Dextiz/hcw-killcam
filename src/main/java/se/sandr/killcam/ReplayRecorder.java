@@ -19,7 +19,7 @@ import se.sandr.killcam.KillCamRuntime.Sample;
 import se.sandr.killcam.KillCamRuntime.State;
 import se.sandr.killcam.ReplayCrowd.Member;
 
-/** Keeps the pre-death buffer until a local HCW loss has been confirmed. */
+/** Retains pre-death buffer until confirmed HCW loss. */
 final class ReplayRecorder {
   static final long CONFIRM_WINDOW = 60000;
   private Deque<Observation> history = new ArrayDeque<>();
@@ -32,7 +32,7 @@ final class ReplayRecorder {
   private long restoredSignal = -1;
   private CompletableFuture<ReplayStats> ranking;
 
-  // Only for confirmed events during automatic sharing. Never delay the local save for Hiscores.
+  // Confirmed automatic shares only; Hiscores never delays local save.
   void requestRanking(Function<String, CompletableFuture<ReplayStats>> lookup) {
     if (ranking != null || marker == null || marker.sample.stats == null || marker.sample.test
         || marker.sample.devCapture || !marker.sample.rich || (confirmedAt != signalTime() && pkVictim == null)) return;
@@ -68,7 +68,7 @@ final class ReplayRecorder {
       if (sample.plane != other.plane || Math.abs(a.x - b.x) > 24 || Math.abs(a.y - b.y) > 24) return false;
       int[] from = sample.chunks, to = other.chunks;
       if (from == null || to == null) return from == to;
-      // Instance templates are 5x5 windows centred on the player's current chunk.
+      // Instance: 5x5 chunks centred on player.
       int dx = (b.x >> 3) - (a.x >> 3), dy = (b.y >> 3) - (a.y >> 3);
       if (Math.abs(dx) > 2 || Math.abs(dy) > 2 || from[12] < 0 || to[12] < 0) return false;
       for (int i = 0; i < 25; i++) {
@@ -83,7 +83,7 @@ final class ReplayRecorder {
     }
   }
 
-  // After a respawn the client acknowledges the signal, but playback uses the last frame in the fight.
+  // Respawn acknowledges locally; playback retains last fight frame.
   private long signalTime() {
     return restoredSignal < 0 ? marker.time : restoredSignal;
   }
@@ -130,7 +130,7 @@ final class ReplayRecorder {
     announcedVictim = announcedKiller = null;
   }
 
-  // Keep the fight out of reach until the first sample identifies the new scene.
+  // Isolate fight until first new-scene sample.
   void loading(long now) {
     Observation last = history.peekLast();
     if (marker == null && last != null && now >= last.time && now - last.time <= LOAD_GRACE_MS) {
@@ -157,8 +157,8 @@ final class ReplayRecorder {
       history = beforeLoad;
       beforeLoad = null;
     } else if (!last.sample.ordinaryDev()) {
-      // Keep the new scene separate while a personal death signal may still arrive.
-      // The new position can arrive a tick before HP recovers.
+      // Isolate new scene until pending personal death signal resolves.
+      // Position can precede HP recovery by a tick.
       boolean respawn = sample.state.hp > 0 ? last.state.hp == 0 || sample.deathDuringLoad
           : last.state.hp == 0 && sample.deathDuringLoad;
       if (same && now > last.time && sample.hcw && !sample.test && !last.sample.test && respawn
@@ -225,8 +225,7 @@ final class ReplayRecorder {
     if (!sample.hcw || history.isEmpty()) return null;
     String key = playerKey(victim);
     if (key == null) return null;
-    // The local ActorDeath can precede chat. Use it as the clock, but never as proof
-    // of a kill. Only the matching broadcast can start this separate recording.
+    // ActorDeath supplies time, not proof; only matching broadcast starts this kill recording.
     Observation fallen = null;
     for (Iterator<Observation> it = history.descendingIterator(); it.hasNext();) {
       Observation o = it.next();
@@ -237,7 +236,7 @@ final class ReplayRecorder {
         break;
       }
     }
-    // Several game events can reuse one crowd sample. Reuse must never extend the PK window.
+    // Crowd sample reuse must not extend PK window.
     long end = fallen == null ? now : fallen.time;
     long start = end - BEFORE;
     boolean observed = history.stream().filter(event -> event.time >= start && event.time <= end)
@@ -286,7 +285,7 @@ final class ReplayRecorder {
       }
     }
     boolean ordinary = sample.ordinaryDev() && sample.death;
-    // A real death while a manual ::killcamtest is running takes priority over that test.
+    // Real death overrides manual ::killcamtest.
     if (ordinary && marker != null && marker.sample.test && marker.sample.devCapture
         && !marker.sample.hcw && sceneChanges.isEmpty() && !left) marker = null;
     if (ordinary && devDeath) return false;
@@ -318,14 +317,13 @@ final class ReplayRecorder {
       while (history.size() > 1) {
         Iterator<Observation> samples = history.iterator();
         samples.next();
-        // A burst can share the timestamp at the left edge, including the death tick itself.
-        // Keep every event on that boundary plus one previous pose for interpolation.
+        // Retain all boundary events (including death tick) and one earlier interpolation pose.
         if (samples.next().time >= start) break;
         history.removeFirst();
       }
     }
     if (history.size() >= ReplayClip.MAX_FRAMES - 1) {
-      // Shed ordinary motion before a burst can displace the death or a scene transition.
+      // Drop ordinary motion before death or scene transitions.
       Observation previous = null;
       Iterator<Observation> it = history.iterator();
       while (it.hasNext()) {
@@ -410,8 +408,7 @@ final class ReplayRecorder {
       icons = add(clip, event, start, icons, loot);
       if (expanded) previousCrowd = addCrowd(clip, event, start, previousCrowd);
     }
-    // At the actor/outfit limit a target can be missing. Lose only that splat, never
-    // the whole recording, and do not modify states shared by simultaneous PKs.
+    // Missing target at actor/outfit cap: drop splat only; don't mutate shared PK states.
     for (int i = 0; i < clip.frames.size(); i++) {
       ReplayClip.Frame f = clip.frames.get(i);
       if (f.state.hitPlayer < 0) continue;
@@ -457,7 +454,7 @@ final class ReplayRecorder {
     clip.frames.add(new ReplayClip.Frame(time, outfit, state));
     ReplayLevels.State levels = event.sceneCut ? null : event.sample.levels;
     ReplayLevels.State previous = clip.levels.at(time);
-    // A restart can arrive during the post-roll. Boosts/respawn may change, base progression cannot reset.
+    // Post-roll restart: boosts/respawn may change, never base progression.
     boolean restarted = levels != null && previous != null && levels.total < previous.total;
     if (restarted) levels = previous;
     if (levels != null && clip.pkVictim == null && time == clip.eventTime()
@@ -499,13 +496,11 @@ final class ReplayRecorder {
     ReplayCrowd.Observation[] current = event.sample.crowd;
     List<ReplayCrowd.Frame> frames = clip.crowd.frames;
     if (current != null && current != previous && (current.length > 0 || !frames.isEmpty())) {
-      // Animation and projectile events may arrive much faster than the regular 100 ms clock.
-      // Keep one pose per interval and scene, but still collect every fight and every shot.
+      // Fast events: one pose per 100 ms interval and scene; retain every hit and shot.
       int last = frames.isEmpty() ? -1 : frames.get(frames.size() - 1).time;
       boolean record = last < 0 || last == time || last / ReplayCrowd.SAMPLE_MS != time / ReplayCrowd.SAMPLE_MS
           || clip.sceneAt(last) != clip.sceneAt(time);
-      // The first hit can arrive between roster samples. Include the newly observed
-      // player in this bucket without using an extra frame per hit.
+      // First between-sample hit adds player to bucket without extra frame.
       List<Member> members = record ? new ArrayList<>(current.length) : null;
       for (ReplayCrowd.Observation observation : current) {
         if (observation.look != null && time <= clip.eventTime() && observation.foughtBetween(start, event.time))
@@ -556,8 +551,7 @@ final class ReplayRecorder {
     return current;
   }
 
-  // A despawn or roster refresh can follow a hitsplat in the same millisecond.
-  // Keep only the missing hit recipients for that pose, never across a scene cut.
+  // Same-ms despawn/refresh: retain missing hit recipients for this pose, not across scene cuts.
   private static void retainHitPlayers(ReplayClip clip, int time, List<Member> members) {
     if (time > 0 && clip.sceneAt(time - 1) != clip.sceneAt(time)) return;
     int last = clip.crowd.frames.size() - 1;

@@ -78,13 +78,13 @@ public interface KillCamConfig extends Config {
 
     static void migrate(KillCamConfig config, java.util.function.Predicate<String> flag,
         java.util.function.BiConsumer<String, Object> save) {
-      // Reuse the migration key used by the development builds, per RuneLite profile.
+      // Reuse development-build migration key per RuneLite profile.
       if (flag.test("normalWorldsMigrated20")) return;
       if (config.normalWorlds() == OFF) {
         NormalWorlds old = from(flag.test("watchNormal"), flag.test("watchHcim"), flag.test("watchHcgim"));
         if (old != OFF) save.accept(NORMAL_WORLDS_KEY, old);
       }
-      // A later explicit Off selection must never resurrect the old checkboxes.
+      // Explicit Off never resurrects old checkboxes.
       save.accept("normalWorldsMigrated20", true);
     }
   }
@@ -96,8 +96,7 @@ public interface KillCamConfig extends Config {
   String VIEWER_ONLY_KEY = "viewerOnly";
   String MINIMUM_TOTAL_LEVEL_KEY = "minimumTotalLevel";
 
-  // SharingNotice explains the server connection before activation. A ConfigItem warning
-  // would also show a second dialog on activation and ask again when disconnecting.
+  // SharingNotice handles consent; ConfigItem warning would duplicate activation and prompt on disconnect.
   @ConfigItem(
       keyName = SHARING_KEY,
       name = "Death Replay Sharing",

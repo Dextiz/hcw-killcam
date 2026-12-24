@@ -3,7 +3,6 @@ package se.sandr.killcam;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 
-/** Keeps compact local replays available to the chat menu. */
 final class RecentDeaths {
   static final long RETENTION_MS = TimeUnit.HOURS.toMillis(1);
   private static final long MAX_CLIP_DELAY_MS = TimeUnit.SECONDS.toMillis(90);
@@ -32,7 +31,7 @@ final class RecentDeaths {
     final ReplayStats stats;
     final byte[] data, trackSelection;
     final boolean fromRelay;
-    // Only the recorder sets ownerName. The archived level belongs to the deceased (0 if unknown).
+    // ownerName: recorder only. Archived level: deceased (0 unknown).
     final String ownerName;
     final int ownTotal;
     volatile Delivery delivery;
@@ -87,7 +86,7 @@ final class RecentDeaths {
     return death;
   }
 
-  // An unverified arrival can still evict a visible replay.
+  // Unverified arrivals can evict visible replays.
   synchronized boolean remember(Death death) {
     if (closed) return false;
     Death evicted = deaths.size() >= CAPACITY ? deaths.removeFirst() : null;

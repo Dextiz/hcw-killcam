@@ -6,7 +6,7 @@ import static se.sandr.killcam.ReplayMotion.angle;
 import static se.sandr.killcam.ReplayMotion.clamp;
 import static se.sandr.killcam.ReplayMotion.mix;
 
-/** Reconstruct tile crossings once, then use the same path for models and homing shots. */
+/** Shared reconstructed tile crossings for models and homing shots. */
 final class ReplayCrowdMotion {
   final Sample[][] frames;
   private final byte[][] slots;
@@ -20,7 +20,7 @@ final class ReplayCrowdMotion {
       if (previous != null && (frame.time <= previous.time || frame.time - previous.time > 600
           || clip.sceneAt(frame.time) != clip.sceneAt(previous.time))) previous = null;
       frames[i] = new Sample[frame.members.length];
-      // Dense replays normally have compact actor keys. Never size this table by an external key.
+      // Never allocate by external actor key; normal dense keys are compact.
       if (frame.members.length > 2 * ReplayCrowd.STANDARD_PER_TYPE) slots[i] = new byte[128];
       for (int j = 0; j < frame.members.length; j++) {
         Member member = frame.members[j];
@@ -101,8 +101,8 @@ final class ReplayCrowdMotion {
       if (previous != null) previous.next = this;
     }
 
-    // Center a short run of equal tile readings. Extend each side by at most
-    // one observation, so a long stationary interval stays stationary.
+    // Centre short equal-tile runs; extend at most one observation each
+    // side so long stationary intervals remain still.
     int edge() { return Math.min(ReplayCrowd.SAMPLE_MS, (end - start) / 2); }
 
     float coordinate(int now, boolean horizontal) {

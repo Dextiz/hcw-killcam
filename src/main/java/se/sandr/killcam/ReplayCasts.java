@@ -8,11 +8,10 @@ import se.sandr.killcam.KillCamRuntime.ActorData;
 import se.sandr.killcam.ReplayArena.Impact;
 import se.sandr.killcam.ReplayFlightIndex.Event;
 
-/** Connect the visible casting animation to a recorded or inferred flight. */
 final class ReplayCasts {
   private ReplayCasts() {}
 
-  // Each elemental spell has three consecutive cache entries: cast, travel, impact.
+  // Elemental cache entries: consecutive cast, travel, impact.
   static boolean casting(int id) {
     return group(id, SpotanimID.WINDSTRIKE_CASTING, SpotanimID.FIRESTRIKE_CASTING)
         || boltBlastOrWave(id)
@@ -24,7 +23,7 @@ final class ReplayCasts {
   static int travel(int cast) {
     var trident = ReplayTrident.cast(cast);
     if (trident != null) return trident.travel;
-    // The fast surge variants reuse the normal travel and impact models.
+    // Fast surges reuse normal travel/impact.
     return cast >= SpotanimID.WINDSURGE_CASTING_FAST
         ? SpotanimID.WINDSURGE_TRAVEL + 3 * (cast - SpotanimID.WINDSURGE_CASTING_FAST) : cast + 1;
   }
@@ -58,13 +57,13 @@ final class ReplayCasts {
       case AnimationID.HUMAN_CASTSTRIKE_STAFF:
       case AnimationID.HUMAN_CASTSTRIKE_WALKMERGE:
       case AnimationID.HUMAN_CASTSTRIKE_STAFF_WALKMERGE:
-        // Strike, bolt and blast all use model 3083. Frame 9 is the first invisible frame.
+        // Strike/bolt/blast: model 3083; first invisible frame 9.
         return cast.id <= SpotanimID.EARTHBLAST_CASTING && cast.frame == 9;
       case AnimationID.HUMAN_CASTWAVE:
       case AnimationID.HUMAN_CASTWAVE_STAFF:
       case AnimationID.HUMAN_CASTWAVE_WALKMERGE:
       case AnimationID.HUMAN_CASTWAVE_STAFF_WALKMERGE:
-        // A trident continues to animate after release. Sampling can skip frame 3.
+        // Trident animation outlasts launch; samples can skip frame 3.
         if (ReplayTrident.cast(cast.id) != null) return cast.frame >= 3 && cast.frame <= 5;
         return wave(cast.id) && cast.frame == 13;
       case AnimationID.HUMAN_CAST_SURGE:
@@ -76,7 +75,7 @@ final class ReplayCasts {
     }
   }
 
-  /** Place a local shot at the hand when the matching casting pose is present at launch. */
+  /** Spawn at hand if matching launch pose exists. */
   static int fromHand(ReplayClip clip, ReplayMotion player, int time, int scene, int effect, float[] source) {
     boolean trident = ReplayTrident.projectile(effect);
     int fallback = ReplayTrident.launchHeight(effect);
@@ -91,12 +90,12 @@ final class ReplayCasts {
       if (!onCaster(cast, sample.actor) || travel(cast.id) != effect) continue;
       double angle = player.observedYaw(time, clip.frames.get(clip.frameAt(time)).state.actor) * ReplayMotion.ANGLE;
       if (trident) {
-        // Measured centre of the casting particles in sequence 5460 at release.
+        // Measured sequence 5460 particle centre at launch.
         source[0] -= (float) (12 * (Math.cos(angle) + Math.sin(angle)) / 128);
         source[1] -= (float) (12 * (Math.cos(angle) - Math.sin(angle)) / 128);
         return cast.height + 227;
       }
-      // Centre of the last visible cast frame for each of the three elemental models.
+      // Last visible cast-frame centres of three elemental models.
       boolean bolt = cast.id <= SpotanimID.EARTHBLAST_CASTING, wave = cast.id <= SpotanimID.EARTHWAVE_CASTING;
       float offset = (bolt ? 40 : wave ? 54 : 57) / 128f;
       source[0] -= (float) Math.sin(angle) * offset;
@@ -106,7 +105,7 @@ final class ReplayCasts {
     return fallback;
   }
 
-  /** Don't mutate the recording, introduce damage or promote a splash to evidence of a PK. */
+  /** No recording mutation, invented damage or PK evidence from splashes. */
   static List<Event> recover(ReplayClip clip, ReplayFlightIndex index) {
     List<Event> result = new ArrayList<>();
     int last = -1000;
@@ -139,7 +138,7 @@ final class ReplayCasts {
   }
 
   static boolean sameRelease(int start, int duration, int release) {
-    // At the clip boundary an existing flight can have a negative delay or be trimmed to time zero.
+    // At clip boundary, existing flight may start negative or at zero.
     return release < 0 ? start <= 0 && start + duration > 0 : Math.abs(start - release) <= 1100;
   }
 
@@ -165,7 +164,7 @@ final class ReplayCasts {
   }
 
   private static int impactHeight(Impact cast, int effect, int height) {
-    // Both trident impact meshes have their centre 144 units above their origin.
+    // Both trident impact mesh centres are +144 above origin.
     return ReplayTrident.cast(cast.id) == null ? height : ReplayTrident.impactHeight(effect, height);
   }
 
@@ -184,7 +183,7 @@ final class ReplayCasts {
     return false;
   }
 
-  // Arena snapshots can skip a target switch and back between release and impact.
+  // Arena snapshots may miss target switch and return.
   static boolean sameNpc(ReplayClip clip, int start, int end, int id) {
     for (int i = clip.frameAt(start) + 1; i < clip.frames.size(); i++) {
       var frame = clip.frames.get(i);
@@ -202,8 +201,8 @@ final class ReplayCasts {
     Event match = null;
     if (npc != null && facing(caster, npc.actor)) {
       int id = ReplayImpacts.identity(npc);
-      // A distant wave or Twinflame echo can arrive a tick later. Only accept a single fresh
-      // impact of the right element on the original NPC during that extra tick.
+      // Distant wave/Twinflame echo: accept one fresh matching element impact
+      // on original NPC within one extra tick.
       int npcUntil = (wave(cast.id) || twin) && distant(caster, npc.actor) ? start + 2400 : until;
       ActorData previous = npc.actor;
       for (int i = clip.arena.frameAt(start) + 1; i < clip.arena.frames.size(); i++) {
@@ -228,7 +227,7 @@ final class ReplayCasts {
     }
     int first = clip.crowd.frameAt(start);
     if (first < 0 || clip.sceneAt(clip.crowd.frames.get(first).time) != scene) return match;
-    // Include competing player targets when checking a late NPC impact.
+    // Check competing player targets for late NPC impact.
     int playerUntil = twin || match != null && match.end > until ? start + 2400 : until;
     for (int i = first + 1; i < clip.crowd.frames.size(); i++) {
       var f = clip.crowd.frames.get(i);

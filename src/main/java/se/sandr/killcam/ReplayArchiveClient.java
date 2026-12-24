@@ -11,7 +11,7 @@ import java.util.function.IntSupplier;
 import lombok.RequiredArgsConstructor;
 import okhttp3.*;
 
-/** Requests archive metadata and fetches playable clips only on user action. */
+/** Metadata requests; clip fetching requires user action. */
 final class ReplayArchiveClient implements AutoCloseable {
   static final long RETENTION_MS = ReplayNames.WEEK_MS;
   static final int PAGE_SIZE = 40;
@@ -55,7 +55,7 @@ final class ReplayArchiveClient implements AutoCloseable {
       }
     }
 
-    /** Decode a published packet once; both network playback and disk playback use this boundary. */
+    /** Shared disk/network packet decoder; decode once. */
     RecentDeaths.Death open(byte[] data, LongSupplier expiry, IntSupplier sources) throws IOException {
       ReplayClip clip = decodePublic(data);
       long remaining = expiry.getAsLong();
@@ -155,7 +155,7 @@ final class ReplayArchiveClient implements AutoCloseable {
       int code = value.code();
       if (code == 408 || code >= 500 && code < 600) {
         String seconds = value.header("Retry-After", "0");
-        // Leave nonnumeric or out-of-range server deadlines to a manual refresh.
+        // Invalid server deadlines require manual refresh.
         if (seconds.matches("[0-9]{1,6}"))
           throw new TemporaryFailure(new IOException("History unavailable: HTTP " + code),
               Integer.parseInt(seconds) * 1000);

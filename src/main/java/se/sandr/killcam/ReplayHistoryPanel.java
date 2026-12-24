@@ -207,7 +207,7 @@ final class ReplayHistoryPanel extends PluginPanel {
     return panel;
   }
 
-  // Only live builds can offer an online mode. The local tab and cached downloads stay usable.
+  // Online mode: live builds only. Local/cached replays remain usable.
   void offerModes(Runnable share, Runnable view) {
     if (closed || modeChoices != null) return;
     modeChoices = column();
@@ -319,7 +319,7 @@ final class ReplayHistoryPanel extends PluginPanel {
     });
   }
 
-  // Called on the file worker, including when the sidebar is hidden so files are pruned.
+  // File-worker pruning runs even with the sidebar hidden.
   private void loadDownloads() {
     try {
       boolean removed = favorites != null && favorites.prune(System.currentTimeMillis());
@@ -401,7 +401,7 @@ final class ReplayHistoryPanel extends PluginPanel {
   }
 
   void filtersChanged() {
-    // A cached page must never reappear under a different audience, even after reopening.
+    // Never restore cached pages across audiences.
     archiveConnection = null;
     archiveRequest++;
     if (!active) return;
@@ -445,7 +445,7 @@ final class ReplayHistoryPanel extends PluginPanel {
     long request = ++archiveRequest;
     refreshPending = openingReplay = false;
     archiveLoading = connection != null;
-    // Keep a valid page interactive while fetching new deaths for the same view.
+    // Keep same-view pages interactive during fetch.
     if (!keepRows || connection == null || connection != archiveConnection) {
       message = null;
       archiveEntries = List.of();
@@ -479,7 +479,7 @@ final class ReplayHistoryPanel extends PluginPanel {
         if (!archiveEntries.isEmpty()) message = again ? "Retrying history..." : "Could not refresh history";
         else if (!again || retryMs > FIRST_RETRY_MS) archiveStatus = ArchiveStatus.FAILED;
         if (again) {
-          // Only the visible, unchanged view retries. Keep any local copies playable during outages.
+          // Retry visible, unchanged view only; local copies work offline.
           int delay = Math.max(retryMs, ((ReplayArchiveClient.TemporaryFailure) error.getCause()).minimumDelay);
           archiveRetry = new Timer(delay, event -> {
             if (active && currentArchive(request, connection))
@@ -520,7 +520,7 @@ final class ReplayHistoryPanel extends PluginPanel {
     ReplayArchiveClient connection = replays.archive();
     if (connection == null || connection != archiveConnection) return;
     long request = ++archiveRequest;
-    // Opening a row supersedes a pending page request. Catch up afterwards.
+    // Row opening supersedes page fetch; catch up afterwards.
     refreshPending |= archiveLoading || archiveRetry != null;
     stopRetry();
     archiveLoading = false;
@@ -625,7 +625,7 @@ final class ReplayHistoryPanel extends PluginPanel {
   void deliveryChanged(Death entry) {
     if (closed) return;
     localChanged();
-    // A star click and an upload response can race. Serialize both on the same file worker.
+    // Serialize stars and upload replies on the file worker.
     if (!busy && !saved.containsKey(entry.id)) return;
     files.execute(() -> {
       try {
@@ -647,7 +647,7 @@ final class ReplayHistoryPanel extends PluginPanel {
         : "Your hardcore deaths stay on this device until you remove the star. No uploads.");
   }
 
-  // One wake-up at the next expiry. Relative delays keep wall and monotonic clocks separate.
+  // Wake at next expiry; relative delay separates wall/monotonic clocks.
   private void expireAfter(long delay) {
     if (active && delay <= Integer.MAX_VALUE) {
       expiry.setInitialDelay((int) Math.max(1, delay));

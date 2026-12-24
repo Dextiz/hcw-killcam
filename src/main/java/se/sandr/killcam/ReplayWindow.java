@@ -21,7 +21,7 @@ import net.runelite.client.ui.overlay.Overlay;
 import net.runelite.client.ui.overlay.OverlayLayer;
 import net.runelite.client.ui.overlay.OverlayPosition;
 
-/** Draws replay frames and controls into RuneLite's game canvas. */
+/** In-game replay frames and controls. */
 final class ReplayWindow extends Overlay implements KeyListener, MouseListener, MouseWheelListener {
   static final int WIDTH = 708, HEIGHT = 408;
   private static final int AUTO_AREA = 20;
@@ -51,7 +51,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
 
   private ReplayCamera camera;
 
-  // Observe only Alt. Leave the key event available for RuneLite's other movable overlays.
+  // Observe Alt without consuming it; other overlays need it.
   @Override public synchronized void keyPressed(KeyEvent event) {
     if (camera != null && event.getKeyCode() == KeyEvent.VK_ALT && !event.isAltGraphDown()) camera.alt(true);
   }
@@ -80,7 +80,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
 
   synchronized void restoreReplayLocation(Point location) {
     replayLocation = location;
-    // The old profile may have been switched mid-drag. Consume its release without saving.
+    // Profile switched mid-drag: consume release, don't save.
     if (action == Action.MOVE || action == Action.RESET || action == Action.RESIZE) action = null;
   }
 
@@ -151,7 +151,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     if (layout == null || layout.width != bounds.width || layout.height != bounds.height) {
       layout = new Layout(bounds.width, bounds.height);
     }
-    // OverlayRenderer translates to its previous reported location before calling render.
+    // OverlayRenderer translates to prior location before render.
     Graphics2D g = (Graphics2D) graphics.create();
     g.translate(-getBounds().x, -getBounds().y);
     g.clip(canvas);
@@ -235,10 +235,10 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     itemPanel.clearBounds();
     int x = 8, y = headerHeight + 4;
     int room = layout.height - y - min(42, layout.height / 4);
-    // Keep the collapsed tabs clear of the player at the centre, also in fixed mode.
+    // Collapsed tabs avoid player centre, even in fixed mode.
     double scale = min(1.10, min((layout.width / 2. - x - 6) / (ReplayProfileCard.WIDTH + 32),
         (double) room / ReplayProfileCard.HEIGHT));
-    // Keep the restore button available if a minimized replay is resized with Stats selected.
+    // Keep restore visible on minimized resize with Stats.
     if (profile.minimized && layout.width >= MIN_DRAG_WIDTH) scale = max(scale, ReplayProfileCard.MIN_SCALE);
     else if (itemPanel.showInsteadOfCard(layout.width)) scale = 0;
     int panelX = 6;
@@ -362,7 +362,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     int button = e.getButton();
     int mask = 1 << button;
     blockedClicks &= ~mask;
-    // A fresh press of the same button can follow a release outside the client.
+    // Same-button press may follow off-client release.
     if (pressedButton == button) {
       pressedButton = NOBUTTON;
       action = null;
@@ -394,7 +394,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
       inspectStart = 0;
       inspection = paintedTargets.menu(inspectX - 2, inspectY - 2, bounds.width - 4, bounds.height - 4,
           playerName, playerCombat, menuFont);
-      // Capture the menu text only. Playback and its clock are independent of this menu.
+      // Capture menu text only; playback clock is independent.
     }
     if (action == Action.SEEK) seek(pointer);
     return e;
@@ -451,7 +451,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
       return e;
     }
     if (!open || released == null) return e;
-    // Click actions require release over the original control. Drag and seek always finish.
+    // Click requires same control on release; drag/seek always finish.
     if (released != Action.MOVE && released != Action.RESET && released != Action.RESIZE && released != Action.SEEK
         && hit(pointer, e.getButton(), e.isAltDown()) != released) return e;
     switch (released) {
@@ -636,7 +636,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     try {
       menuFont = ReplayMenuFont.load(client);
     } catch (RuntimeException unavailable) {
-      // The client may have changed state while loading. The bundled text rendering still works.
+      // Bundled text survives client state changes while loading.
       org.slf4j.LoggerFactory.getLogger(ReplayWindow.class).debug("Replay menu font unavailable", unavailable);
     }
   }
@@ -653,8 +653,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     if (currentScene(id)) displayedCoins = coins;
   }
 
-  // Frames arrive serially from the replay worker. Scale there, never while holding
-  // the overlay lock. The game thread only blits, even if it runs faster than playback.
+  // Serial worker frames scale outside overlay lock; game thread only blits, even above playback rate.
   void frame(ReplayRaster source) {
     int id = source.header.getInt(0);
     int flags = source.header.get(4) & 255;
@@ -672,7 +671,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     next.prepare(source, width, height);
     synchronized (this) {
       if (!currentScene(id)) return;
-      // Frames may arrive faster than RuneLite paints. Only the overlay can change the visible hit map.
+      // Frames may outpace paint; only overlay updates visible hit map.
       ReplayTargets recycled = queuedTargets;
       queuedTargets = source.targets;
       source.targets = recycled == null ? new ReplayTargets() : recycled;
@@ -693,7 +692,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
 
     void prepare(ReplayRaster source, int width, int height) {
       System.arraycopy(source.rgb, 0, pixels, 0, pixels.length);
-      // Bound the two scaled images to 8 MiB total, including on very large displays.
+      // Both scaled images together: 8 MiB max, any display.
       if (width <= 0 || height <= 0 || (long) width * height > 1024 * 1024) {
         scaled = null;
         return;
@@ -717,7 +716,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
       else scale(g, 2, 2, width, height);
     }
 
-    // Use the original pixels for a paused frame, a resize or the first frame before layout.
+    // Original pixels: pause, resize or pre-layout first frame.
     private void scale(Graphics2D g, int x, int y, int width, int height) {
       g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
       g.drawImage(raw, x, y, width, height, null);
@@ -734,7 +733,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     dismissInspection();
     open = helpOpen = false;
     displayed = spare = null;
-    // The notification has its own lifecycle, even if a replay ends during the drag.
+    // Notification survives replay ending mid-drag.
     if (action != Action.NOTICE) action = null;
     bounds.setBounds(0, 0, 0, 0);
     guideBounds.setBounds(0, 0, 0, 0);

@@ -19,12 +19,12 @@ import se.sandr.killcam.ReplayCrowd.Observation;
 import se.sandr.killcam.ReplayCrowd.Shot;
 import se.sandr.killcam.ReplayPrecision.Spot;
 
-/** Samples only actors near the local player, using short-lived identities within the current scene. */
+/** Nearby actors only; scene-scoped transient identities. */
 final class ReplayCrowdCapture {
   private static final int RANGE = 12;
   private static final int PROJECTILE_RANGE = 24;
   private IdentityHashMap<Actor, RosterEntry> roster = new IdentityHashMap<>();
-  // Combat evidence outlives the visible roster; appearance and identity do not.
+  // Combat evidence outlives roster, unlike appearance/identity.
   @lombok.RequiredArgsConstructor
   private static final class RosterEntry {
     final int key;
@@ -87,8 +87,8 @@ final class ReplayCrowdCapture {
     return last != null && now >= last && now - last <= ReplayClip.BEFORE && target.getWorldView() == view;
   }
 
-  // A combatant may leave the visible roster before ActorDeath arrives.
-  // Retain identity only within this scene, bounded to two full player rosters.
+  // ActorDeath may follow roster exit. Retain identity within scene only,
+  // capped at two full player rosters.
   private void markCombat(Player target, long now) {
     if (lastCombat.size() >= 2 * ReplayCrowd.PLAYER_LIMIT && !lastCombat.containsKey(target)) {
       lastCombat.values().remove(Collections.min(lastCombat.values()));
@@ -106,8 +106,8 @@ final class ReplayCrowdCapture {
   Observation[] sample(Player local, NPC primary, long now, int cycle, Player hitByLocal) {
     WorldPoint position = local.getWorldLocation();
     ensureScene(local, position);
-    // Melee and instant attacks need no projectile. A personal hitsplat is combat evidence
-    // even when the attack animation or interaction has ended before the impact.
+    // Melee/instant attacks need no projectile. Personal hitsplats prove
+    // combat even after animation or interaction ends.
     if (hitByLocal != null) {
       projectileFighter = hitByLocal;
       if (!roster.containsKey(hitByLocal)) nextRoster = nextSample = 0;
@@ -174,8 +174,8 @@ final class ReplayCrowdCapture {
     return Math.max(ratio > 0 ? 1 : 0, (int) (ratio * (long) ReplayPrecision.BAR_WIDTH / scale));
   }
 
-  // Keep the exact time of a shot for PK attribution, without sampling 100 poses again.
-  // Earlier observations are shared by the recorder and must stay immutable.
+  // Exact shot time for PK attribution, without resampling 100 poses.
+  // Recorder shares earlier observations; keep immutable.
   private boolean markFighter(long now) {
     int fighter = key(projectileFighter);
     for (int i = 0; i < snapshot.length; i++) {
@@ -237,7 +237,7 @@ final class ReplayCrowdCapture {
     return actor.getLocalLocation() == null ? Integer.MAX_VALUE : actor.getWorldLocation().distanceTo(center);
   }
 
-  // Keep the nearest actors of each type, preferring participants. Ties follow world-view order.
+  // Nearest per type, participants first; ties by world-view order.
   private void select(Actor actor, int priority, int start, int limit) {
     int end = actors.size();
     if (end == start + limit) {
@@ -270,8 +270,8 @@ final class ReplayCrowdCapture {
         || effect == SpotanimID.SNAKEBOSS_FIREBALL || effect == SpotanimID.SNAKEBOSS_EGG;
   }
 
-  // Neither actor reference is guaranteed. Never infer a projectile from a hitsplat,
-  // or classify a player's attack as an NPC shot just because they share a tile.
+  // Actor references may be absent. Never infer projectile from hitsplat
+  // or classify a player shot as NPC from shared tile.
   private static boolean matchesOrigin(Actor npc, Player local, WorldPoint from) {
     if (!zulrah(npc) || npc.getWorldView() != local.getWorldView()) return false;
     WorldArea area = npc.getWorldArea();
@@ -284,7 +284,7 @@ final class ReplayCrowdCapture {
     return false;
   }
 
-  // Allocate a single set of keys even when a projectile arrives before the first roster sample.
+  // One key set, even for projectile before first roster.
   private void ensureScene(Player local, WorldPoint position) {
     if (center != null && view == local.getWorldView() && center.distanceTo(position) <= RANGE) return;
     reset();
@@ -292,8 +292,8 @@ final class ReplayCrowdCapture {
     view = local.getWorldView();
   }
 
-  // A tile alone cannot identify a shooter in multi. Require the exact opponent as well,
-  // and prefer dropping an ambiguous shot to assigning another player's attack to us.
+  // In multi, tile alone cannot identify shooter: require exact opponent;
+  // drop ambiguous shots rather than misattribute.
   Actor shooter(Projectile projectile, Player local) {
     Actor source = projectile.getSourceActor();
     if (source != null) return source;
@@ -340,7 +340,7 @@ final class ReplayCrowdCapture {
     int tracking = Shot.TILE;
     if (target == local) tracking = Shot.LOCAL;
     else if (target != null) {
-      // The first shot may arrive before the next roster sample. Use the same scene-local slot.
+      // Shot may precede roster sample; reuse scene-local slot.
       if (target == projectileFighter) roster.computeIfAbsent(target, this::newEntry);
       tracking = key(target);
     }

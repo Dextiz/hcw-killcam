@@ -12,7 +12,7 @@ import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.RequestBody;
 
-/** A short-lived assignment on an existing poll. No persistent ID, file, or secret in the plugin. */
+/** Short-lived poll assignment; no persistent plugin ID, file or secret. */
 final class HcwNoticePublisher {
   private static final MediaType TYPE = MediaType.parse(HcwNotice.TYPE);
   private static final Pattern GRANT = Pattern.compile(HcwNotice.LEASE + "[a-f0-9]{32}");
@@ -25,7 +25,7 @@ final class HcwNoticePublisher {
   private long validUntil, retryAt;
 
   HcwNoticePublisher(OkHttpClient http, HttpUrl relay) {
-    // The parent client already disables cookies, redirects and automatic connection retries.
+    // Parent client disables cookies, redirects and automatic connection retries.
     this.http = http.newBuilder().callTimeout(4, TimeUnit.SECONDS).build();
     endpoint = relay.newBuilder().query(HcwNotice.QUERY).build();
   }

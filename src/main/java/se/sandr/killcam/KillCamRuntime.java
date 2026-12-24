@@ -41,15 +41,14 @@ import net.runelite.api.widgets.Widget;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 
-/** Records the local player and owns the in-client replay lifecycle. */
+/** Local capture and in-client replay lifecycle. */
 final class KillCamRuntime {
   static final String CONFIG_GROUP = "hcwkillcam";
   private static final boolean DEVELOPMENT_CAPTURE = KillCamRuntime.class.getResource("/hcw-dev-bundle") != null;
   private static final HttpUrl LIVE_RELAY = DEVELOPMENT_CAPTURE
       || KillCamRuntime.class.getResource("/hcw-live-relay") == null
       ? null : HttpUrl.get("https://hcw.sandr.se/api/killcam/events");
-  // A local preview explicitly promises to keep data on this device. A shared
-  // configuration profile must never turn that choice into an upload consent.
+  // Local preview stays on-device; shared profiles cannot grant upload consent.
   private static final String MODE_PROMPT_SEEN_KEY = LIVE_RELAY == null
       ? "localModePromptSeen" : "replayModePromptSeen";
   private static final String SHARING_ACCEPTED_KEY = SharingNotice.acceptanceKey(LIVE_RELAY != null);
@@ -83,7 +82,7 @@ final class KillCamRuntime {
     LOCAL, SHARE, VIEWER_ONLY;
 
     boolean needsConfirmationFrom(ReplayMode previous, boolean online) {
-      // Going from sharing to viewing only reduces permissions on the same connection.
+      // Sharing to viewing reduces permissions on the same connection.
       return this != previous && (this == SHARE || (this == VIEWER_ONLY && previous == LOCAL && online));
     }
   }
@@ -106,7 +105,7 @@ final class KillCamRuntime {
   private ReplayCamera camera;
   private ReplayLevels.State skills;
   private boolean skillUpdate = true;
-  // Only the offline development launcher installs this hook, before start().
+  // Offline launcher alone installs hook before start().
   abstract static class Preview {
     int lastHp = -1;
     boolean itemsChanged = true;
@@ -265,7 +264,7 @@ final class KillCamRuntime {
         position(CAMERA_POSITION_KEY),
         position -> savePosition(CAMERA_POSITION_KEY, position));
     updateDisplay(viewer, started);
-    audience = Audience.ALL; // New inbox has no friends/clan snapshot yet.
+    audience = Audience.ALL; // New inbox lacks friends/clan snapshot.
     updateFilters(started);
     started.notices(config.hcwAnnouncements());
     started.setClientRevision(0);
@@ -355,7 +354,7 @@ final class KillCamRuntime {
   private void migratePreferences() {
     NormalWorlds.migrate(config, this::flag, this::save);
     if (flag("displayMigrated")) return;
-    // RuneLite seeds the new keys with their defaults before starting the plugin.
+    // RuneLite seeds defaults before plugin startup.
     if (config.display() == Display.CAMERA) {
       Display mode = Display.migrate(flag("autoPlayDeathsOptIn"),
           flag("pauseAutomaticReplays"), !"false".equals(setting("cameraNotifications")));
@@ -391,7 +390,7 @@ final class KillCamRuntime {
     });
   }
 
-  // Snapshot social lists only on the game thread. Sidebar and replay worker use immutable names.
+  // Snapshot social lists on game thread; immutable names for sidebar/worker.
   private void refreshAudience(ReplayEngine worker) {
     Audience selected = audience;
     if (selected == Audience.ALL) {
@@ -442,7 +441,7 @@ final class KillCamRuntime {
     if (!currentModeChange(viewer, change)) return;
     Prompt prompt = new Prompt(true, LIVE_RELAY != null);
     boolean accepted = prompt.show(client.getCanvas(), SHARING_TITLE);
-    // Closing the window is not consent. The settings remain available in local mode.
+    // Closing is not consent; settings remain in local mode.
     completeModeChange(viewer, change, accepted ? ReplayMode.SHARE : ReplayMode.LOCAL);
   }
 
@@ -520,7 +519,7 @@ final class KillCamRuntime {
     long change = ++modeChange;
     if (requested.needsConfirmationFrom(replayMode, LIVE_RELAY != null)) {
       ReplayWindow viewer = window;
-      // Roll back only the switch. Keep recording and the current connection intact until approval.
+      // Roll back only switch; keep capture/connection until approval.
       syncModeSettings();
       invokeLater(() -> askModeConsent(viewer, change, requested));
       return;
@@ -559,7 +558,7 @@ final class KillCamRuntime {
   synchronized void stop() {
     ReplayWindow viewer = window;
     window = null;
-    // Detach the client-thread chat queue. Never clear a later session's rows from Swing.
+    // Detach client-thread queue; Swing must not clear a later session.
     replayChat = new ReplayChat();
     hiscores.cancel();
     ReplayEngine previous = engine;
@@ -755,8 +754,7 @@ final class KillCamRuntime {
     net.runelite.api.Point mouse = client.getMouseCanvasPosition();
     int x = mouse.getX(), y = mouse.getY();
     if (!chat.getBounds().contains(x, y)) return;
-    // ChatBuilder uses four dynamic children per row. A game message is all in
-    // the first child (script 199). Player chat uses both sender and body (203).
+    // ChatBuilder: four dynamic children/row; system text first (199), player sender/body (203).
     Widget[] parts = chat.getChildren();
     if (parts == null) return;
     for (int i = 0; i < parts.length; i += 4) {
@@ -764,7 +762,7 @@ final class KillCamRuntime {
       boolean hasBody = second != null && !second.isHidden();
       Widget line = hasBody ? second : first;
       if (line == null || (!hasBody && line.isHidden()) || !line.getBounds().contains(x, y)) continue;
-      // Don't offer a menu action on a player's copy of a real link.
+      // No menu action on player copies of real links.
       if (hasBody && first != null && !first.isHidden() && !DeathBroadcast.plain(first.getText()).isBlank()) return;
       String text = line.getText();
       if (text == null || (!text.contains("Click") && !text.contains("killed"))) return;
@@ -841,7 +839,7 @@ final class KillCamRuntime {
 
   static class ActorData {
     int x, y, yaw, seq, frame;
-    // Visible green pixels in the ordinary 30-unit player bar. -1 means no bar.
+    // Green pixels in 30-unit player bar; -1 = absent.
     int playerBar = -1;
     int barDelay, previousBar;
     MotionData motion;
@@ -849,7 +847,7 @@ final class KillCamRuntime {
 
     int barAt(int elapsed) { return elapsed < barDelay ? previousBar : playerBar; }
 
-    // Poses are shared by the recorder, ongoing PKs and the base replay decoder.
+    // Poses shared by recorder, ongoing PKs and base decoder.
     ActorData withBar(int fill, int delay, int before) {
       ActorData a = new ActorData();
       a.x = x; a.y = y; a.yaw = yaw; a.seq = seq; a.frame = frame;
@@ -939,7 +937,7 @@ final class KillCamRuntime {
   }
 
   static class State {
-    // Scene-local actor key, remapped to a public fighter slot before sharing.
+    // Scene-local actor key, remapped to public fighter slot for sharing.
     int hitPlayer = -1;
     ActorData actor;
     NpcData npc;
@@ -969,7 +967,7 @@ final class KillCamRuntime {
     ReplayStats stats;
     ReplayItems items;
     int pkVictimTotalLevel;
-    String fallenOpponent; // Local timing hint only. The broadcast still has to confirm the killer.
+    String fallenOpponent; // Timing hint only; broadcast confirms killer.
     LocalBankValue.Report bank;
     boolean hcw, death, deathDuringLoad;
     int kind = ReplayDetails.HCW;
@@ -1017,8 +1015,7 @@ final class KillCamRuntime {
   static int[] chunks(Player p, ActorData rendered) {
     WorldView v = p.getWorldView();
     if (v == null || !v.isInstance()) return null;
-    // ReplayRecorder stores the rendered tile as the origin. During a run the server tile
-    // may already be across the next chunk boundary, shifting the whole map by eight tiles.
+    // Recorder uses rendered origin; server tile may cross a chunk early, shifting map eight tiles.
     int[][] map = v.getInstanceTemplateChunks()[p.getWorldLocation().getPlane()];
     int bx = (rendered.x - v.getBaseX()) >> 3, by = (rendered.y - v.getBaseY()) >> 3;
     int[] out = new int[25];
@@ -1036,7 +1033,7 @@ final class KillCamRuntime {
     observe(sample, null, null, false);
   }
 
-  // Resolve the live hit target on the client thread before handing off the sample.
+  // Resolve hit target on client thread before sample handoff.
   private void observe(Sample s, DeathBroadcast.Death pk, Player hitPlayer, boolean ownHit) {
     if (!eligible()) return;
     long t = now();
@@ -1048,7 +1045,7 @@ final class KillCamRuntime {
         || d.hit != null || d.shot != null || s.crowdShot != null)) return;
     Player p = client.getLocalPlayer();
     if (p.getPlayerComposition() == null) return;
-    // Keep the NPC associated with this shot even when the player has already retargeted.
+    // Keep shot's NPC even after player retargets.
     if (d.shot == null && p.getInteracting() instanceof NPC) opponent = (NPC) p.getInteracting();
     if (opponent != null && p.getWorldLocation().distanceTo(opponent.getWorldLocation()) > 24)
       opponent = null;
@@ -1072,11 +1069,11 @@ final class KillCamRuntime {
     int ironKind = iron.source(s.name,s.world,t);
     if (!s.test && !s.hcw && ironKind != 0) s.kind = ironKind;
     int hp = Math.max(0, client.getBoostedSkillLevel(Skill.HITPOINTS));
-    // A fatal stat update can reach us before ActorDeath, or be the only signal before a map load.
+    // Fatal stat update may precede ActorDeath or be sole pre-load signal.
     if (s.ordinaryDev() && hp == 0 && preview.lastHp > 0) death = true;
     s.death = death && (s.hcw || ironKind != 0 || s.ordinaryDev());
     if (skills == null || skillUpdate || death || s.test || pkSnapshot) {
-      // The recorder sets zero on the actual HCW death frame, which can precede this respawn.
+      // Recorder forces HCW death-frame zero, potentially before respawn.
       skills = SkillTab.capture(client,skills,s.death && !s.hcw);
       skillUpdate = false;
     }
@@ -1105,13 +1102,12 @@ final class KillCamRuntime {
       d.npc = n;
     }
     if (opponent != null && opponentModel != lastOpponentId) crowd.sampleChanged();
-    // Personal hits refresh the fighter in sample(). A third-party hit can also
-    // change the visible bar, but must never count as our own combat evidence.
+    // Personal hits refresh fighter in sample(); third-party bar changes are not our combat evidence.
     if (hitPlayer != null && !ownHit) crowd.sampleChanged();
     s.crowd = crowd.sample(p, opponent, t, client.getGameCycle(), ownHit ? hitPlayer : null);
     if (hitPlayer != null) {
       d.hitPlayer = crowd.playerTarget(hitPlayer, s.crowd);
-      if (d.hitPlayer < 0) return; // A missing actor must never turn into damage on the recorder.
+      if (d.hitPlayer < 0) return; // Missing actor must not become recorder damage.
     }
     if (d.npc != null) d.npc.crowdKey = crowd.key(opponent);
     s.arena = arena.current();
@@ -1140,7 +1136,7 @@ final class KillCamRuntime {
     lastHcwWorld = s.world;
     lastHcwRevision = s.revision;
     lastHcwAt = t;
-    // A real zero may precede the marker if the first frame back already shows the next life.
+    // Real zero may precede marker if first post-load frame is next life.
     if (s.state.hp == 0) lastHcwZeroAt = t;
     if (s.death) loss.marked(t, lastHcwZeroAt >= 0 && t >= lastHcwZeroAt
         && t - lastHcwZeroAt <= ReplayRecorder.LOAD_GRACE_MS);
@@ -1202,8 +1198,7 @@ final class KillCamRuntime {
     observe(false);
   }
 
-  // ClientTick already runs once per game cycle. A second wall-clock timer at 20 ms
-  // would miss cycles when the client dispatches two ticks close together.
+  // ClientTick covers each game cycle; a 20 ms wall timer would miss clustered ticks.
   static int motionInterval(Player player, NPC opponent) {
     if (player.getInteracting() != null || player.getHealthRatio() >= 0
         || opponent != null && opponent.getInteracting() == player) return 0;
@@ -1228,7 +1223,7 @@ final class KillCamRuntime {
         boolean zulrah = ReplayCrowdCapture.zulrah(opponent) || ReplayCrowdCapture.zulrah(player.getInteracting());
         if (zulrah || player.getInteracting() != null) checkProjectiles(player, zulrah);
       }
-      // Reuse the local actor captured after projectile checks. The opponent can still change in observe.
+      // Reuse local actor after projectile checks; observe may change opponent.
       ActorData motion = ActorData.from(player, true);
       if (arenaChanged || loot.dirty() || crowd.needsSample(t) || motion.changedFrom(lastPlayer)
           || OverheadData.capture(player, opponent).changedFrom(lastOverheads)
@@ -1343,7 +1338,7 @@ final class KillCamRuntime {
     int type = hit.getHitsplatType();
     int standard = amount == 0 ? ReplaySprites.BLOCK_ME : ReplaySprites.DAMAGE_ME;
     if (type == standard || type < 0 || type > 32765) return new int[] {target, amount};
-    // Keep 0/1 compatible with old files. Use the other signed values for type and target.
+    // Preserve legacy 0/1; other signed values encode type/target.
     return new int[] {target == 0 ? type + 2 : -type - 1, amount};
   }
 
@@ -1352,8 +1347,7 @@ final class KillCamRuntime {
     if (eligible()) captureProjectile(e.getProjectile(), client.getLocalPlayer(), client.getGameCycle());
   }
 
-  // The first move can precede interaction or the opponent's roster entry. Recheck only
-  // our attacks and Zulrah's ground attacks, retaining the original game-cycle timing.
+  // Movement may precede interaction/roster. Recheck only own/Zulrah ground attacks with original cycle time.
   private void checkProjectiles(Player player, boolean zulrah) {
     int cycle = client.getGameCycle();
     int checked = 0;
@@ -1368,8 +1362,7 @@ final class KillCamRuntime {
     }
   }
 
-  // A tile projectile may only get one movement event. Recheck our unresolved
-  // spells one cycle after launch even if the player is no longer interacting.
+  // Tile projectile may move once; recheck unresolved own spells next cycle even after interaction ends.
   private void retryShots() {
     if (!eligible()) {
       pendingShots.clear();
@@ -1404,12 +1397,12 @@ final class KillCamRuntime {
     ReplayCrowd.Shot crowdShot = null;
     if (shot == null) {
       crowdShot = crowd.shot(proj, p, cycle, source);
-      // Source-less NPC ground effects need the crowd classifier to resolve ownership.
+      // Crowd classifier resolves source-less NPC ground effects.
       if (source == null && crowdShot != null && crowdShot.npcShot)
         shot = playerShot(proj, p, cycle, crowdShot, source);
     }
     if (shot == null && crowdShot == null) return;
-    // A tile-only source can become identifiable once the NPC roster is sampled.
+    // NPC roster sampling may resolve tile-only source.
     if (shot == null && !crowdShot.npcShot && source == null
         && (ReplayCrowdCapture.zulrahEffect(proj.getId()) || proj.getTargetActor() != null && proj.getTargetActor() != p))
       return;
@@ -1477,7 +1470,7 @@ final class KillCamRuntime {
     Player player = client.getLocalPlayer();
     String name = player == null ? null : player.getName();
     boolean loading = client.getGameState() == LOADING;
-    // The local player may be absent during a map load. Never use a broadcast as the identity.
+    // Map loads may hide local player; never identify via broadcast.
     if (loading && (name == null || name.isBlank()) && lastHcwName != null
         && lastHcwWorld == world && lastHcwRevision == client.getRevision()
         && time - lastHcwAt <= ReplayRecorder.LOAD_GRACE_MS) name = lastHcwName;
@@ -1498,7 +1491,7 @@ final class KillCamRuntime {
     if (loss.needsMarker(now())) observe(true);
     long time = now();
     long marker = loss.ready(time);
-    // Keep the original marker until the worker has admitted the confirmation.
+    // Retain original marker until worker admits confirmation.
     if (marker >= 0 && worker.confirm(time, marker)) loss.confirmed();
   }
 
@@ -1517,13 +1510,12 @@ final class KillCamRuntime {
       return;
     }
     updateIron();
-    // A delayed ActorDeath can arrive after a respawn, just like the death chat.
-    // Only observed zero HP may replace a previous marker; the first marker is unconditional.
+    // ActorDeath/chat may arrive post-respawn. First marker unconditional; replacement requires observed zero HP.
     if (onHcw()) observeLoss(DeathConfirmation.Signal.DEATH, null, client.getBoostedSkillLevel(Skill.HITPOINTS) == 0);
     else regularDeath(client.getLocalPlayer());
   }
 
-  // Returns whether the normal-world signal was handled instead of passing to HCW confirmation.
+  // True if normal-world signal handled, otherwise HCW fallback.
   private boolean regularDeath(Player local) {
     if (local != null && iron.source(local.getName(), client.getWorld(), now()) != 0) {
       if (!iron.marked()) observe(true);
@@ -1556,7 +1548,7 @@ final class KillCamRuntime {
     if (event.getType() == ChatMessageType.GAMEMESSAGE && !onHcw())
       iron.message(line,now());
     if (event.getType() == ChatMessageType.GAMEMESSAGE && "Oh dear, you are dead!".equals(line)) {
-      // Like ActorDeath, this can mark a death but never establish a loss by itself.
+      // Like ActorDeath, marks death, never proves loss alone.
       if (onHcw() || !regularDeath(client.getLocalPlayer()))
         observeLoss(DeathConfirmation.Signal.DEATH, null, client.getBoostedSkillLevel(Skill.HITPOINTS) == 0);
       return;

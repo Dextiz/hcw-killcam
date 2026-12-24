@@ -13,7 +13,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import se.sandr.killcam.RecentDeaths.Death;
 
-/** Bounded, device-local storage for clips fetched from Recent deaths. */
+/** Bounded local cache for Recent deaths. */
 @RequiredArgsConstructor
 final class DownloadedReplays {
   private static final Logger LOG = LoggerFactory.getLogger(DownloadedReplays.class);
@@ -25,7 +25,7 @@ final class DownloadedReplays {
   private final KillCamRuntime.PluginDirectory pluginDirectory;
   private final LongSupplier wallTime;
 
-  // Only the file worker accesses the index. It never authorizes playback or deletion.
+  // File worker alone accesses index; never authorizes playback/deletion.
   private Map<Filepath, Entry> index = new HashMap<>();
   private long checkedAt;
 
@@ -71,7 +71,7 @@ final class DownloadedReplays {
       out.writeUTF(player);
       out.writeBoolean(pk);
       out.writeShort(revision);
-      // Older relays have a cursor but no publication timestamp on the live response.
+      // Older live responses have a cursor, but no publication timestamp.
       out.writeByte(kind | (receiptTime ? 128 : 0));
       out.writeShort(total);
     }
@@ -131,7 +131,7 @@ final class DownloadedReplays {
     try (var input = new DataInputStream(file.openInputStream())) {
       return operation.value(header(id, input), input);
     } catch (InvalidClip | EOFException | UTFDataFormatException invalid) {
-      // Only a known invalid format or a confirmed expiry allows automatic removal.
+      // Auto-remove only known invalid or confirmed expired files.
       file.deleteIfExists();
       return null;
     }
@@ -142,7 +142,7 @@ final class DownloadedReplays {
     long size = file.size();
     Entry cached = index.get(file);
     if (cached != null && cached.available(now) && size == cached.size && modified.equals(cached.modified)) return cached;
-    // Reread even an apparently expired file: a different client may have replaced it.
+    // Reread expired files: another client may have replaced them.
     return read(file, id, (entry, input) -> {
       if (!entry.available(now)) throw new InvalidClip();
       entry.modified = modified;
@@ -154,7 +154,7 @@ final class DownloadedReplays {
   List<Entry> load() throws IOException {
     Filepath folder = directory();
     long now = wallTime.getAsLong();
-    // Recover from external replacements with identical file timestamps and sizes.
+    // Recover replacements with unchanged timestamps/sizes.
     if (now < checkedAt || now - checkedAt >= TimeUnit.MINUTES.toMillis(30)) {
       index.clear();
       checkedAt = now;
@@ -228,7 +228,7 @@ final class DownloadedReplays {
     Filepath folder = directory();
     folder.createDirectories();
     String name = filename(death.id);
-    // Neither playing nor downloading late may restart the shared seven-day window.
+    // Playback/late downloads cannot restart the shared seven-day window.
     if (death.receivedAt <= 0 || death.receivedAt <= wallTime.getAsLong() - RETENTION_MS) return null;
     if (open(death.id, new ReplayArchiveClient.Entry(death.id.getLeastSignificantBits(),
         death.receivedAt, death.displayName, death.revision, death.pk, 0, -1, death.kind)) != null) return null;

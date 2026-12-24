@@ -31,7 +31,7 @@ import net.runelite.api.coords.WorldPoint;
 import se.sandr.killcam.ReplayArena.Prop;
 import se.sandr.killcam.ReplayArena.PropKey;
 
-/** Watches the few scene objects whose visible state differs from the cache map. */
+/** Watch scene objects whose visible state differs from cache map. */
 final class ReplayObjectsCapture {
   private static final int RANGE = 12;
   private final Map<Integer, Boolean> doorIds = new HashMap<>();
@@ -67,7 +67,7 @@ final class ReplayObjectsCapture {
     if (where.getPlane() != center.getPlane()) return;
     int x = where.getX(), y = where.getY();
     if (object instanceof GameObject) {
-      // Multi-tile objects are indexed by their minimum tile, not their centre.
+      // Index multi-tile objects by minimum tile, not centre.
       net.runelite.api.Point origin = ((GameObject) object).getSceneMinLocation();
       if (origin == null) {
         rescan = true;
@@ -98,8 +98,7 @@ final class ReplayObjectsCapture {
       refresh(client, view, position, plane, world);
       indexParts();
     }
-    // Static objects can start animating without a spawn event. Keep checking those references,
-    // but read each already tracked model only once when sampling its state.
+    // Static objects may animate without spawn events. Recheck references; sample each tracked model once.
     int count = tracked.size();
     for (int i = 0; i < probes.size(); i++) {
       Part part = probes.get(i);
@@ -110,7 +109,7 @@ final class ReplayObjectsCapture {
     }
     if (count != tracked.size()) indexParts();
 
-    // A snapshot can outlive this tick. Reuse unchanged immutable props and copy on first change.
+    // Snapshots outlive ticks: reuse immutable props, copy on first change.
     int size = watched.size();
     List<Prop> next = null;
     for (int i = 0; i < size; i++) {
@@ -255,7 +254,7 @@ final class ReplayObjectsCapture {
 
     private Class<?> staticType;
 
-    // Remember the type only. Keeping a reference to the model could retain old scene data.
+    // Store type only; model references can retain old scenes.
     boolean startedAnimating() {
       Renderable model = renderable();
       if (model == null || model.getClass() == staticType) return false;

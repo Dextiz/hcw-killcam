@@ -58,7 +58,7 @@ public class Region
 		this.baseY = y << 6;
 	}
 
-	/** Publish a region only after both archives decode successfully. */
+	/** Publish only after both archives decode. */
 	public static Region read(int id, byte[] terrain, byte[] locs)
 	{
 		Region region = new Region(id);
@@ -67,7 +67,7 @@ public class Region
 		return region;
 	}
 
-	/** Decode directly into the compact region arrays; no temporary objects for 16,384 tiles. */
+	/** Decode into compact arrays; no per-tile objects. */
 	private void loadTerrain(byte[] bytes)
 	{
 		InputStream in = new InputStream(bytes);
@@ -104,7 +104,7 @@ public class Region
 		}
 	}
 
-	/** The cache stores delta-coded IDs and relative positions. Convert once to world tiles. */
+	/** Convert delta IDs and relative positions to world tiles. */
 	private void loadLocations(byte[] bytes)
 	{
 		InputStream in = new InputStream(bytes);

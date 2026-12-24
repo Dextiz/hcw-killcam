@@ -16,7 +16,7 @@ import net.runelite.client.util.Filepath;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** Stores a chosen sound and plays it locally without blocking RuneLite's client thread. */
+/** Store and play sound locally, off the client thread. */
 @RequiredArgsConstructor
 final class CustomReplaySound implements AutoCloseable {
   private static final Logger LOG = LoggerFactory.getLogger(CustomReplaySound.class);
@@ -71,7 +71,7 @@ final class CustomReplaySound implements AutoCloseable {
     try {
       audio.execute(() -> play(file, id, volume));
     } catch (RejectedExecutionException stopped) {
-      // The plugin closed before the notification could start.
+      // Plugin closed before notification.
     }
   }
 

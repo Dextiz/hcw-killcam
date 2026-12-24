@@ -64,7 +64,7 @@ public final class NpcLoader
                 case 100: def.ambient = in.readByte(); break;
                 case 101: def.contrast = in.readByte(); break;
 
-                // Skip attributes supplied by the client or unused by playback.
+                // Skip client-supplied/unused attributes.
                 case 1: case 60: in.skip(2 * in.readUnsignedByte()); break;
                 case 40: case 61: case 62: in.skip(4 * in.readUnsignedByte()); break;
                 case 2: case 30: case 31: case 32: case 33: case 34: in.readString(); break;
@@ -99,7 +99,7 @@ public final class NpcLoader
                     in.skipOp(op - 251);
                     break;
                 default:
-                    // SceneModels falls back to NPCComposition on unsupported cache formats.
+                    // Unsupported formats fall back to NPCComposition.
                     throw new IllegalArgumentException("NPC " + id + " opcode " + op);
             }
         }
