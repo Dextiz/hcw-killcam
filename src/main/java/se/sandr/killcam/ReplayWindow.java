@@ -78,6 +78,12 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     if (camera != null) camera.restore(location);
   }
 
+  synchronized void restoreReplayLocation(Point location) {
+    replayLocation = location;
+    // The old profile may have been switched mid-drag. Consume its release without saving.
+    if (action == Action.MOVE || action == Action.RESET || action == Action.RESIZE) action = null;
+  }
+
   private enum Action { NOTICE, CAMERA, PLAY, SEEK, HELP, CLOSE, MOVE, RESET, RESIZE, PROFILE, INVENTORY, EQUIPMENT, STATS, INSPECT, BLOCK }
 
   private final Supplier<Dimension> canvasSize;

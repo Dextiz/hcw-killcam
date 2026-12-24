@@ -125,6 +125,37 @@ public class ReplayOverlayTest {
     assertEquals(List.of('p', 't', 'x'), commands);
   }
 
+  @Test public void restoresProfilePlacementAndCancelsOldDragBeforeRelease() {
+    open();
+    replay.restoreReplayLocation(new Point(34, 41));
+    render();
+    assertEquals(new Point(34, 41), replay.getBounds().getLocation());
+
+    // Do not write a position/size from the previous profile if a drag was active.
+    for (boolean resize : new boolean[]{false, true}) {
+      Rectangle r = new Rectangle(replay.getBounds());
+      Point from = resize ? new Point(r.x + r.width - 4, r.y + r.height - 4)
+          : new Point(r.x + r.width / 2, r.y + r.height / 2);
+      Point to = new Point(from.x + 45, from.y + 35);
+      int modifiers = resize ? 0 : InputEvent.ALT_DOWN_MASK;
+      assertTrue(replay.mousePressed(event(MouseEvent.MOUSE_PRESSED, from, 1, modifiers)).isConsumed());
+      assertTrue(replay.mouseDragged(event(MouseEvent.MOUSE_DRAGGED, to, 0, modifiers)).isConsumed());
+      replay.setReplayArea(20);
+      replay.restoreReplayLocation(new Point(90, 75));
+      assertTrue(replay.mouseReleased(event(MouseEvent.MOUSE_RELEASED, to, 1, 0)).isConsumed());
+      assertTrue(replay.mouseClicked(event(MouseEvent.MOUSE_CLICKED, to, 1, 0)).isConsumed());
+      render();
+      assertEquals(new Point(90, 75), replay.getBounds().getLocation());
+      assertTrue(locations.isEmpty());
+      assertTrue(sizes.isEmpty());
+      assertTrue(commands.isEmpty());
+    }
+    Rectangle r = replay.getBounds();
+    Point center = new Point(r.x + r.width / 2, r.y + r.height / 2);
+    drag(center, new Point(center.x + 15, center.y + 10), InputEvent.ALT_DOWN_MASK);
+    assertEquals(List.of(new Point(105, 85)), locations);
+  }
+
   @Test public void drawsTheHelpPanelIntoTheSameFrameAndClosesItWithTheHelpButton() {
     open();
     replay.frame(FrameFixture.raster(frame()));

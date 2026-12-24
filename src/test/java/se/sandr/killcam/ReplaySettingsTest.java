@@ -207,6 +207,40 @@ public class ReplaySettingsTest {
     }
   }
 
+  @Test public void profileChangedRestoresWindowPositionFromTheActiveProfile() throws Exception {
+    SwingUtilities.invokeAndWait(() -> {
+      try (var fixture = new SettingsFixture()) {
+        Object first = fixture.newProfile(), second = fixture.newProfile();
+        fixture.selectProfile(first);
+        fixture.manager.setConfiguration(GROUP, "replayLocation", new java.awt.Point(30, 40));
+        var viewer = new ReplayWindow(() -> new java.awt.Dimension(765, 503),
+            new java.awt.Point(30, 40), p -> fail("Profile restoration may not write position"),
+            n -> fail("Profile restoration may not write area"), (id, op, arg, b) -> {});
+        viewer.open(1, ReplayFixture.clip(243));
+        setField(fixture.runtime, "window", viewer);
+        fixture.selectProfile(second);
+        fixture.manager.setConfiguration(GROUP, "replayLocation", new java.awt.Point(70, 80));
+        fixture.runtime.onProfileChanged(new ProfileChanged());
+        assertWindowLocation(viewer, new java.awt.Point(70, 80));
+        fixture.selectProfile(first);
+        fixture.runtime.onProfileChanged(new ProfileChanged());
+        assertWindowLocation(viewer, new java.awt.Point(30, 40));
+        viewer.close();
+      } catch (Exception e) {
+        throw new AssertionError(e);
+      }
+    });
+  }
+
+  private static void assertWindowLocation(ReplayWindow viewer, java.awt.Point at) {
+    var image = new java.awt.image.BufferedImage(765, 503, java.awt.image.BufferedImage.TYPE_INT_RGB);
+    var graphics = image.createGraphics();
+    graphics.translate(viewer.getBounds().x, viewer.getBounds().y);
+    viewer.getBounds().setSize(viewer.render(graphics));
+    graphics.dispose();
+    assertEquals(at, viewer.getBounds().getLocation());
+  }
+
   @Test public void visibleConfigurationHasOneTopLevelDropdownAndThreeClosedSections() {
     List<String> root = new ArrayList<>(), extra = new ArrayList<>(), types = new ArrayList<>();
     for (var method : KillCamConfig.class.getDeclaredMethods()) {

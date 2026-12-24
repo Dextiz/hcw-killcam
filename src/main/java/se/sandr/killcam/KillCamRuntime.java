@@ -537,6 +537,7 @@ final class KillCamRuntime {
     migratePreferences();
     if (viewer != null) {
       viewer.setReplayArea(config.replayArea());
+      viewer.restoreReplayLocation(position(POSITION_KEY));
       viewer.restoreCameraLocation(position(CAMERA_POSITION_KEY));
     }
     withHistory(viewer, ReplayHistoryPanel::updateDemoVisibility);
@@ -708,6 +709,8 @@ final class KillCamRuntime {
     }
     if (REPLAY_AREA_KEY.equals(key)) {
       viewer.setReplayArea(config.replayArea());
+    } else if (POSITION_KEY.equals(key)) {
+      viewer.restoreReplayLocation(position(POSITION_KEY));
     } else if (CAMERA_POSITION_KEY.equals(key)) {
       viewer.restoreCameraLocation(position(CAMERA_POSITION_KEY));
     } else if (DISPLAY_KEY.equals(key)) {
