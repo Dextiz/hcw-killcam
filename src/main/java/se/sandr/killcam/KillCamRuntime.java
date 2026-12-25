@@ -1132,6 +1132,7 @@ final class KillCamRuntime {
         if (s.hcw) loss.marked(t);
         else iron.marked(t);
       }
+      if (s.hcw) loss.health(s.name, s.world, hp);
       lastPlayer = d.actor;
       lastOverheads = s.overheads;
       lastOpponent = d.npc == null ? null : d.npc.actor;
@@ -1463,7 +1464,8 @@ final class KillCamRuntime {
     } else {
       if (!onHcw()
           && !(loss.matches(name, world) && loss.pending(world, time))) return;
-      loss.signal(name, world, signal, time);
+      loss.signal(name, world, signal, time,
+          signal != DeathConfirmation.Signal.DEATH || client.getBoostedSkillLevel(Skill.HITPOINTS) == 0);
     }
     advanceLoss(worker);
   }
