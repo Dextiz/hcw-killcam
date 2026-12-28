@@ -1,5 +1,9 @@
 # HC Kill Cam 2.0
 
+https://github.com/user-attachments/assets/a67d2f29-a850-4d43-a823-e9df238b9240
+
+**Run It Back** · 57 seconds · Unmute for sound
+
 Replay the last **10 seconds before** a hardcore death and up to **4 seconds after**. Follow the player's camera, move around the fight in 3D, or watch both sides of a Hardcore Worlds kill on one timeline.
 
 [Plugin Hub](https://runelite.net/plugin-hub/show/hcw-killcam) · [Boss replays](#boss-replays) · [Try a replay](#try-a-replay) · [Controls](#watching-replays) · [How it works](#how-it-works) · [Sharing and privacy](#sharing-and-privacy)
