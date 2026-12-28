@@ -16,7 +16,8 @@ final class ReplayFrame {
   private static final Color PATINA = new Color(0x78623f);
   private static final Color BED = new Color(0x211c16), GROOVE = new Color(0x433a2b);
   private static final Color RED = new Color(0x732f22), HOT_RED = new Color(0xa83c25);
-  private static final Color FIRE = new Color(0xdd7750), OXBLOOD = new Color(0x401a12);
+  static final Color FIRE = new Color(0xdd7750);
+  private static final Color OXBLOOD = new Color(0x401a12);
   private static final Color BRONZE = new Color(0x5b4123), HOVER = new Color(0x645640);
   private static final Color FILL = new Color(0xeeaa32), SHINE = new Color(0xffed86);
   private static final Color[] GOLD = {INK, new Color(0x854915), BRASS, LIGHT, Color.WHITE};

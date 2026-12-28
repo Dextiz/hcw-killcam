@@ -108,6 +108,8 @@ public interface KillCamConfig extends Config {
   String REPLAY_AREA_KEY = "replayArea";
   String REPLAY_SOUND_KEY = "replaySound";
   String SOUND_VOLUME_KEY = "soundVolume";
+  String REPLAY_GAME_SOUNDS_KEY = "replayGameSounds";
+  String REPLAY_VOLUME_KEY = "replayVolume";
   String SHARING_KEY = "automaticDeathSharingAccepted";
   String VIEWER_ONLY_KEY = "viewerOnly";
   String MINIMUM_TOTAL_LEVEL_KEY = "minimumTotalLevel";
@@ -169,10 +171,15 @@ public interface KillCamConfig extends Config {
           + "This only receives public announcements. It does not share your chat or change recording settings.")
   default boolean hcwAnnouncements() { return false; }
 
-  @ConfigItem(keyName = "replayGameSounds", name = "Recorded sounds", section = EXTRA, position = 4,
-      description = "Play recorded sound effects in Real View and 3D Replay using your in-game effect volumes. "
-          + "Older replays have no sound track. This does not change death alerts.")
+  @ConfigItem(keyName = REPLAY_GAME_SOUNDS_KEY, name = "Recorded sounds", section = EXTRA, position = 4,
+      description = "Play recorded effects at up to your in-game volume. Use the speaker and slider on the "
+          + "replay bar to mute or adjust them. This does not change death alerts.")
   default boolean replayGameSounds() { return true; }
+
+  @Range(min = 1, max = 100)
+  @ConfigItem(keyName = REPLAY_VOLUME_KEY, name = "Replay volume", hidden = true,
+      description = "Last non-zero volume on the replay bar.")
+  default int replayVolume() { return 100; }
 
   @RequiredArgsConstructor
   enum ReplaySound {

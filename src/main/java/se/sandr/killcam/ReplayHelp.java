@@ -30,6 +30,8 @@ final class ReplayHelp {
     {"Playback"},
     {"Play or pause", "Bottom-left button", "Bottom left"},
     {"Seek", "Click or drag the timeline", "Drag timeline"},
+    {"Mute / unmute", "Click the speaker", "Click speaker"},
+    {"Replay volume", "Drag the slider or scroll over it", "Drag or scroll"},
     {"Examine", "Right-click a player, NPC or item", "Right-click"}
   };
 

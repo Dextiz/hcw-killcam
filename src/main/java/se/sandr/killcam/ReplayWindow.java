@@ -56,6 +56,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
   @Override public void keyTyped(KeyEvent event) {}
 
   @Override public synchronized void focusLost() {
+    cancelVolume();
     if (camera != null) camera.cancelPositioning();
     if (moved && (action == Action.MOVE || action == Action.RESIZE)) {
       replayLocation = dragLocation;
@@ -77,10 +78,10 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
   }
 
   private enum Action {
-    NOTICE, CAMERA, PLAY, SEEK, HELP, CLOSE, MOVE, RESET, RESIZE, PROFILE, INVENTORY, EQUIPMENT, STATS,
+    NOTICE, CAMERA, PLAY, SEEK, MUTE, VOLUME, HELP, CLOSE, MOVE, RESET, RESIZE, PROFILE, INVENTORY, EQUIPMENT, STATS,
     INSPECT, BLOCK, REAL_VIEW, PK_CAM, DEATH_CAM, REPLAY_3D, SPLIT_SCREEN;
 
-    boolean gesture() { return this == MOVE || this == RESET || this == RESIZE || this == SEEK; }
+    boolean gesture() { return this == MOVE || this == RESET || this == RESIZE || this == SEEK || this == VOLUME; }
     boolean view() { return this == REAL_VIEW || this == PK_CAM || this == DEATH_CAM || this == REPLAY_3D || this == SPLIT_SCREEN; }
   }
   private static final Action[] ITEM_TABS = {Action.INVENTORY, Action.EQUIPMENT, Action.STATS};
@@ -144,6 +145,32 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
   private boolean unpainted;
   private volatile ReplayEffects.Timeline effects;
   ReplayEffects.Timeline effects() { return effects; }
+  private volatile int replayVolume = 100;
+  private int audibleVolume = 100, savedVolume = 100;
+  private IntConsumer saveVolume = level -> {};
+
+  int replayVolume() { return replayVolume; }
+  synchronized void onVolume(IntConsumer save) { saveVolume = save; }
+
+  synchronized void setReplayVolume(boolean enabled, int level) {
+    cancelVolume();
+    audibleVolume = max(1, min(100, level));
+    replayVolume = savedVolume = enabled ? audibleVolume : 0;
+  }
+
+  private void cancelVolume() {
+    if (action == Action.VOLUME || action == Action.MUTE) action = Action.BLOCK;
+    replayVolume = savedVolume;
+  }
+
+  private void volume(int level) {
+    replayVolume = max(0, min(100, level));
+    if (replayVolume == savedVolume) return;
+    savedVolume = replayVolume;
+    if (savedVolume > 0) audibleVolume = savedVolume;
+    saveVolume.accept(savedVolume);
+  }
+
   private int inspectX, inspectY, inspectStart;
 
   private Layout layout;
@@ -360,7 +387,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
 
   private boolean showControls() {
     return layout.split != null || pointer != null && bounds.contains(pointer)
-        || action == Action.SEEK || action == Action.RESIZE || helpOpen;
+        || action == Action.SEEK || action == Action.VOLUME || action == Action.RESIZE || helpOpen;
   }
 
   private int paintHeader(Graphics2D g) {
@@ -437,12 +464,13 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     if (layout.controls.isEmpty()) return;
     Rectangle bar=layout.controls;
     ReplayFrame.panel(g,bar.x,bar.y,bar.width,bar.height);
-    ReplayFrame.play(g,layout.play,playing,over(layout.play),action==Action.PLAY);
-    int span=layout.trackWidth();
-    int missing=duration == 0 ? 0 : (int) round(span * availableFrom / (double) duration);
-    int head=duration == 0 ? 0 : (int) round(span * time / (double) duration);
-    ReplayFrame.timeline(g,layout.trackStart(),bar.y+bar.height/2,span,bar.height,missing,head,
-        over(layout.timeline) || action==Action.SEEK);
+    ReplayBar buttons = layout.bar;
+    ReplayFrame.play(g, buttons.play, playing, over(buttons.play), action == Action.PLAY);
+    ReplayFrame.timeline(g, buttons.trackStart, bar.y + bar.height / 2, buttons.trackWidth, bar.height,
+        buttons.offset(availableFrom, duration), buttons.offset(time, duration),
+        over(buttons.timeline) || action == Action.SEEK);
+    buttons.paintVolume(g, replayVolume, effects != null, over(buttons.speaker), action == Action.MUTE,
+        over(buttons.slider) || action == Action.VOLUME);
   }
 
   private void paintGrip(Graphics2D g) {
@@ -488,6 +516,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
       if (right) return Action.RESET;
     }
     Action control = layout.controlAt(x, y, left, canSwitchViews());
+    if ((control == Action.MUTE || control == Action.VOLUME) && effects == null) return Action.BLOCK;
     if (control != null) return control;
     if (layout.split != null) return right && !layout.grip.contains(x,y) ? Action.INSPECT : Action.BLOCK;
     if (!layout.worldAt(x, y)) return Action.BLOCK;
@@ -511,6 +540,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     blockedButtons &= ~mask;
     blockedClicks &= ~mask;
     if (pressedButton == button) {
+      cancelVolume();
       pressedButton = NOBUTTON;
       action = null;
     }
@@ -543,6 +573,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
       inspection = layout.inspect(paintedTargets, inspectX, inspectY, track, menuFont, presentedTime, presentedPov);
     }
     if (action == Action.SEEK) seek(pointer);
+    if (action == Action.VOLUME) replayVolume = layout.bar.level(pointer.x - bounds.x);
     return e;
   }
 
@@ -569,6 +600,8 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
       resize(pointer);
     } else if (action == Action.SEEK) {
       seek(pointer);
+    } else if (action == Action.VOLUME) {
+      replayVolume = layout.bar.level(pointer.x - bounds.x);
     } else if (action == Action.CAMERA) {
       int dx = cameraDelta(pointer.x, lastPointer.x, anchor.x, WIDTH, dragStart.width);
       int dy = cameraDelta(pointer.y, lastPointer.y, anchor.y, HEIGHT, dragStart.height);
@@ -622,6 +655,12 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
         break;
       case SEEK:
         seek(pointer);
+        break;
+      case MUTE:
+        volume(replayVolume > 0 ? 0 : audibleVolume);
+        break;
+      case VOLUME:
+        volume(layout.bar.level(pointer.x - bounds.x));
         break;
       case PLAY:
         command('p', 0, 0);
@@ -679,6 +718,10 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
   @Override
   public synchronized MouseWheelEvent mouseWheelMoved(MouseWheelEvent e) {
     followPointer(e);
+    if (action == Action.VOLUME) {
+      e.consume();
+      return e;
+    }
     if (guide != null && guideBounds.contains(pointer)) {
       guide.scroll(e.getWheelRotation());
       e.consume();
@@ -693,6 +736,8 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     Action target = hit(pointer, BUTTON1, false);
     if (target != null) {
       e.consume();
+      if (action == null && (target == Action.MUTE || target == Action.VOLUME))
+        volume(replayVolume - 5 * e.getWheelRotation());
       if (target == Action.CAMERA) command('z', e.getWheelRotation(), 0);
     }
     return e;
@@ -726,9 +771,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
   }
 
   private void seek(Point point) {
-    int x = point.x - bounds.x - layout.trackStart();
-    double fraction = max(0., min(1., x / (double) max(1, layout.trackWidth())));
-    int next = max(availableFrom, (int) round(duration * fraction));
+    int next = max(availableFrom, layout.bar.timeAt(point.x - bounds.x, duration));
     if (next != time || playing) {
       time = next;
       playing = false;
@@ -875,6 +918,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
   }
 
   private void clearLayout() {
+    cancelVolume();
     layout = null;
     dismissInspection();
     if (action != Action.NOTICE) action = null;
@@ -1175,6 +1219,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
   }
 
   synchronized void end() {
+    cancelVolume();
     if (effects != null) effects.stop();
     effects = null;
     renderWidth = 0;
@@ -1218,8 +1263,10 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     final ReplaySplit split;
     private Pane left, right;
     final ReplayViewSwitch views;
-    final Rectangle close, help, grip, controls, play, timeline, prompt;
+    final ReplayBar bar;
+    final Rectangle close, help, grip, controls, prompt;
     private static final Action[] BUTTONS = {Action.HELP, Action.CLOSE, Action.RESIZE, Action.PLAY, Action.SEEK,
+        Action.MUTE, Action.VOLUME, Action.BLOCK,
         Action.REAL_VIEW, Action.PK_CAM, Action.DEATH_CAM, Action.REPLAY_3D, Action.SPLIT_SCREEN};
     private final Rectangle[] buttonBounds;
 
@@ -1248,12 +1295,11 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
       prompt=gameFrame && !sideBySide && fixedBottom == ReplayResolution.FIXED_H
           ? coveredPrompt(width,height,resized,controls) : null;
       views=new ReplayViewSwitch(2,2,headerWidth,max(0,min(keyHeight,controls.y-4)), paired, show3D);
-      int playWidth = min(38, controls.width);
-      play = new Rectangle(controls.x, controls.y, playWidth, controls.height);
-      timeline = new Rectangle(controls.x + playWidth, controls.y, controls.width - playWidth, controls.height);
       int gripSize = min(GRIP_SIZE, min(width, max(0, height - keyHeight - 2)));
       grip = new Rectangle(width - gripSize, height - gripSize, gripSize, gripSize);
-      buttonBounds = new Rectangle[]{help, close, grip, play, timeline, views.real, views.pk, views.death, views.threeD, views.split};
+      bar = new ReplayBar(controls, grip);
+      buttonBounds = new Rectangle[]{help, close, grip, bar.play, bar.timeline, bar.speaker, bar.slider, bar.label,
+          views.real, views.pk, views.death, views.threeD, views.split};
     }
 
     private static Rectangle coveredPrompt(int width,int height,PovLayout layout,Rectangle bar) {
@@ -1358,11 +1404,5 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
       return null;
     }
 
-    int trackStart() { return timeline.x + min(8, timeline.width / 2); }
-    int trackWidth() {
-      int end = timeline.x + timeline.width - 8;
-      if (timeline.y + timeline.height / 2 + 5 >= grip.y) end = min(end, grip.x - 6);
-      return max(0, end - trackStart());
-    }
   }
 }

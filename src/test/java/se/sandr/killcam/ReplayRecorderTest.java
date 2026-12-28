@@ -29,7 +29,7 @@ public class ReplayRecorderTest {
       assertEquals("Demo CG", clip.name);
       assertNotNull(frames.poll(5, TimeUnit.SECONDS));
 
-      for (String name : new String[] {"Demo CG", "Demo Doom", "Demo Obor", "Demo CG"}) {
+      for (String name : new String[] {"Demo CG", "Demo Doom", "Demo Obor", "Ash Scout", "Demo CG"}) {
         engine.playDemo(null, cacheRevision);
         clip = clips.poll(5, TimeUnit.SECONDS);
         assertNotNull(clip);
@@ -37,13 +37,21 @@ public class ReplayRecorderTest {
         assertEquals(cacheRevision, clip.revision);
         assertTrue(clip.test);
         assertNull(clip.bank);
-        assertNull(clip.stats);
         assertFalse(ReplayCodec.eligibleForRelay(clip));
-        assertNull(clip.pkVictim);
         assertEquals(14_000, clip.duration);
-        assertTrue(clip.frames.stream().anyMatch(frame -> frame.state.hp == 0));
-        assertEquals(1, clip.sceneChanges.size());
+        if (clip.demo != ReplayDemo.ENTRANA) {
+          assertNull(clip.stats);
+          assertNull(clip.pkVictim);
+          assertTrue(clip.frames.stream().anyMatch(frame -> frame.state.hp == 0));
+          assertEquals(1, clip.sceneChanges.size());
+        }
         switch (name) {
+          case "Ash Scout":
+            assertSame(ReplayDemo.ENTRANA, clip.demo);
+            assertEquals("Birch Guard", clip.pkVictim);
+            assertEquals(1, clip.frames.get(clip.frameAt(10_000)).state.hp);
+            assertTrue(clip.hasRealView());
+            break;
           case "Demo CG":
             assertTrue(clip.localMotion);
             assertTrue(clip.frames.stream().anyMatch(frame -> frame.state.npc != null && frame.state.npc.id == 9036));
@@ -75,6 +83,7 @@ public class ReplayRecorderTest {
       assertNull(ReplayDemo.named("dragon"));
       assertSame(ReplayDemo.GAUNTLET, ReplayDemo.named("cg"));
       assertSame(ReplayDemo.GAUNTLET, ReplayDemo.named("gauntlet"));
+      assertSame(ReplayDemo.ENTRANA, ReplayDemo.named("EnTrAnA"));
       engine.playDemo(ReplayDemo.named("DOOM"), cacheRevision);
       clip = clips.poll(5, TimeUnit.SECONDS);
       assertNotNull(clip);

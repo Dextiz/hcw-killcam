@@ -20,6 +20,7 @@ final class ReplayClip {
   static final int MAX_SCENE_CHANGES = 7;
 
   String name;
+  ReplayDemo demo;
   PovTrack pov;
   boolean incompletePov;
   long recordedAt = Long.MIN_VALUE;

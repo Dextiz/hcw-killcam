@@ -4,7 +4,7 @@ Replay the last **10 seconds before** a hardcore death and up to **4 seconds aft
 
 [Plugin Hub](https://runelite.net/plugin-hub/show/hcw-killcam) · [Boss replays](#boss-replays) · [Try a replay](#try-a-replay) · [Controls](#watching-replays) · [How it works](#how-it-works) · [Sharing and privacy](#sharing-and-privacy)
 
-[![Split Screen shows Ash Scout on 1 HP and Birch Guard taking the final 99 hit, with a shared timeline below both views.](docs/media/2.0/split-screen.png)](docs/media/2.0/entrana.mp4?raw=true)
+[![Split Screen at the Entrana altar. Ash Scout has 1 HP and Birch Guard takes a 99. The shared timeline and volume slider are below both views.](docs/media/2.0/split-screen.png)](docs/media/2.0/entrana.mp4?raw=true)
 
 **[Watch the duel · 29 seconds](docs/media/2.0/entrana.mp4?raw=true)** · A simulated Dharok fight at the Entrana altar. The video switches between **PK Cam**, **Death Cam** and **3D Replay**, then shows the finishing hit in **Split Screen**.
 
@@ -47,9 +47,9 @@ These silent videos use two test recordings with player names hidden. Real View 
 
 ## Try a replay
 
-Open **Death replays → Local Deaths** and select **Play** beside a demo. The plugin includes three separate 3D demos you can try offline, even if you close the sharing prompt.
+Open **Death replays → Local Deaths → Demo Entrana** or type `::killcamdemo entrana`. In this simulated Dharok duel, Ash Scout survives a 39, drinks a super combat potion at 1 HP and hits a 99. Set **Replay style** to **Both** to switch between all four views. Listen for the axe swings, blocks and potion in the interactive demo. The video above is silent.
 
-Type `::killcamdemo` in game to cycle through the bundled 3D demos. Use `::killcamdemo cg`, `::killcamdemo doom` or `::killcamdemo obor` to pick one. **Hide demos** collapses the list.
+Type `::killcamdemo` to cycle through all four offline demos. You can also pick a 3D boss replay with `::killcamdemo cg`, `::killcamdemo doom` or `::killcamdemo obor`. **Hide demos** collapses the list.
 
 ## Watching replays
 
@@ -59,6 +59,8 @@ Click the camera icon, choose **Play Kill Cam** on a matching broadcast, or type
 | --- | --- |
 | Hover over the replay | Show the playback controls |
 | Play button or timeline | Pause, resume or seek |
+| Speaker | Mute recorded effects or restore the last volume |
+| Volume slider | Drag to adjust the level or scroll over it in 5% steps. **No audio** means the clip has no recorded effects. |
 | **Real View** / **3D Replay** | Follow the recorded view or take control of the camera |
 | **PK Cam** / **Death Cam** | Switch between the killer's and victim's perspectives |
 | **Split Screen** | See PK Cam on the left and Death Cam on the right |
@@ -116,7 +118,7 @@ The local and shared copies of a recording can have different IDs. While a confi
 - **Replay style** defaults to **Both**. **Real View only** hides the free camera when Real View is available. **3D Replay only** hides the camera tabs. Older clips fall back to 3D.
 - **Types of deaths → Show** filters by everyone, friends, clan or either group. RuneLite checks membership locally.
 - **Recording & sharing** lets you change modes. Turn both online options off to disconnect. Switching off automatic sharing cancels pending uploads and retries. Enabling it again requires approval.
-- **Extra** sets the minimum total level, alert sound and volume. Ice Barrage starts at 20%. **Recorded sounds** follows the in-game effect volumes and can be turned off separately.
+- **Extra** sets the minimum total level, alert sound and alert volume. Ice Barrage starts at 20%. The speaker toggles **Recorded sounds**. The replay slider remembers its level per RuneLite profile. At 100% it follows your in-game effect volumes. Muted game channels stay silent.
 
 ### HCW on regular worlds
 

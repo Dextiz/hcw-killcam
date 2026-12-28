@@ -156,7 +156,7 @@ def verifyPlugin = { String taskName, jarTask, boolean offline ->
                 def devKey = descriptor.contains('hcwkillcamdev')
                 assert devKey == offline
                 assert names.contains(pkg + 'DevHistory.class') == offline
-                def demos = ['obor', 'doom', 'gauntlet']
+                def demos = ['obor', 'doom', 'gauntlet', 'entrana', 'entrana-death']
                 if (offline) demos.add('battle')
                 assert names.findAll { it.endsWith('.hcw') }.sort() == demos.collect { pkg + it + '-demo.hcw' }.sort()
                 names.findAll { it.endsWith('.class') }.each { name ->

@@ -87,7 +87,11 @@ public class ReplayReleaseTest {
     for (ReplayDemo demo : ReplayDemo.values()) {
       ReplayClip local = demo.load(243);
       assertThrows(IOException.class, () -> ReplayCodec.encodeForRelay(local, true, 20480, true));
-      assertTrue(ReplayCodec.encode(local).length > 0);
+      if (demo == ReplayDemo.ENTRANA) {
+        assertThrows(IOException.class, () -> ReplayCodec.encode(local));
+        ReplayClip death = ReplayDemo.deathCam(local);
+        assertThrows(IOException.class, () -> ReplayCodec.encodeForRelay(death, true, 20480, true));
+      } else assertTrue(ReplayCodec.encode(local).length > 0);
     }
   }
 

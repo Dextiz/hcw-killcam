@@ -317,7 +317,7 @@ final class ReplayEngine implements AutoCloseable {
           pending.clear();
           manualPending = retryPending = null;
           if (scene != null && automaticScene) end();
-          else removeAlternate();
+          else if (primaryEntry != null) removeAlternate();
           primaryEntry = null;
           for (Death entry : recent.visibleDeaths(now())) {
             entry.upload = null;
@@ -526,17 +526,23 @@ final class ReplayEngine implements AutoCloseable {
   }
 
   private boolean eligiblePair(long now) {
+    if (pair.other == null)
+      return scene.clip.demo == ReplayDemo.ENTRANA && pair.scene.clip.demo == ReplayDemo.ENTRANA;
     Death base = ReplayPair.shared(primaryEntry);
     return base != null && base.expiresAt > now && pair.other.expiresAt > now
         && allowed(base) && allowed(pair.other) && ReplayPair.matches(base, pair.other);
   }
 
   private void findPerspective() {
+    if (pair != null || spareAssetBytes <= 0 || lowOnMemory()
+        || listener.replayStyle() == ReplayStyle.REPLAY_3D_ONLY) return;
+    if (scene.clip.demo == ReplayDemo.ENTRANA) {
+      prepareAlternate(null);
+      return;
+    }
     Death base = ReplayPair.shared(primaryEntry);
     recent.applyNotice(base, now());
-    if (base == null || pair != null || spareAssetBytes <= 0 || lowOnMemory() || !allowed(base)
-        || ReplayPair.killer(base) == null
-        || base.expiresAt <= now() || listener.replayStyle() == ReplayStyle.REPLAY_3D_ONLY) return;
+    if (base == null || !allowed(base) || ReplayPair.killer(base) == null || base.expiresAt <= now()) return;
     Death other = null;
     for (Death entry : visibleDeaths()) {
       Death view = ReplayPair.shared(entry);
@@ -573,12 +579,20 @@ final class ReplayEngine implements AutoCloseable {
     if (pair != null || lowOnMemory() || !ReplayPair.matches(base, other)
         || !allowed(base) || !allowed(other) || base.expiresAt <= time || other.expiresAt <= time
         || listener.replayStyle() == ReplayStyle.REPLAY_3D_ONLY) return;
+    prepareAlternate(other);
+  }
+
+  private void prepareAlternate(Death other) {
     try {
-      ReplayClip clip = playbackClip(other);
-      if (!clip.hasRealView() || !ReplayCodec.validRelayPayload(clip) || !ReplayPair.sameScene(scene.clip, clip)) return;
+      ReplayClip clip;
+      if (other == null) clip = ReplayDemo.deathCam(scene.clip);
+      else {
+        clip = playbackClip(other);
+        if (!clip.hasRealView() || !ReplayCodec.validRelayPayload(clip) || !ReplayPair.sameScene(scene.clip, clip)) return;
+        clip.playedFingerprint = java.util.Arrays.hashCode(other.data);
+      }
       clip.revision = scene.clip.revision;
       clip.stats = ReplayStats.forClip(clip);
-      clip.playedFingerprint = java.util.Arrays.hashCode(other.data);
       pair = new ReplayPair(other, clip, scene);
       ReplayScene next = pair.scene;
       listener.loadAssets(new Assets(next, spareAssetBytes), next.assets(), clip);
@@ -610,7 +624,7 @@ final class ReplayEngine implements AutoCloseable {
       return;
     }
     boolean split = view == ReplayPlayback.SPLIT_SCREEN;
-    boolean next = split ? pair.selected : (view == ReplayPlayback.PK_CAM) != primaryEntry.pk;
+    boolean next = split ? pair.selected : (view == ReplayPlayback.PK_CAM) != (scene.clip.pkVictim != null);
     if (split == pair.split && next == pair.selected && playback.camera == null) return;
     pair.split = split;
     pair.selected = next;
@@ -1447,7 +1461,7 @@ final class ReplayEngine implements AutoCloseable {
     if (!entry.pk) {
       entry.confirmOpponent(observed.killer);
       if (primaryEntry != null && primaryEntry.id.equals(entry.id)) primaryEntry.confirmOpponent(observed.killer);
-      if (pair != null && pair.other.id.equals(entry.id)) pair.other.confirmOpponent(observed.killer);
+      if (pair != null && pair.other != null && pair.other.id.equals(entry.id)) pair.other.confirmOpponent(observed.killer);
       if (pair != null && !eligiblePair(now())) removeAlternate();
     }
     if (entry.pk && !regularWorld) remember(entry);
@@ -1566,7 +1580,7 @@ final class ReplayEngine implements AutoCloseable {
       if (event != null) receive(event);
       else announcements.expire(now);
       if (scene != null && sceneExpiresAt <= now) end();
-      if (pair != null && (primaryEntry.expiresAt <= now || pair.other.expiresAt <= now
+      if (pair != null && pair.other != null && (primaryEntry.expiresAt <= now || pair.other.expiresAt <= now
           || !allowed(primaryEntry) || !allowed(pair.other)))
         removeAlternate();
       pending.removeIf(replay -> replay.expiresAt <= now);
@@ -1637,7 +1651,7 @@ final class ReplayEngine implements AutoCloseable {
           if (automaticScene && automaticEnabled && (!scene.clip.test || reportSize)) listener.death();
           findPerspective();
         } else if (pair != null && (pair.selected || pair.split) && !pair.played) {
-          played(pair.other.id, pair.scene.clip);
+          if (pair.other != null) played(pair.other.id, pair.scene.clip);
           pair.played = true;
         }
       }

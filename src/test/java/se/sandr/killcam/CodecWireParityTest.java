@@ -23,7 +23,8 @@ import org.junit.Test;
 public class CodecWireParityTest {
   static Map<String, byte[]> fixtures() throws Exception {
     Map<String, byte[]> result = new LinkedHashMap<>();
-    for (ReplayDemo demo : ReplayDemo.values()) result.put("demo-" + demo.name(), ReplayCodec.encode(demo.load(243)));
+    for (ReplayDemo demo : List.of(ReplayDemo.GAUNTLET, ReplayDemo.DOOM, ReplayDemo.OBOR))
+      result.put("demo-" + demo.name(), ReplayCodec.encode(demo.load(243)));
     ReplayClip legacy = ReplayFixture.clip(243);
     result.put("legacy-10-4", ReplayCodec.encode(legacy));
     result.put("legacy-7-7", ReplayCodec.encode(ReplayCodec.previousWindow(legacy)));

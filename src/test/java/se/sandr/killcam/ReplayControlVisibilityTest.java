@@ -218,7 +218,7 @@ public class ReplayControlVisibilityTest {
     var r = replay.getBounds();
     assertTrue(new Rectangle(size).contains(r));
     assertTrue(r.width >= ReplayWindow.MIN_DRAG_WIDTH);
-    click(at(r.width - 22, r.height - 34));
+    click(at(r.width / 2, r.height - 34));
     assertEquals(List.of('t'), commands);
     resize(120);
     assertTrue(replay.getBounds().width > ReplayWindow.MIN_DRAG_WIDTH);

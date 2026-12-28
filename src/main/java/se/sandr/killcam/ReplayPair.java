@@ -31,7 +31,8 @@ final class ReplayPair {
 
     private static Partner link(ReplayClip view, ReplayScene source) {
       var peer = source.clip;
-      if (!view.publicTrack || !peer.publicTrack || !view.fromRelay || !peer.fromRelay
+      boolean duel = view.demo == ReplayDemo.ENTRANA && peer.demo == ReplayDemo.ENTRANA;
+      if (!view.publicTrack || !peer.publicTrack || !duel && (!view.fromRelay || !peer.fromRelay)
           || (view.pkVictim == null) == (peer.pkVictim == null)) return null;
       int key = view.sharedNames.uniqueSlot(peer.name);
       if (key < 0) return null;

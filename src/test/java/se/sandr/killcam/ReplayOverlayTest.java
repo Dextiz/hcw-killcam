@@ -447,7 +447,7 @@ public class ReplayOverlayTest {
     render();
     click(new Point(24,477),1,0);
     assertEquals(List.of('p'),commands);
-    click(new Point(720,477),1,0);
+    click(new Point(520,477),1,0);
     assertTrue(commands.contains('t'));
     click(new Point(147,16),1,0);
     assertEquals(List.of(ReplayPlayback.REPLAY_3D),viewChoices);
@@ -507,7 +507,7 @@ public class ReplayOverlayTest {
     render();
     click(new Point(24,938),1,0);
     assertEquals(List.of('p'),commands);
-    click(new Point(1200,938),1,0);
+    click(new Point(1000,938),1,0);
     assertTrue(commands.contains('t'));
     click(new Point(146,16),1,0);
     assertEquals(List.of(ReplayPlayback.REPLAY_3D),viewChoices);
@@ -658,8 +658,9 @@ public class ReplayOverlayTest {
       assertEquals(0xff6d6552,game.getRGB(r.x+8,y));
       assertEquals(0xff6d6552,game.getRGB(r.x+r.width-9,y));
       seeks.clear();
-      drag(new Point(r.x+r.width-16,y),new Point(r.x+54,y),0);
-      assertEquals("seek across the full width at "+t,List.of(clip.duration,clip.availableFrom),seeks);
+      var bar = ReplayVolumeTest.wideBar(r.width, r.height);
+      drag(new Point(r.x + bar.trackStart + bar.trackWidth, y), new Point(r.x + bar.trackStart, y), 0);
+      assertEquals("seek the full timeline at "+t,List.of(clip.duration,clip.availableFrom),seeks);
       assertTrue(sizes.isEmpty());
       viewChoices.clear();
       click(new Point(r.x+(free?50:150),r.y+16),1,0);

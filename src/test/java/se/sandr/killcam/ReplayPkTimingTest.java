@@ -128,7 +128,8 @@ public class ReplayPkTimingTest {
         assertEquals(0,c.frames.get(c.frameAt(10_000)).state.hp);
       }
     }
-    for(var demo:ReplayDemo.values()) assertEquals(7000,demo.load(243).eventTime());
+    for (var demo : ReplayDemo.values())
+      assertEquals(demo == ReplayDemo.ENTRANA ? ReplayClip.BEFORE : ReplayClip.LEGACY_BEFORE, demo.load(243).eventTime());
   }
 
   @Test public void noOtherPlayerDamageCanLeakOntoTheRecorderOrAnUnrelatedActor() throws Exception {

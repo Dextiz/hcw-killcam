@@ -225,8 +225,8 @@ final class ReplayEffects {
       }
     }
 
-    void tick(Client client, Timeline timeline, boolean enabled, long now) {
-      if (!enabled) {
+    void tick(Client client, Timeline timeline, int volume, long now) {
+      if (volume <= 0) {
         timeline.muteDue();
         return;
       }
@@ -234,33 +234,59 @@ final class ReplayEffects {
         PovTrack.Row row = timeline.poll(now);
         if (row == null) return;
         try {
-          timeline.result(play(client, row.v), false);
+          timeline.result(play(client, row.v, volume), false);
         } catch (RuntimeException | LinkageError unavailable) {
           timeline.result(false, true);
         }
       }
     }
 
-    private boolean play(Client client, int[] v) {
+    private boolean play(Client client, int[] v, int volume) {
       if (v.length != 4 || !PovSchema.sound(v[0], v[1], v[2], v[3])) return false;
       Preferences prefs = client.getPreferences();
       if (prefs == null) return false;
       emitting = true;
       try {
         if (v[3] < 0) {
-          if (prefs.getSoundEffectVolume() <= 0) return false;
+          int base = prefs.getSoundEffectVolume();
+          if (base <= 0) return false;
+          if (volume < 100) return scaled(client, prefs, v[0], base, volume);
           client.playSoundEffect(v[0]);
-        } else if (prefs.getAreaSoundEffectVolume() > 0) {
+        } else {
+          int base = prefs.getAreaSoundEffectVolume();
+          if (base <= 0) return false;
           Player listener = client.getLocalPlayer();
           LocalPoint pos = listener == null ? null : listener.getLocalLocation();
           if (pos == null) return false;
           int x = pos.getSceneX() + v[1], y = pos.getSceneY() + v[2];
           if (x < 0 || x > 255 || y < 0 || y > 255) return false;
+          if (volume < 100) {
+            // The positional overload has no per-effect gain. Apply the recorded distance here.
+            int distance = Math.max(0, Math.abs(v[1]) + Math.abs(v[2]) - 1);
+            if (distance > 0 && distance >= v[3]) return false;
+            if (distance > 0) base = base * (v[3] - distance) / v[3];
+            return scaled(client, prefs, v[0], base, volume);
+          }
           client.playSoundEffect(v[0], x, y, v[3], 0);
-        } else return false;
+        }
         return true;
       } finally {
         emitting = false;
+      }
+    }
+
+    private boolean scaled(Client client, Preferences prefs, int id, int base, int volume) {
+      if (base <= 0) return false;
+      int level = Math.max(1, Math.round(base * volume / 100f));
+      int previous = prefs.getSoundEffectVolume();
+      // RuneLite uses the client volume instead of the argument when effects are enabled.
+      boolean override = previous > 0 && previous != level;
+      try {
+        if (override) prefs.setSoundEffectVolume(level);
+        client.playSoundEffect(id, level);
+        return true;
+      } finally {
+        if (override) prefs.setSoundEffectVolume(previous);
       }
     }
   }

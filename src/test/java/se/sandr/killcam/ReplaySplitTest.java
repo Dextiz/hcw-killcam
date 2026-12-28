@@ -270,8 +270,10 @@ public class ReplaySplitTest {
       v.click(357);
       both(v, false, 9020);
       v.paint();
-      assertTrue(v.window.mousePressed(mouse(v, MouseEvent.MOUSE_PRESSED, 1, 790, 582)).isConsumed());
-      assertTrue(v.window.mouseReleased(mouse(v, MouseEvent.MOUSE_RELEASED, 1, 790, 582)).isConsumed());
+      var bar = ReplayVolumeTest.wideBar(1542, 609);
+      int middle = bar.trackStart + bar.trackWidth / 2;
+      assertTrue(v.window.mousePressed(mouse(v, MouseEvent.MOUSE_PRESSED, 1, middle, 582)).isConsumed());
+      assertTrue(v.window.mouseReleased(mouse(v, MouseEvent.MOUSE_RELEASED, 1, middle, 582)).isConsumed());
       both(v, false, 7000);
       v.paint();
       assertTrue(v.window.mousePressed(mouse(v, MouseEvent.MOUSE_PRESSED, 1, 27, 582)).isConsumed());

@@ -318,7 +318,7 @@ public class ReplayPresentedFrameTest {
         v.window.frame(r.header.array(),r);
         v.paint();
         if (t == 2900) {
-          var line = (Rectangle) field(field(v.window,"layout"),"timeline");
+          var line = ((ReplayBar) field(field(v.window,"layout"),"bar")).timeline;
           var b = v.window.getBounds();
           assertTrue(v.window.mousePressed(mouse(v,MOUSE_PRESSED,1,
               b.x + line.x + line.width - 25,b.y + line.y + line.height / 2)).isConsumed());

@@ -197,6 +197,12 @@ final class KillCamRuntime {
               if (worker != null) worker.control(id, op, a, b);
             });
     ReplayWindow viewer = window;
+    viewer.setReplayVolume(config.replayGameSounds(), config.replayVolume());
+    viewer.onVolume(level -> {
+      if (window != viewer) return;
+      if (level > 0 && level != config.replayVolume()) save(REPLAY_VOLUME_KEY, level);
+      if ((level > 0) != config.replayGameSounds()) save(REPLAY_GAME_SOUNDS_KEY, level > 0);
+    });
     viewer.onViewed(id -> {
       ReplayHistoryPanel target = history;
       if (target != null) invokeLater(() -> target.viewed(id));
@@ -596,6 +602,7 @@ final class KillCamRuntime {
     if (viewer != null) {
       viewer.setReplayArea(config.replayArea());
       viewer.setReplayStyle(config.replayStyle());
+      viewer.setReplayVolume(config.replayGameSounds(), config.replayVolume());
       viewer.restoreCameraLocation(position(CAMERA_POSITION_KEY));
     }
     withHistory(viewer, ReplayHistoryPanel::updateDemoVisibility);
@@ -775,6 +782,8 @@ final class KillCamRuntime {
       viewer.setReplayArea(config.replayArea());
     } else if (REPLAY_STYLE_KEY.equals(key)) {
       viewer.setReplayStyle(config.replayStyle());
+    } else if (REPLAY_GAME_SOUNDS_KEY.equals(key) || REPLAY_VOLUME_KEY.equals(key)) {
+      viewer.setReplayVolume(config.replayGameSounds(), config.replayVolume());
     } else if (CAMERA_POSITION_KEY.equals(key)) {
       viewer.restoreCameraLocation(position(CAMERA_POSITION_KEY));
     } else if (DISPLAY_KEY.equals(key)) {
@@ -895,7 +904,7 @@ final class KillCamRuntime {
       ReplayDemo demo = args.length == 1 ? ReplayDemo.named(args[0]) : null;
       if (args.length == 0 || demo != null) worker.playDemo(demo, client.getRevision());
       else client.addChatMessage(ChatMessageType.GAMEMESSAGE, "",
-          "Usage: ::killcamdemo [cg|doom|obor]", null);
+          "Usage: ::killcamdemo [cg|doom|obor|entrana]", null);
       return;
     }
     Player player = client.getLocalPlayer();
@@ -1370,7 +1379,7 @@ final class KillCamRuntime {
       pov.tick(client,t,viewer!=null && viewer.pointerOverReplay());
     } else if (pov.ready()) pov.suspend(t);
     ReplayEffects.Timeline track = viewer == null ? null : viewer.effects();
-    if (track != null && loggedIn()) gameEffects.tick(client, track, config.replayGameSounds(), t);
+    if (track != null && loggedIn()) gameEffects.tick(client, track, viewer.replayVolume(), t);
     if (projectiles.pending() != 0) projectiles.retry(eligible() ? client.getLocalPlayer() : null, client.getGameCycle());
     boolean detailed = !worker.lowOnMemory();
     if (detailed && t >= nextMotion && eligible()) {

@@ -300,6 +300,7 @@ public final class ReplayEffectsTest {
   }
 
   private int directVolume = 80, areaVolume = 45;
+  private final List<Integer> levels = new ArrayList<>();
   private boolean failOnce;
   private final List<String> played = new ArrayList<>();
   private final Client client =
@@ -315,6 +316,10 @@ public final class ReplayEffectsTest {
                         new Class<?>[] {Preferences.class},
                         (p, m, a) -> {
                           if ("getSoundEffectVolume".equals(m.getName())) return directVolume;
+                          if ("setSoundEffectVolume".equals(m.getName())) {
+                            directVolume = (int) a[0];
+                            return null;
+                          }
                           if ("getAreaSoundEffectVolume".equals(m.getName())) return areaVolume;
                           throw new AssertionError(m);
                         });
@@ -329,6 +334,7 @@ public final class ReplayEffectsTest {
                         });
                   case "playSoundEffect":
                     assertTrue(output.emitting());
+                    levels.add(directVolume == 0 && args.length == 2 ? (int) args[1] : directVolume);
                     if (failOnce) {
                       failOnce = false;
                       throw new IllegalStateException("Effect unavailable");
@@ -348,21 +354,21 @@ public final class ReplayEffectsTest {
     clip.pov.rows(SOUND).sort(java.util.Comparator.comparingInt(r -> r.t));
     var track = new ReplayEffects.Timeline(clip);
     track.present(0, true, 100);
-    output.tick(client, track, true, 105);
+    output.tick(client, track, 100, 105);
     assertEquals(List.of("[100]", "[501, 59, 71, 8, 0]"), played);
     assertFalse(output.emitting());
     areaVolume = 0;
     track.present(40, true, 140);
-    output.tick(client, track, true, 149);
+    output.tick(client, track, 100, 149);
     assertEquals("[101]", played.get(2));
     directVolume = 0;
     areaVolume = 60;
     track.present(80, true, 180);
-    output.tick(client, track, true, 188);
+    output.tick(client, track, 100, 188);
     assertEquals("[501, 59, 71, 8, 0]", played.get(3));
     track.present(120, true, 220);
-    output.tick(client, track, false, 220);
-    output.tick(client, track, true, 226);
+    output.tick(client, track, 0, 220);
+    output.tick(client, track, 100, 226);
     assertEquals(4, played.size());
     output.alert(client, 999, 20);
     assertFalse(output.emitting());
@@ -370,14 +376,54 @@ public final class ReplayEffectsTest {
   }
 
   @Test
+  public void sliderHonoursBothGameChannelsAndDistanceWithoutChangingTheirSettings() {
+    var clip = withCues(0);
+    for (int[] cue : new int[][] {{501, -3, 1, 8}, {502, 0, 0, 0}, {503, 6, 3, 8}, {504, 2, 0, 0}})
+      clip.pov.rows(SOUND).add(new Row(0, cue));
+    var track = new ReplayEffects.Timeline(clip);
+    track.present(0, true, 100);
+    output.tick(client, track, 50, 105);
+    assertEquals(List.of("[100, 40]", "[501, 14]", "[502, 23]"), played);
+    assertEquals(List.of(40, 14, 23), levels);
+    assertEquals(80, directVolume);
+    assertEquals(45, areaVolume);
+    directVolume = 0;
+    track = new ReplayEffects.Timeline(clip);
+    track.present(0, true, 200);
+    output.tick(client, track, 50, 205);
+    assertEquals(List.of(40, 14, 23, 14, 23), levels);
+    assertEquals(0, directVolume);
+    areaVolume = 0;
+    track = new ReplayEffects.Timeline(clip);
+    track.present(0, true, 300);
+    output.tick(client, track, 99, 305);
+    assertEquals(5, played.size());
+  }
+
+  @Test
+  public void aFailedEffectRestoresTheLevelBeforeTheNextCueAndAlert() {
+    var track = new ReplayEffects.Timeline(withCues(0, 20, 40, 60));
+    failOnce = true;
+    for (int t = 0; t <= 60; t += 20) {
+      track.present(t, true, 100 + t);
+      output.tick(client, track, new int[] {30, 0, 75, 100}[t / 20], 100 + t);
+      assertEquals(80, directVolume);
+      assertFalse(output.emitting());
+    }
+    output.alert(client, 999, 20);
+    assertEquals(List.of(24, 60, 80, 80), levels);
+    assertEquals(List.of("[102, 60]", "[103]", "[999, 20]"), played);
+  }
+
+  @Test
   public void aMissingEffectDoesNotBreakOtherSoundsOrLeaveCaptureSuppressed() {
     var track = new ReplayEffects.Timeline(withCues(0, 0, 20));
     track.present(0, true, 500);
     failOnce = true;
-    output.tick(client, track, true, 508);
+    output.tick(client, track, 100, 508);
     assertFalse(output.emitting());
     track.present(20, true, 520);
-    output.tick(client, track, true, 521);
+    output.tick(client, track, 100, 521);
     assertEquals(List.of("[101]", "[102]"), played);
   }
 
@@ -385,15 +431,15 @@ public final class ReplayEffectsTest {
   public void disablingDuringABurstDrainsEvenMoreThanOneTickOfSound() {
     var track = new ReplayEffects.Timeline(withCues(new int[65]));
     track.present(0, true, 500);
-    output.tick(client, track, false, 501);
-    output.tick(client, track, true, 520);
+    output.tick(client, track, 0, 501);
+    output.tick(client, track, 100, 520);
     assertTrue(played.isEmpty());
     track = new ReplayEffects.Timeline(withCues(new int[65]));
     track.present(0, true, 500);
-    output.tick(client, track, true, 501);
+    output.tick(client, track, 100, 501);
     assertEquals(ReplayEffects.Timeline.MAX_PER_TICK, played.size());
     track.stop();
-    output.tick(client, track, true, 522);
+    output.tick(client, track, 100, 522);
     assertEquals(ReplayEffects.Timeline.MAX_PER_TICK, played.size());
   }
 
@@ -439,7 +485,7 @@ public final class ReplayEffectsTest {
                 });
     var replay = new ReplayEffects.Timeline(withCues(0));
     replay.present(0, true, t);
-    actual.tick(echo, replay, true, t);
+    actual.tick(echo, replay, 100, t);
     actual.alert(echo, 199, 22);
     var removed = sound(449, 0);
     removed.consume();

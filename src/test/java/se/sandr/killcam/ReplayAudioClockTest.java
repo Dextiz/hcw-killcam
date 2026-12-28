@@ -18,6 +18,7 @@ public class ReplayAudioClockTest {
   private final ReplayRaster raster = new ReplayRaster();
   private final BufferedImage screen = new BufferedImage(765, 503, BufferedImage.TYPE_INT_RGB);
   private final JPanel control = new JPanel();
+  private final ReplayBar bar = ReplayVolumeTest.wideBar(765, 503);
   private int now;
   private ReplayEngine engine;
   private final ReplayWindow window = new ReplayWindow(() -> new Dimension(765, 503), null,
@@ -72,9 +73,9 @@ public class ReplayAudioClockTest {
   }
 
   private void seek(int target) {
-    click(54 + (int)Math.round(target * 695.0 / clip.duration));
+    click(bar.trackStart + bar.offset(target, clip.duration));
     assertFalse(playback.playing);
-    assertEquals(target, playback.time(now), 11);
+    assertEquals(target, playback.time(now), Math.ceil(clip.duration / (2.0 * bar.trackWidth)));
   }
 
   @Test public void oldPausedFrameCannotRewindAnotherSeek() {
@@ -166,9 +167,9 @@ public class ReplayAudioClockTest {
       engine.playHistoryDeath(ReplayPairTest.entry(clip, 3000), 243);
       assertTrue(ready.await(5, TimeUnit.SECONDS));
       paint();
-      click(749);
+      click(bar.trackStart + bar.trackWidth);
       assertTrue(renderingEnd.await(5, TimeUnit.SECONDS));
-      click(402);
+      click(bar.trackStart + bar.trackWidth / 2);
       click(20);
       deliver.countDown();
       assertTrue(painted.await(5, TimeUnit.SECONDS));

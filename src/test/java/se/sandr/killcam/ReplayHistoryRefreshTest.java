@@ -64,8 +64,14 @@ public class ReplayHistoryRefreshTest {
           assertNotNull(find(panel, "No matching deaths"));
           field.setText("doom");
           assertNotNull(find(panel, "Demo Doom"));
+          assertNull(find(panel, "Demo Entrana"));
+          field.setText("entrana");
+          assertNull(find(panel, "Demo Doom"));
+          assertNotNull(find(panel, "Demo Entrana"));
+          field.setText("demo");
           ((AbstractButton) find(panel, "Hide demos")).doClick(0);
           assertNull(find(panel, "Demo Doom"));
+          assertNull(find(panel, "Demo Entrana"));
           assertNotNull(find(panel, "No matching deaths"));
           Object clear = field.getInputMap().get(KeyStroke.getKeyStroke("ESCAPE"));
           field.getActionMap().get(clear).actionPerformed(null);
