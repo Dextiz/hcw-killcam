@@ -1,5 +1,9 @@
 # HC Kill Cam
 
+https://github.com/user-attachments/assets/a67d2f29-a850-4d43-a823-e9df238b9240
+
+**Run It Back** · [HC Kill Cam 2.0 preview](https://github.com/Dextiz/hcw-killcam/pull/4) · 57 seconds · Unmute for sound
+
 Formerly **HCW Kill Cam**. Version 1.2 adds optional Hardcore Ironman and Hardcore Group Ironman replays. Your settings and saved replays stay in place.
 
 Replay the last **10 seconds before** a hardcore death and **4 seconds after**. See the fight from the player’s perspective, move the camera and inspect the scene. The plugin records game events and reconstructs the fight in RuneLite using your local game cache. It never records your screen or microphone.
