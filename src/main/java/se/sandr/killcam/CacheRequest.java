@@ -7,7 +7,6 @@ import net.runelite.api.ColorTextureOverride;
 import net.runelite.api.PlayerComposition;
 import net.runelite.api.kit.KitType;
 
-/** Local-only description of the assets to resolve on RuneLite's client thread. */
 final class CacheRequest {
   int revision;
   TerrainMap[] maps;
@@ -28,13 +27,36 @@ final class CacheRequest {
 
   static final class TerrainMap {
     int x, y;
-    int[][] tiles;
+    int lowerPlanes;
+    int openChunks = -1;
+    ReplayInstance instance;
+    boolean minimap;
+    int[][] tiles, bridgeTiles;
     List<ReplayArena.Prop> landmarks = List.of();
+
+    boolean hasLowerPlane(int plane) {
+      if (instance == null || instance.ordinary()) return openChunks != 0;
+      for (int chunk : instance.chunks[plane]) if (chunk >= 0) return true;
+      return false;
+    }
+
+    int chunkAt(int worldX, int worldY) {
+      int i = (worldX >> 3) - (x >> 3) + 2, j = (worldY >> 3) - (y >> 3) + 2;
+      return i < 0 || i >= 5 || j < 0 || j >= 5 ? -1 : i * 5 + j;
+    }
   }
 
   static final class Effect {
     int id, spot, elapsed;
     int frame = -1;
+
+    static Effect observed(int id, int spot, int frame) {
+      Effect effect = new Effect();
+      effect.id = id;
+      effect.spot = spot;
+      effect.frame = frame;
+      return effect;
+    }
   }
 
   static final class Pose {
@@ -75,7 +97,6 @@ final class CacheRequest {
           && Arrays.deepEquals(dyes, other.dyes) && Arrays.deepEquals(textures, other.textures);
     }
 
-    // Compare with the live composition in place. Copy only when something has changed.
     boolean matches(PlayerComposition current) {
       if (gender != current.getGender() || morph != current.getTransformedNpcId()
           || !Arrays.equals(slots, current.getEquipmentIds()) || !Arrays.equals(colors, current.getColors()))
@@ -108,7 +129,6 @@ final class CacheRequest {
     }
 
     private static int handEquipment(int itemId) {
-      // Animation exposes item IDs. The cache's empty-slot override is exposed as -512.
       if (itemId == -1) return -1;
       return itemId < 0 ? 0 : PlayerComposition.ITEM_OFFSET + itemId;
     }

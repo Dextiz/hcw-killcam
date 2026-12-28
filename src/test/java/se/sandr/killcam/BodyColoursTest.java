@@ -22,7 +22,6 @@ public class BodyColoursTest {
       });
 
   @Test public void allDesignChoicesMatchOriginalCreatorsKitPalettes() {
-    // List hashes of every (source, destination) call in the previous hardcoded palettes.
     int[] expected = {590934626, 199291111, -394503448, -756920488, -614484867};
     int[] pairs = {60, 58, 29, 6, 14};
     for (int slot = 0; slot < expected.length; slot++) {

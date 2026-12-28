@@ -27,6 +27,8 @@ public class ReplayHiscoresTest {
           + "{\"name\":\"Attack\",\"level\":99,\"xp\":14000000},"
           + "{\"name\":\"Hitpoints\",\"level\":99,\"xp\":15000000}],"
           + "\"activities\":[{\"name\":\"Obor\",\"rank\":240,\"score\":400},"
+          + "{\"name\":\"Zulrah\",\"rank\":300,\"score\":400},"
+          + "{\"name\":\"Vorkath\",\"rank\":-1,\"score\":900},"
           + "{\"name\":\"Bryophyta\",\"rank\":80,\"score\":150}]}";
       return new Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
           .code(200).message("OK").body(ResponseBody.create(MediaType.parse("application/json"), json)).build();
@@ -41,9 +43,9 @@ public class ReplayHiscoresTest {
     assertEquals(2200, stats.total);
     assertEquals(HiscoreSkill.HITPOINTS, stats.skill);
     assertEquals(99, stats.level);
-    assertEquals(HiscoreSkill.BRYOPHYTA, stats.boss);
-    assertEquals(150, stats.kc);
-    assertEquals(80, stats.rank);
+    assertEquals(HiscoreSkill.OBOR, stats.boss);
+    assertEquals(400, stats.kc);
+    assertEquals(240, stats.rank);
     assertEquals("hcw.sandr.se", requested.get().host());
     assertEquals("/api/killcam/hiscores", requested.get().encodedPath());
     assertEquals(Set.of("player"), requested.get().queryParameterNames());

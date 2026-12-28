@@ -1,7 +1,6 @@
 package se.sandr.killcam;
 
 import java.io.*;
-import java.nio.file.attribute.FileTime;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.LongSupplier;
@@ -13,36 +12,41 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import se.sandr.killcam.RecentDeaths.Death;
 
-/** Bounded, device-local storage for clips fetched from Recent deaths. */
 @RequiredArgsConstructor
 final class DownloadedReplays {
   private static final Logger LOG = LoggerFactory.getLogger(DownloadedReplays.class);
   static final long RETENTION_MS = ReplayNames.WEEK_MS;
   private static final int LEGACY_WEEK_MAGIC = 0x48434334;
-  private static final int MAGIC = 0x48434331; // HCC1
+  private static final int MAGIC = 0x48434331;
   private static final int DETAILS_MAGIC = 0x48434333;
-  private static final int WEEK_MAGIC = 0x48434332; // HCC2, anchored to first publication
-  private final KillCamRuntime.PluginDirectory pluginDirectory;
+  private static final int WEEK_MAGIC = 0x48434332;
+  private final ReplayFiles files;
   private final LongSupplier wallTime;
 
-  // Only the file worker accesses the index. It never authorizes playback or deletion.
-  private Map<Filepath, Entry> index = new HashMap<>();
-  private long checkedAt;
+  DownloadedReplays(KillCamRuntime.PluginDirectory directory, LongSupplier wallTime) {
+    this(new ReplayFiles(directory), wallTime);
+  }
 
-  @RequiredArgsConstructor
-  @EqualsAndHashCode
-  static final class Entry {
-    final UUID id;
-    final long downloadedAt, receivedAt;
+  @EqualsAndHashCode(callSuper = false)
+  static final class Entry extends ReplayFiles.Identity {
+    final long downloadedAt;
     final String player;
-    final boolean pk;
     final int revision;
     final boolean week;
     boolean legacyDay, receiptTime;
     int kind = ReplayDetails.HCW, total;
 
-    @EqualsAndHashCode.Exclude private FileTime modified;
-    @EqualsAndHashCode.Exclude private long size;
+    Entry(UUID id, long downloadedAt, long receivedAt, String player, boolean pk, int revision, boolean week) {
+      super(id, receivedAt, pk);
+      this.downloadedAt = downloadedAt;
+      this.player = player;
+      this.revision = revision;
+      this.week = week;
+    }
+
+    @EqualsAndHashCode.Include private UUID replayId() { return id; }
+    @EqualsAndHashCode.Include private long publication() { return receivedAt; }
+    @EqualsAndHashCode.Include private boolean kill() { return pk; }
 
     boolean available(long now) {
       return downloadedAt > 0 && downloadedAt <= now && remaining(now) > 0;
@@ -53,16 +57,41 @@ final class DownloadedReplays {
       return ReplayNames.WEEK_MS - (now - Math.min(receivedAt, downloadedAt));
     }
 
+    private Entry(Death death, long now) {
+      this(death.id, now, death.receivedAt, death.displayName, death.pk, death.revision, ReplayDetails.week(death.data));
+      kind = death.kind;
+      total = death.filterTotal;
+      receiptTime = death.estimatedTime;
+    }
+
+    ReplayArchiveClient.Entry archiveEntry() {
+      return new ReplayArchiveClient.Entry(id.getLeastSignificantBits(), receivedAt, player, revision, pk, total, -1, kind);
+    }
+
+    void write(DataOutputStream out) throws IOException {
+      out.writeInt(week ? DETAILS_MAGIC : LEGACY_WEEK_MAGIC);
+      out.writeLong(downloadedAt);
+      out.writeLong(receivedAt);
+      out.writeUTF(player);
+      out.writeBoolean(pk);
+      out.writeShort(revision);
+      out.writeByte(kind | (receiptTime ? 128 : 0));
+      out.writeShort(total);
+    }
+
     boolean matches(ReplayArchiveClient.Entry remote) {
       return kind == remote.kind && id.equals(remote.favoriteId()) && pk == remote.pk
-          && (receivedAt == remote.at || receiptTime && Math.abs(receivedAt-remote.at) <= 90_000)
+          && (receivedAt == remote.at || receiptTime && Math.abs(receivedAt - remote.at) <= RecentDeaths.MAX_CLIP_DELAY_MS)
           && revision == remote.revision
           && RecentDeaths.playerKey(player).equals(RecentDeaths.playerKey(remote.player));
     }
-  }
 
-  private Filepath directory() throws IOException {
-    return pluginDirectory.get().joinSegment("downloaded-replays");
+    boolean matches(Entry selected) {
+      return (selected.total == 0 || selected.total == total) && receivedAt == selected.receivedAt
+          && downloadedAt == selected.downloadedAt && week == selected.week && legacyDay == selected.legacyDay
+          && receiptTime == selected.receiptTime && kind == selected.kind && revision == selected.revision
+          && pk == selected.pk && id.equals(selected.id) && player.equals(selected.player);
+    }
   }
 
   private static String filename(UUID id) { return id + ".hcc"; }
@@ -92,59 +121,39 @@ final class DownloadedReplays {
       entry.total = input.readUnsignedShort();
       if (!ReplayDetails.known(entry.kind) || entry.total > 3000) throw new InvalidClip();
     }
-    if (receivedAt <= 0 || !entry.player.matches("[A-Za-z0-9 _-]{1,12}") || entry.revision == 0)
+    if (receivedAt <= 0 || !ReplayArchiveClient.validPlayer(entry.player) || entry.revision == 0)
       throw new InvalidClip();
     return entry;
   }
 
   private static final class InvalidClip extends IOException {}
 
-  private Entry inspect(Filepath file, UUID id, long now) throws IOException {
-    var modified = file.getLastModifiedTime();
-    long size = file.size();
-    Entry entry = index.get(file);
-    if (entry != null && entry.available(now) && size == entry.size && modified.equals(entry.modified))
-      return entry;
-    // Reread even an apparently expired file: a different client may have replaced it.
+  @FunctionalInterface interface Read<T> {
+    T value(Entry entry, DataInputStream input) throws IOException;
+  }
+
+  private static <T> T read(Filepath file, UUID id, Read<T> operation) throws IOException {
+    if (!file.isFile()) return null;
     try (var input = new DataInputStream(file.openInputStream())) {
-      entry = header(id, input);
-      if (entry.available(now)) {
-        entry.modified = modified;
-        entry.size = size;
-        return entry;
-      }
+      return operation.value(header(id, input), input);
     } catch (InvalidClip | EOFException | UTFDataFormatException invalid) {
-      // Only a known invalid format or a confirmed expiry allows automatic removal.
+      file.deleteIfExists();
+      return null;
     }
-    file.deleteIfExists();
-    return null;
+  }
+
+  static Entry inspect(Filepath file, String name, long now) throws IOException {
+    UUID id = cachedId(name);
+    if (id == null) return null;
+    return read(file, id, (entry, input) -> {
+      if (!entry.available(now)) throw new InvalidClip();
+      return entry;
+    });
   }
 
   List<Entry> load() throws IOException {
-    Filepath folder = directory();
     long now = wallTime.getAsLong();
-    // Recover from external replacements with identical file timestamps and sizes.
-    if (now < checkedAt || now - checkedAt >= TimeUnit.MINUTES.toMillis(30)) {
-      index.clear();
-      checkedAt = now;
-    }
-    Map<Filepath, Entry> next = new HashMap<>();
-    if (folder.exists()) try (var files = folder.walk(1)) {
-      for (var paths = files.iterator(); paths.hasNext(); ) {
-        Filepath file = paths.next();
-        UUID id = cachedId(file.getFileName());
-        if (id == null) continue;
-        try {
-          if (!file.isFile()) continue;
-          Entry entry = inspect(file, id, now);
-          if (entry != null) next.put(file, entry);
-        } catch (IOException | UncheckedIOException e) {
-          LOG.debug("Skipping unavailable replay until the next scan", e);
-        }
-      }
-    }
-    index = next;
-    List<Entry> entries = new ArrayList<>(next.values());
+    List<Entry> entries = files.listDownloaded(now);
     entries.sort(Comparator.comparingLong((Entry entry) -> entry.downloadedAt).reversed()
         .thenComparing(entry -> entry.id));
     return List.copyOf(entries);
@@ -160,93 +169,128 @@ final class DownloadedReplays {
 
   private Death open(UUID id, ReplayArchiveClient.Entry remote, Entry selected) throws IOException {
     if (cachedId(filename(id)) == null) return null;
-    Filepath file = directory().joinSegment(filename(id));
-    index.remove(file);
-    if (!file.isFile()) return null;
-    Entry entry;
-    byte[] data;
-    try (var input = new DataInputStream(file.openInputStream())) {
-      entry = header(id, input);
-      data = input.readNBytes(ReplayCodec.LIMIT + 1);
-    } catch (InvalidClip | EOFException | UTFDataFormatException e) {
-      file.deleteIfExists();
-      return null;
-    }
-    long now = wallTime.getAsLong();
-    if (!entry.available(now) || data.length < 2 || data.length > ReplayCodec.LIMIT
-        || entry.week != ReplayDetails.week(data) || entry.kind != ReplayDetails.kind(data)) {
-      file.deleteIfExists();
-      return null;
-    }
-    if (remote != null && !entry.matches(remote) || selected != null && !entry.equals(selected)) return null;
-    ReplayClip clip;
-    try {
-      clip = ReplayCodec.decode(data);
-    } catch (IOException e) {
-      file.deleteIfExists();
-      return null;
-    }
-    if (!ReplayArchiveClient.matches(clip, entry.kind, entry.revision, entry.pk, entry.player)) {
-      file.deleteIfExists();
-      return null;
-    }
-    clip.fromRelay = true;
-    clip.archiveTotalLevel = entry.total;
-    long remaining = entry.remaining(now);
-    return new Death(id, clip, data, entry.receivedAt, KillCamRuntime.now() + remaining, true);
+    Filepath file = files.downloads().joinSegment(filename(id));
+    files.forget(file);
+    return read(file, id, (entry, input) -> {
+      byte[] data = input.readNBytes(RealViewPacket.MAX_PACKET + 1);
+      long now = wallTime.getAsLong();
+      if (!entry.available(now) || data.length < 2 || data.length > RealViewPacket.MAX_PACKET) throw new InvalidClip();
+      if (remote != null && !entry.matches(remote) || selected != null && !entry.matches(selected)) return null;
+      try {
+        Death death = entry.archiveEntry().open(data, () -> entry.remaining(now), () -> 7, entry.week);
+        death.estimatedTime = entry.receiptTime;
+        if (remote != null && death.filterTotal == 0) death.filterTotal = remote.total;
+        return death;
+      } catch (IOException invalid) {
+        throw new InvalidClip();
+      }
+    });
   }
 
   CompletableFuture<Death> getOrDownload(ReplayArchiveClient.Entry entry, Executor files,
       Supplier<CompletableFuture<Death>> fetch) {
-    return CompletableFuture.supplyAsync(() -> {
-      try {
-        return open(entry.favoriteId(), entry);
-      } catch (IOException | UncheckedIOException e) {
-        LOG.debug("Could not read the replay cache", e);
-        return null;
+    return getOrDownload(entry, files, false, fetch);
+  }
+
+  CompletableFuture<Death> getOrDownload(ReplayArchiveClient.Entry entry, Executor files, boolean needCamera,
+      Supplier<CompletableFuture<Death>> fetch) {
+    return getOrDownload(entry, files, needCamera, null, fetch);
+  }
+
+  private static boolean extended(Death d) {
+    byte[] view = d.playbackPov();
+    return d.playbackScene() != null
+        || d.data.length + (view == null ? 0 : RealViewPacket.PREFIX + view.length) > ReplayCodec.LIMIT;
+  }
+
+  static Death bestCopy(Death kept, Death other) {
+    if (kept == null) return other;
+    if (other == null || !kept.fromRelay || !other.fromRelay || !kept.id.equals(other.id)
+        || Math.abs(kept.receivedAt - other.receivedAt) > RecentDeaths.MAX_CLIP_DELAY_MS) return kept;
+    byte[] view = kept.playbackPov(), scene = kept.playbackScene();
+    byte[] nextView = other.playbackPov(), nextScene = other.playbackScene();
+    try {
+      if (!Arrays.equals(kept.data, other.data)) {
+        if (extended(kept) || !extended(other) || view != null && nextView == null) return kept;
+        var packet = RealViewPacket.saved(other.data, nextView, nextScene);
+        return Arrays.equals(kept.data, packet.compatibleBase()) ? other : kept;
       }
-    }, files).thenCompose(cached -> cached != null ? CompletableFuture.completedFuture(cached)
-        : fetch.get().thenApplyAsync(death -> {
-          try {
-            save(death);
-          } catch (IOException | UncheckedIOException e) {
-            LOG.debug("Could not cache the downloaded replay", e);
-          }
-          return death;
-        }, files));
+      boolean addsScene = scene == null && nextScene != null;
+      boolean addsView = view == null && nextView != null;
+      if (!addsScene && !addsView && (extended(kept) || !extended(other))) return kept;
+      if ((scene == null || nextScene != null) && (view == null || nextView != null)) return other;
+      var packet = RealViewPacket.saved(kept.data, addsView ? nextView : view, addsScene ? nextScene : scene);
+      var merged = packet.entry(kept.id, packet.publicClip(), kept.receivedAt, kept.expiresAt, kept.visible);
+      merged.filterTotal = kept.filterTotal == 0 ? other.filterTotal : kept.filterTotal;
+      merged.estimatedTime = kept.estimatedTime;
+      return merged;
+    } catch (IOException invalid) {
+      return kept;
+    }
+  }
+
+  Death localCopy(ReplayArchiveClient.Entry entry, Death favorite) {
+    if (favorite != null && favorite.playbackPov() != null && favorite.playbackScene() != null) return favorite;
+    try {
+      return bestCopy(favorite, open(entry.favoriteId(), entry));
+    } catch (IOException | UncheckedIOException e) {
+      LOG.debug("Could not read the replay cache", e);
+    }
+    return favorite;
+  }
+
+  CompletableFuture<Death> getOrDownload(ReplayArchiveClient.Entry entry, Executor files, boolean needCamera,
+      Death favorite, Supplier<CompletableFuture<Death>> fetch) {
+    return CompletableFuture.supplyAsync(() -> localCopy(entry, favorite), files).thenCompose(local -> {
+      if (local != null) {
+        boolean camera = needCamera && !entry.downloadedWithoutCamera && local.playbackPov() == null;
+        boolean scene = entry.extended && !extended(local);
+        if (!ReplayDetails.week(local.data) || !camera && !scene) return CompletableFuture.completedFuture(local);
+      }
+      var download = fetch.get().thenApplyAsync(received -> {
+        Death death = bestCopy(local, received);
+        if (local != null && death == local) return local;
+        try {
+          save(death);
+        } catch (IOException | UncheckedIOException e) {
+          LOG.debug("Could not cache the downloaded replay", e);
+        }
+        return death;
+      }, files);
+      return local == null ? download : download.exceptionally(error -> {
+        if (error instanceof IOException || error.getCause() instanceof IOException) return local;
+        throw new CompletionException(error);
+      });
+    });
   }
 
   Entry save(Death death) throws IOException {
     if (!death.fromRelay || cachedId(filename(death.id)) == null
-        || death.data.length == 0 || death.data.length > ReplayCodec.LIMIT)
+        || death.data.length == 0 || death.data.length > ReplayCodec.LOCAL_LIMIT)
       throw new IOException("Not a downloaded archive replay");
-    Filepath folder = directory();
+    Filepath folder = files.downloads();
     folder.createDirectories();
     String name = filename(death.id);
-    // Neither playing nor downloading late may restart the shared seven-day window.
-    boolean week = ReplayDetails.week(death.data);
     if (death.receivedAt <= 0 || death.receivedAt <= wallTime.getAsLong() - RETENTION_MS) return null;
-    if (open(death.id, new ReplayArchiveClient.Entry(death.id.getLeastSignificantBits(),
-        death.receivedAt, death.displayName, death.revision, death.pk, 0, -1,death.kind)) != null) return null;
-    long now = wallTime.getAsLong();
+    Entry entry = new Entry(death, wallTime.getAsLong());
+    Death previous = open(death.id, entry.archiveEntry());
+    if (previous != null) {
+      Death best = bestCopy(previous, death);
+      if (best == previous && !Arrays.equals(previous.data, death.data)) return null;
+      Entry original = inspect(folder.joinSegment(name), name, wallTime.getAsLong());
+      if (original == null || original.legacyDay || !original.matches(entry.archiveEntry())) return null;
+      boolean upgrade = original.week && best != previous;
+      if (original.total == 0 && entry.total > 0 && entry.total <= 3000) original.total = entry.total;
+      else if (!upgrade) return null;
+      death = upgrade ? best : previous;
+      entry = original;
+    }
     var buffer = new ByteArrayOutputStream();
     try (var out = new DataOutputStream(buffer)) {
-      out.writeInt(week ? DETAILS_MAGIC : LEGACY_WEEK_MAGIC);
-      out.writeLong(now);
-      out.writeLong(death.receivedAt);
-      out.writeUTF(death.displayName);
-      out.writeBoolean(death.pk);
-      out.writeShort(death.revision);
-      // Older relays have a cursor but no publication timestamp on the live response.
-      out.writeByte(death.kind | (death.estimatedTime ? 128 : 0));
-      out.writeShort(death.filterTotal);
-      out.write(death.data);
+      entry.write(out);
+      out.write(RealViewPacket.join(death.data, death.playbackPov(), death.playbackScene()));
     }
-    FavoriteReplays.writeAtomically(folder, name, buffer.toByteArray());
-    Entry entry = new Entry(death.id,now,death.receivedAt,death.displayName,death.pk,death.revision,week);
-    entry.kind = death.kind;
-    entry.total = death.filterTotal;
-    entry.receiptTime = death.estimatedTime;
+    files.write(folder, name, buffer.toByteArray());
     return entry;
   }
 }

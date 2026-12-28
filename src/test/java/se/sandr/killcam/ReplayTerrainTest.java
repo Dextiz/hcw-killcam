@@ -13,7 +13,6 @@ import java.util.Map;
 import net.runelite.api.Client;
 import net.runelite.api.IndexDataBase;
 import org.junit.Test;
-import se.sandr.killcam.cache.definitions.loaders.MapLoader;
 import se.sandr.killcam.cache.region.Region;
 
 public class ReplayTerrainTest {
@@ -30,7 +29,7 @@ public class ReplayTerrainTest {
     int[] outerTile = {3207, 3200 + (y & 7), 0, 0};
     assertTrue("The recorded tile 17 squares east should be rendered",
         Arrays.stream(map.tiles).anyMatch(tile -> Arrays.equals(outerTile, tile)));
-    assertEquals(20, ReplayGround.RADIUS);
+    assertEquals(29, ReplayGround.RADIUS);
   }
 
   @Test public void pausesBetweenRegionsAndRowsWithoutRepeatingScenery() throws IOException {
@@ -183,7 +182,7 @@ public class ReplayTerrainTest {
     terrain.floor[0] = 0x35720a;
     terrain.top[0] = 0x826016;
     terrain.texture[0] = 12;
-    terrain.shape[0] = 46; // Taper at the south end of a path.
+    terrain.shape[0] = 46;
     ReplayGround ground = new ReplayGround(terrain, new ReplayClip.Location(0, 0, 50, 50, null));
     int vertices = 0;
     for (ReplayGround.Triangle face : ground.triangles) {
@@ -232,14 +231,12 @@ public class ReplayTerrainTest {
     ReplayGround ground = new ReplayGround(terrain, new ReplayClip.Location(0, 0, 50, 50, null));
     assertEquals(4, ground.triangles.size());
     for (ReplayGround.Triangle face : ground.triangles) {
-      // Flat light 84 reduces neutral L=64 to 42 before the viewer brightness pass.
       for (int color : face.color) assertEquals(0x584e4e, color);
     }
   }
 
   @Test public void adjoiningGroundUsesTheSameColourAndHeightOnTheSharedEdge() {
     ReplayLand.Terrain terrain = surface();
-    // A distant colour enters the averaging window between these two otherwise identical tiles.
     terrain.floor[0] = terrain.floor[ReplayGround.SIDE] = 0x35720a;
     terrain.floor[6 * ReplayGround.SIDE] = 0x825342;
     terrain.heights[0] = terrain.heights[ReplayGround.GRID + 1] = 64;
@@ -251,13 +248,12 @@ public class ReplayTerrainTest {
 
   @Test public void decodesTerrainWithOnlyTheStandardPluginClasspath() {
     ByteBuffer archive = ByteBuffer.allocate(2 * Region.Z * Region.X * Region.Y + 9);
-    archive.putShort((short) 7).putShort((short) 19); // Overlay ID, path and rotation.
-    archive.putShort((short) 84); // Underlay ID 3.
-    archive.putShort((short) 52); // Tile settings 3.
-    archive.putShort((short) 1).put((byte) 9); // Explicit height.
+    archive.putShort((short) 7).putShort((short) 19);
+    archive.putShort((short) 84);
+    archive.putShort((short) 52);
+    archive.putShort((short) 1).put((byte) 9);
 
-    Region terrain = new Region(50, 50);
-    terrain.loadTerrain(new MapLoader().load(50, 50, archive.array()));
+    Region terrain = Region.read(50 << 8 | 50, archive.array(), null);
 
     assertEquals(-72, terrain.getTileHeight(0, 0, 0));
     assertEquals(19, terrain.getOverlayId(0, 0, 0));

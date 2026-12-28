@@ -19,57 +19,75 @@ import se.sandr.killcam.KillCamRuntime.Sample;
 import se.sandr.killcam.KillCamRuntime.State;
 import se.sandr.killcam.ReplayCrowd.Member;
 
-/** Keeps the pre-death buffer until a local HCW loss has been confirmed. */
 final class ReplayRecorder {
   static final long CONFIRM_WINDOW = 60000;
-  private final Deque<Observation> history = new ArrayDeque<>();
-  private final List<ReplayClip.Location> sceneChanges = new ArrayList<>();
-  private Observation marker;
-  private Deque<Observation> beforeLoad;
+  private Deque<Sample> history = new ArrayDeque<>();
+  private CaptureEvent capture;
+  private Deque<Sample> beforeLoad;
   private long loadingAt;
-  private boolean devDeath;
-  private static final long LOAD_GRACE_MS = 3000;
-  private CompletableFuture<ReplayStats> ranking;
+  static final long LOAD_GRACE_MS = 3000;
+  private final LocalLife localLife=new LocalLife();
+  @RequiredArgsConstructor
+  private static final class CaptureEvent {
+    final Sample marker;
+    final long signal;
+    final boolean ordinary;
+    final String victim;
+    final int victimTotal;
+    CompletableFuture<ReplayStats> ranking;
+    final List<ReplayClip.Location> scenes = new ArrayList<>();
+    boolean gap;
+    int hpBeforeDeath;
 
-  // Only for confirmed events during automatic sharing. Never delay the local save for Hiscores.
-  void requestRanking(Function<String, CompletableFuture<ReplayStats>> lookup) {
-    if (ranking != null || marker == null || marker.sample.stats == null || marker.sample.test
-        || marker.sample.devCapture || !marker.sample.rich || (confirmedAt != marker.time && pkVictim == null)) return;
-    try {
-      ranking = lookup.apply(marker.sample.name).exceptionally(failed -> null);
-    } catch (RuntimeException unavailable) {
-      ranking = CompletableFuture.completedFuture(null);
+    boolean canResume(Sample next) {
+      return next.time > marker.time && next.time <= marker.time + AFTER
+          && marker.sameSession(next) && next.state.visible && next.state.hp > 0
+          && scenes.size() < ReplayClip.MAX_SCENE_CHANGES;
+    }
+
+    void resume(Sample next) {
+      int offset = (int) (next.time - marker.time + BEFORE);
+      int last = scenes.size() - 1;
+      if (last >= 0 && scenes.get(last).time == offset) scenes.remove(last);
+      scenes.add(next.location(offset));
+      gap = false;
+    }
+
+    CaptureEvent(Sample marker, long signal, boolean ordinary) {
+      this(marker, signal, ordinary, null, 0);
     }
   }
-  private boolean left;
-  private long confirmedAt = -1, pendingAt = -1;
-  private ReplayClip pendingDeath;
-  private String pkVictim;
-  private int pkVictimTotal;
+
+  void requestRanking(Function<String, CompletableFuture<ReplayStats>> lookup) {
+    CaptureEvent event = capture;
+    if (event == null || event.ranking != null) return;
+    Sample sample = event.marker;
+    if (sample.stats == null || sample.test || sample.devCapture || !sample.rich
+        || confirmedAt != event.signal && event.victim == null) return;
+    try {
+      event.ranking = lookup.apply(sample.name).exceptionally(failed -> null);
+    } catch (RuntimeException unavailable) {
+      event.ranking = CompletableFuture.completedFuture(null);
+    }
+  }
+  private long confirmedAt = -1;
+  private Pending pending;
+
+  @RequiredArgsConstructor
+  private static final class Pending {
+    final ReplayClip clip;
+    final long signal;
+  }
   private static final long PK_ANNOUNCEMENT_GRACE = 3000;
   private long holdPkHistoryUntil;
   private String announcedVictim, announcedKiller;
   private long announcementAt;
 
-  @RequiredArgsConstructor
-  private static final class Observation {
-    final long time;
-    final Sample sample;
-    final State state;
-
-    boolean sameSession(Sample other) {
-      return other.world == sample.world && other.revision == sample.revision && other.name.equals(sample.name);
-    }
-
-    ReplayClip.Location location(int offset) {
-      return new ReplayClip.Location(offset, sample.plane, state.actor.x, state.actor.y, sample.chunks);
-    }
-  }
-
-  void confirm(long now, long death) {
-    if (now >= death && now - death <= CONFIRM_WINDOW
-        && ((marker != null && marker.time == death)
-            || (pendingDeath != null && pendingAt == death))) confirmedAt = death;
+  boolean confirm(long now, long death) {
+    if (now < death || now - death > CONFIRM_WINDOW
+        || !(capture != null && capture.signal == death || pending != null && pending.signal == death)) return false;
+    confirmedAt = death;
+    return true;
   }
 
   void nameKiller(long now, String victim, String killer) {
@@ -90,256 +108,344 @@ final class ReplayRecorder {
   private void resetCapture() {
     history.clear();
     beforeLoad = null;
-    devDeath = false;
-    marker = null;
-    ranking = null;
-    pkVictim = null;
-    pkVictimTotal = 0;
+    capture = null;
     holdPkHistoryUntil = 0;
-    sceneChanges.clear();
-    left = false;
   }
 
   void reset() {
     resetCapture();
-    pendingDeath = null;
-    pendingAt = confirmedAt = -1;
+    localLife.clear();
+    pending = null;
+    confirmedAt = -1;
     announcedVictim = announcedKiller = null;
   }
 
-  // Only for the offline dev client. Keep one short-lived reference to the pre-load
-  // buffer, never across a world hop, logout, mode or account change.
   void loading(long now) {
-    Observation last = history.peekLast();
-    if (marker == null && last != null && last.sample.ordinaryDev() && now - last.time <= LOAD_GRACE_MS) {
-      beforeLoad = new ArrayDeque<>(history);
+    Sample last = history.peekLast();
+    if (capture == null && last != null && now >= last.time && now - last.time <= LOAD_GRACE_MS) {
+      beforeLoad = history;
+      history = new ArrayDeque<>();
       loadingAt = now;
-      history.clear();
-    } else if (marker != null || last != null) leave(now);
+    } else if (capture != null || last != null) leave(now);
   }
 
   private void expireLoad(long now) {
-    if (beforeLoad != null && now - loadingAt > LOAD_GRACE_MS) beforeLoad = null;
+    if (beforeLoad != null && now - beforeLoad.getLast().time > LOAD_GRACE_MS) {
+      beforeLoad = null;
+      holdPkHistoryUntil = 0;
+    }
+  }
+
+  private void resumeMap(long now, Sample sample) {
+    expireLoad(now);
+    if (beforeLoad == null) return;
+    Sample last = beforeLoad.getLast();
+    boolean same = now >= loadingAt && last.sameSession(sample) && last.hcw == sample.hcw
+        && last.kind == sample.kind && last.devCapture == sample.devCapture;
+    if (same && history.isEmpty() && last.sameMap(sample)) {
+      history = beforeLoad;
+      beforeLoad = null;
+    } else if (!last.ordinaryDev()) {
+      boolean respawn = sample.state.hp > 0 ? last.state.hp == 0 || sample.deathDuringLoad
+          : last.state.hp == 0 && sample.deathDuringLoad;
+      if (same && now > last.time && sample.hcw && !sample.test && !last.test && respawn
+          && (history.isEmpty() || history.getLast().sameMap(sample))) return;
+      beforeLoad = null;
+      holdPkHistoryUntil = 0;
+    }
   }
 
   boolean localDeath(long now, int world, String name) {
     expireLoad(now);
-    if (marker != null) return false;
-    Observation last = (beforeLoad == null ? history : beforeLoad).peekLast();
-    if (last == null || !last.sample.ordinaryDev() || last.sample.world != world
-        || name != null && !name.equals(last.sample.name) || now < last.time
-        || now - last.time > LOAD_GRACE_MS) return false;
-    Deque<Observation> afterLoad = null;
+    if (capture != null) return false;
+    Sample last = (beforeLoad == null ? history : beforeLoad).peekLast();
+    if (last == null || !last.ordinaryDev() || last.world != world
+        || name != null && !name.equals(last.name) || now < last.time
+        || now - last.time > LOAD_GRACE_MS || localLife.duplicateDuringLoad(last,now,beforeLoad!=null)) return false;
+    restoreDeath(last, now, true);
+    return true;
+  }
+
+  private void restoreDeath(Sample last, long now, boolean local) {
+    Deque<Sample> afterLoad = null;
     if (beforeLoad != null) {
-      afterLoad = new ArrayDeque<>(history);
-      history.clear();
-      history.addAll(beforeLoad);
+      afterLoad = history;
+      history = beforeLoad;
       beforeLoad = null;
     }
     history.removeLast();
-    marker = new Observation(last.time, last.sample, snapshot(last.state, 0, true, false));
+    Sample marker = last.project(last.time, snapshot(last.state, 0, true, false), false);
     history.addLast(marker);
-    devDeath = true;
+    capture = new CaptureEvent(marker, local ? marker.time : now, local);
+    if (local) localLife.start(last, last.time);
+    else pending = null;
     leave(Math.max(last.time + 1, afterLoad == null ? now : loadingAt));
     if (afterLoad != null) {
-      for (Observation event : afterLoad) sample(event.time, event.sample);
+      for (Sample event : afterLoad) sample(event);
     }
-    return true;
   }
 
   void leave(long now) {
     beforeLoad = null;
-    if (marker == null) {
+    if (capture == null) {
       resetCapture();
-    } else if (!left) {
-      Observation last = history.peekLast();
+    } else if (!capture.gap) {
+      Sample last = history.peekLast();
       if (last != null)
-        history.addLast(new Observation(now, last.sample, snapshot(last.state, last.state.hp, false, true)));
-      left = true;
+        history.addLast(last.project(now, snapshot(last.state, last.state.hp, false, true), true));
+      capture.gap = true;
     }
   }
 
-  boolean sample(long now, Sample sample) {
-    return sample(now, sample, null);
+  boolean sample(long now, Sample sample) { return sample(sample.at(now)); }
+
+  boolean sample(Sample sample) { return append(sample).marked; }
+
+  @RequiredArgsConstructor
+  enum Recorded {
+    DROPPED(false, false), CAPACITY(false, false), STORED(false, true), MARKED(true, true), RESTORED(true, false);
+    final boolean marked, stored;
   }
+
+  Recorded append(Sample sample) { return append(sample, null, 0); }
 
   boolean recordingPkOf(String victim) {
-    return pkVictim != null && playerKey(pkVictim).equals(playerKey(victim));
+    return capture != null && capture.victim != null && playerKey(capture.victim).equals(playerKey(victim));
   }
 
-  ReplayRecorder forkForPk(long now, Sample sample, String victim) {
+  ReplayRecorder forkForPk(long now, Sample sample, String victim) { return forkForPk(sample.at(now), victim); }
+
+  ReplayRecorder forkForPk(Sample sample, String victim) {
+    long now = sample.time;
+    resumeMap(now, sample);
     if (!sample.hcw || history.isEmpty()) return null;
     String key = playerKey(victim);
     if (key == null) return null;
-    // The local ActorDeath can precede chat. Use it as the clock, but never as proof
-    // of a kill. Only the matching broadcast can start this separate recording.
-    Observation fallen = null;
-    for (Iterator<Observation> it = history.descendingIterator(); it.hasNext();) {
-      Observation o = it.next();
+    Sample fallen = null;
+    for (Iterator<Sample> it = history.descendingIterator(); it.hasNext();) {
+      Sample o = it.next();
       if (o.time < now - PK_ANNOUNCEMENT_GRACE) break;
-      if (o.time <= now && key.equals(o.sample.fallenOpponent) && o.sample.hcw
+      if (o.time <= now && key.equals(o.fallenOpponent) && o.hcw
           && o.sameSession(sample)) {
         fallen = o;
         break;
       }
     }
-    // Several game events can reuse one crowd sample. Reuse must never extend the PK window.
+    if (fallen == null) fallen = observedKnockout(sample, key);
     long end = fallen == null ? now : fallen.time;
     long start = end - BEFORE;
     boolean observed = history.stream().filter(event -> event.time >= start && event.time <= end)
-        .anyMatch(event -> event.sample.crowd != null && java.util.Arrays.stream(event.sample.crowd)
+        .anyMatch(event -> event.crowd != null && java.util.Arrays.stream(event.crowd)
             .anyMatch(actor -> actor.foughtBetween(start, event.time)
                 && key.equals(playerKey(actor.combatant))));
     if (!observed) return null;
     ReplayRecorder pk = new ReplayRecorder();
     pk.history.addAll(history);
-    pk.pkVictimTotal = sample.pkVictimTotalLevel;
     if (fallen != null) {
-      pk.marker = fallen;
-      pk.pkVictim = victim;
-      pk.sample(now, sample);
+      pk.capture = new CaptureEvent(fallen, fallen.time, false, victim, sample.pkVictimTotalLevel);
+      pk.sample(sample);
       return pk;
     }
-    return pk.sample(now, sample, victim) ? pk : null;
+    return pk.append(sample, victim, sample.pkVictimTotalLevel).marked ? pk : null;
   }
 
-  private boolean sample(long now, Sample sample, String victim) {
+  private Sample observedKnockout(Sample announcement, String victim) {
+    long earliest = announcement.time - PK_ANNOUNCEMENT_GRACE;
+    int maxGap = ReplayCrowd.SAMPLE_MS * 2;
+    int target = -1;
+    ReplayCrowd.Observation previous = null;
+    ReplayCrowd.Observation[] roster = null;
+    Sample fallen = null, alive = null;
+    var it = history.iterator();
+    Sample frame;
+    do {
+      frame = it.hasNext() ? it.next() : announcement;
+      if (frame.time < earliest - maxGap) continue;
+      if (!frame.hcw || !frame.sameSession(announcement) || frame.sceneCut
+          || frame.time > announcement.time) return null;
+      if (frame.crowd == roster) continue;
+      roster = frame.crowd;
+      if (roster == null) {
+        previous = null;
+        continue;
+      }
+      boolean present = false;
+      for (var actor : roster) {
+        if (actor.look == null) continue;
+        boolean named = actor.localLabel != null && victim.equals(playerKey(actor.localLabel));
+        boolean fought = actor.combatant != null && victim.equals(playerKey(actor.combatant));
+        if (!named && !fought) {
+          if (target >= 0 && actor.key == target) return null;
+          continue;
+        }
+        if (present || actor.key < 0 || target >= 0 && target != actor.key
+            || actor.localLabel != null && !named || actor.combatant != null && !fought) return null;
+        present = true;
+        target = actor.key;
+        if (actor.observedAt != frame.time) {
+          if (actor != previous) previous = null;
+          continue;
+        }
+        int fill = actor.actor.playerBar;
+        if (actor.actor.barDelay != 0 || fill > ReplayPrecision.BAR_WIDTH) return null;
+        if (fill > 0) {
+          if (fallen != null) return null;
+          previous = actor;
+          alive = frame;
+        } else {
+          if (fill == 0 && frame != announcement && frame.time >= earliest && previous != null
+              && frame.time >= previous.observedAt && frame.time - previous.observedAt <= maxGap
+              && (previous.combatant != null || fought) && frame.sameMap(alive)
+              && frame.sameMap(announcement)) fallen = frame;
+          previous = null;
+        }
+      }
+      if (!present) previous = null;
+    } while (frame != announcement);
+    return fallen;
+  }
+
+  private Recorded append(Sample sample, String victim, int victimTotal) {
+    long now = sample.time;
+    if(localLife.observe(sample,now))return Recorded.DROPPED;
+    resumeMap(now, sample);
     boolean normalCapture = sample.hcw || sample.devCapture || sample.kind != ReplayDetails.HCW;
-    if (!normalCapture && marker == null) return false;
-    expireLoad(now);
-    if (beforeLoad != null) {
-      Observation prior = beforeLoad.peekLast();
+    if (!normalCapture && capture == null) return Recorded.DROPPED;
+    boolean restored = beforeLoad != null && sample.hcw && sample.death && !beforeLoad.getLast().ordinaryDev();
+    if (restored) {
+      restoreDeath(beforeLoad.getLast(), now, false);
+    } else if (beforeLoad != null && beforeLoad.getLast().ordinaryDev()) {
+      Sample prior = beforeLoad.peekLast();
       if (!sample.ordinaryDev() || !prior.sameSession(sample)) beforeLoad = null;
-      else if (sample.death && sample.state.hp > 0 && (sample.plane != prior.sample.plane
+      else if (sample.death && sample.state.hp > 0 && (sample.plane != prior.plane
           || Math.abs(sample.state.actor.x - prior.state.actor.x) > 24
           || Math.abs(sample.state.actor.y - prior.state.actor.y) > 24)) {
-        if (localDeath(now, sample.world, sample.name)) return true;
+        if (localDeath(now, sample.world, sample.name)) return Recorded.RESTORED;
       }
     }
-    Observation last = history.peekLast();
+    Sample last = history.peekLast();
     if (last != null) {
       ActorData actor = sample.state.actor, previous = last.state.actor;
       int distance = Math.max(Math.abs(actor.x - previous.x), Math.abs(actor.y - previous.y));
-      boolean respawn = marker != null && last.state.hp == 0
+      boolean respawn = capture != null && last.state.hp == 0
           && sample.state.hp > 0 && distance > 2;
-      if (!last.sameSession(sample) || sample.plane != last.sample.plane
-          || distance > 24 || respawn) {
+      boolean remapped = (capture == null || !capture.gap && now > capture.marker.time)
+          && (last.instance != sample.instance || last.chunks != sample.chunks)
+          && (last.instance != null && sample.instance != null
+              ? !last.instance.sameLayout(sample.instance) : !last.sameMap(sample));
+      if (!last.sameSession(sample) || sample.plane != last.plane
+          || distance > 24 || respawn || remapped) {
         leave(now);
-        if (!normalCapture && !left) return false;
+        if (!normalCapture && capture == null) return Recorded.DROPPED;
       }
     }
     boolean ordinary = sample.ordinaryDev() && sample.death;
-    // A real death while a manual ::killcamtest is running takes priority over that test.
-    if (ordinary && marker != null && marker.sample.test && marker.sample.devCapture
-        && !marker.sample.hcw && sceneChanges.isEmpty() && !left) marker = null;
-    if (ordinary && devDeath) return false;
-    boolean death = sample.death && (sample.hcw || sample.kind != ReplayDetails.HCW || ordinary);
+    if (ordinary && capture != null && capture.marker.test && capture.marker.devCapture
+        && !capture.marker.hcw && capture.scenes.isEmpty() && !capture.gap) capture = null;
+    if (ordinary && capture != null && capture.ordinary) return Recorded.DROPPED;
+    boolean death = !restored && sample.death && (sample.hcw || sample.kind != ReplayDetails.HCW || ordinary);
     boolean test = sample.test && sample.devCapture;
-    State state = death ? snapshot(sample.state, 0, sample.state.visible, false) : sample.state;
-    Observation event = new Observation(now, sample, state);
-    if (left) {
-      if (marker == null || now <= marker.time || now > marker.time + AFTER
-          || !sample.name.equals(marker.sample.name) || sample.revision != marker.sample.revision
-          || state.hp == 0 || sceneChanges.size() >= ReplayClip.MAX_SCENE_CHANGES) return false;
-      int time = (int) (now - marker.time + BEFORE);
-      if (!sceneChanges.isEmpty() && sceneChanges.get(sceneChanges.size() - 1).time == time)
-        sceneChanges.remove(sceneChanges.size() - 1);
-      sceneChanges.add(event.location(time));
-      left = false;
-    }
-    if (death) pendingDeath = null;
-    if (marker == null && (death || test || victim != null)) {
-      marker = event;
+    boolean staleHp = capture != null && capture.hpBeforeDeath > 0 && sample.state.hp == capture.hpBeforeDeath
+        && sample.state.hp != sample.state.max_hp
+        && last != null && last.state.hp == 0 && !capture.gap && capture.scenes.isEmpty()
+        && now >= capture.marker.time && now - capture.marker.time < ReplayCrowd.SAMPLE_MS;
+    State state = death || staleHp ? snapshot(sample.state, 0, sample.state.visible, false) : sample.state;
+    Sample event = sample.project(now, state, false);
+    if (capture != null && capture.gap && !capture.canResume(event)) return restored ? Recorded.RESTORED : Recorded.DROPPED;
+    if (death) pending = null;
+    if (capture == null && (death || test || victim != null)) {
+      capture = new CaptureEvent(event, now, ordinary, victim, victimTotal);
+      if (death && victim == null && !test)
+        capture.hpBeforeDeath = sample.state.hp > 0 || history.isEmpty() ? sample.state.hp : history.getLast().state.hp;
       beforeLoad = null;
-      devDeath = ordinary;
-      pkVictim = victim;
+      if (ordinary) localLife.start(sample, now);
     }
-    if (marker == null) {
+    if (capture == null) {
       if (sample.hcw && sample.fallenOpponent != null) holdPkHistoryUntil = now + PK_ANNOUNCEMENT_GRACE;
       long start = now - BEFORE;
       if (holdPkHistoryUntil != 0 && now <= holdPkHistoryUntil) start -= PK_ANNOUNCEMENT_GRACE;
       while (history.size() > 1) {
-        Iterator<Observation> samples = history.iterator();
+        Iterator<Sample> samples = history.iterator();
         samples.next();
-        // A burst can share the timestamp at the left edge, including the death tick itself.
-        // Keep every event on that boundary plus one previous pose for interpolation.
         if (samples.next().time >= start) break;
         history.removeFirst();
       }
     }
     if (history.size() >= ReplayClip.MAX_FRAMES - 1) {
-      // Shed ordinary motion before a burst can displace the death or a scene transition.
-      Observation previous = null;
-      Iterator<Observation> it = history.iterator();
+      Sample previous = null;
+      Iterator<Sample> it = history.iterator();
       while (it.hasNext()) {
-        Observation candidate = it.next();
-        if (previous != null && candidate != marker && candidate.state.hit == null
-            && candidate.state.shot == null && candidate.sample.crowdShot == null
+        Sample candidate = it.next();
+        if (previous != null && (capture == null || candidate != capture.marker) && candidate.state.hit == null
+            && candidate.state.shot == null && candidate.crowdShot == null
             && previous.state.visible == candidate.state.visible && previous.state.hp == candidate.state.hp
-            && previous.sample.look.sameAs(candidate.sample.look)
-            && (marker == null || sceneChanges.stream().noneMatch(map ->
-                map.time == candidate.time - marker.time + BEFORE))) {
+            && previous.look.sameAs(candidate.look)
+            && (capture == null || capture.scenes.stream().noneMatch(map ->
+                map.time == candidate.time - capture.marker.time + BEFORE))) {
           it.remove();
           break;
         }
         previous = candidate;
       }
       if (history.size() >= ReplayClip.MAX_FRAMES - 1) {
-        if (event != marker) return false;
+        if (capture == null || event != capture.marker) return restored ? Recorded.RESTORED : Recorded.CAPACITY;
         history.removeFirst();
       }
     }
     history.addLast(event);
-    return marker == event;
+    if (capture != null && capture.gap) capture.resume(event);
+    return restored || capture != null && capture.marker == event ? Recorded.MARKED : Recorded.STORED;
   }
 
-  boolean recordingEvent() { return marker != null; }
+  boolean recordingEvent() { return capture != null; }
 
   ReplayClip finish(long now) {
     expireLoad(now);
-    if (pendingDeath != null) {
-      if (confirmedAt == pendingAt) {
-        ReplayClip result = pendingDeath;
-        pendingDeath = null;
+    if (pending != null) {
+      Pending completed = pending;
+      if (confirmedAt == completed.signal) {
+        pending = null;
         confirmedAt = -1;
-        return withKiller(result, pendingAt);
+        return withKiller(completed.clip, completed.signal);
       }
-      if (now - pendingAt > CONFIRM_WINDOW) {
-        ReplayClip expired = pendingDeath;
-        pendingDeath = null;
-        if (expired.kind != ReplayDetails.HCW) {
-          expired.unconfirmed = true;
-          return expired;
+      if (now - completed.signal > CONFIRM_WINDOW) {
+        pending = null;
+        if (completed.clip.kind != ReplayDetails.HCW) {
+          completed.clip.unconfirmed = true;
+          return completed.clip;
         }
       }
     }
-    if (marker == null || now < marker.time + AFTER) return null;
-    long death = marker.time, start = death - BEFORE, end = death + AFTER;
+    if (capture == null || now < capture.marker.time + AFTER) return null;
+    Sample marker = capture.marker;
+    long death = marker.time, signal = capture.signal, start = death - BEFORE, end = death + AFTER;
     ReplayClip clip = new ReplayClip();
+    clip.recordedAt = death;
     clip.tenFour = true;
-    clip.name = marker.sample.name;
-    clip.kind = marker.sample.kind;
-    clip.pkVictim = pkVictim;
-    clip.revision = marker.sample.revision;
-    clip.stats = marker.sample.stats;
-    if (ranking != null && clip.stats != null) clip.stats = clip.stats.withRanking(ranking.getNow(null));
-    clip.items = marker.sample.items;
-    if (pkVictim != null) clip.archiveTotalLevel = pkVictimTotal;
-    clip.bank = pkVictim == null ? marker.sample.bank : null;
-    clip.devDeath = devDeath;
-    clip.test = marker.sample.test || devDeath;
-    clip.normalWorld = !marker.sample.hcw;
+    clip.name = marker.name;
+    clip.kind = marker.kind;
+    clip.pkVictim = capture.victim;
+    clip.revision = marker.revision;
+    clip.stats = marker.stats;
+    if (capture.ranking != null && clip.stats != null) clip.stats = clip.stats.withRanking(capture.ranking.getNow(null));
+    clip.items = marker.items;
+    if (capture.victim != null) clip.archiveTotalLevel = capture.victimTotal;
+    clip.bank = capture.victim == null ? marker.bank : null;
+    clip.devDeath = capture.ordinary;
+    clip.test = marker.test || capture.ordinary;
+    clip.normalWorld = !marker.hcw;
     clip.origin = marker.location(0);
-    clip.sceneChanges.addAll(sceneChanges);
+    clip.sceneChanges.addAll(capture.scenes);
+    int crowdLookLimit = reservePlayerLooks(clip, marker, start, end);
     OverheadData icons = new OverheadData();
     icons.player = new int[0][];
     icons.npc = new int[0][];
     boolean expanded = history.stream().anyMatch(event -> event.time <= end && event.time >= start
-        && (event.sample.crowdShot != null || hasCrowd(event.sample.crowd)));
+        && (event.crowdShot != null || hasCrowd(event.crowd)));
     ReplayCrowd.Observation[] previousCrowd = null;
     ReplayLoot.Recorder loot = new ReplayLoot.Recorder();
-    Observation seed = null;
-    for (Observation event : history) {
+    Sample seed = null;
+    for (Sample event : history) {
       if (event.time < start) {
         seed = event;
         continue;
@@ -347,14 +453,12 @@ final class ReplayRecorder {
       if (event.time > end) break;
       if (seed != null && event.time > start) {
         icons = add(clip, seed, start, icons, loot);
-        if (expanded) previousCrowd = addCrowd(clip, seed, start, previousCrowd);
+        if (expanded) previousCrowd = addCrowd(clip, seed, start, previousCrowd, crowdLookLimit);
       }
       seed = null;
       icons = add(clip, event, start, icons, loot);
-      if (expanded) previousCrowd = addCrowd(clip, event, start, previousCrowd);
+      if (expanded) previousCrowd = addCrowd(clip, event, start, previousCrowd, crowdLookLimit);
     }
-    // At the actor/outfit limit a target can be missing. Lose only that splat, never
-    // the whole recording, and do not modify states shared by simultaneous PKs.
     for (int i = 0; i < clip.frames.size(); i++) {
       ReplayClip.Frame f = clip.frames.get(i);
       if (f.state.hitPlayer < 0) continue;
@@ -368,59 +472,83 @@ final class ReplayRecorder {
     }
     clip.loot.finish();
     clip.availableFrom = clip.frames.get(0).time;
+    if (marker.pov != null) {
+      clip.pov = marker.pov.take(start,clip.availableFrom);
+      clip.incompletePov = clip.pov == null || clip.pov.row(PovTrack.CAM, clip.availableFrom) == null;
+    }
     if (clip.stats != null || !clip.levels.empty()) {
       clip.stats = ReplayStats.forClip(clip);
     }
     if (clip.stats != null) {
       clip.profile = clip.stats.snapshot();
-      if (pkVictim == null) clip.archiveTotalLevel = clip.stats.total;
+      if (capture.victim == null) clip.archiveTotalLevel = clip.stats.total;
     }
-    clip.rich = clip.availableFrom > 0 || marker.sample.rich;
-    clip.localMotion = clip.rich || marker.sample.devCapture && clip.pkVictim == null && (!clip.arena.frames.isEmpty()
+    clip.rich = clip.availableFrom > 0 || marker.rich;
+    clip.localMotion = clip.rich || marker.devCapture && clip.pkVictim == null && (!clip.arena.frames.isEmpty()
         || clip.frames.stream().anyMatch(frame -> frame.state.actor.motion != null
             || frame.state.npc != null && frame.state.npc.actor.motion != null));
     resetCapture();
-    if (clip.test || clip.pkVictim != null || confirmedAt == death) {
+    if (clip.test || clip.pkVictim != null || confirmedAt == signal) {
       confirmedAt = -1;
       return withKiller(clip, death);
     }
-    if (now - death <= CONFIRM_WINDOW) {
-      pendingDeath = clip;
-      pendingAt = death;
+    if (now - signal <= CONFIRM_WINDOW) {
+      pending = new Pending(clip, signal);
     }
     return null;
   }
 
-  private static OverheadData add(ReplayClip clip, Observation event, long start, OverheadData icons,
+  private int reservePlayerLooks(ReplayClip clip, Sample marker, long start, long end) {
+    int limit = ReplayClip.MAX_LOOKS - ReplayClip.LEGACY_MAX_LOOKS;
+    if (history.size() <= ReplayClip.LEGACY_MAX_LOOKS) return limit;
+    CacheRequest.Look last = null;
+    int changes = 0;
+    for (Sample sample : history) {
+      if (sample.time < start || sample.time > end || last != null && sample.look.sameAs(last))
+        continue;
+      last = sample.look;
+      if (++changes >= ReplayClip.LEGACY_MAX_LOOKS) break;
+    }
+    if (changes < ReplayClip.LEGACY_MAX_LOOKS) return limit;
+    outfit(clip, marker.look, ReplayClip.MAX_LOOKS);
+    for (Sample sample : history)
+      if (sample.time >= start && sample.time <= end) outfit(clip, sample.look, ReplayClip.MAX_LOOKS);
+    return ReplayClip.MAX_LOOKS;
+  }
+
+  private static OverheadData add(ReplayClip clip, Sample event, long start, OverheadData icons,
       ReplayLoot.Recorder loot) {
-    int outfit = outfit(clip, event.sample.look, ReplayClip.MAX_LOOKS);
+    int outfit = outfit(clip, event.look, ReplayClip.MAX_LOOKS);
+    if (outfit < 0) outfit = clip.frames.isEmpty() ? 0 : clip.frames.get(clip.frames.size()-1).look;
     int time = (int) Math.max(0, event.time - start);
     State state = event.state;
     if (event.time < start) state = snapshot(state, state.hp, state.visible, true);
+    int sinceMarker = time - clip.eventTime();
+    boolean stillDead = sinceMarker > 0 && sinceMarker < ReplayCrowd.SAMPLE_MS && clip.sceneAt(time) == 0
+        && (state.hp == 0 || state.hit != null && state.hitPlayer < 0 && !ReplayClip.npcHit(state.hit))
+        && !clip.frames.isEmpty() && clip.frames.get(clip.frames.size()-1).state.hp == 0;
+    boolean death = clip.pkVictim == null && (!clip.test || clip.devDeath) && (sinceMarker == 0 || stillDead);
+    if (death && state.hp != 0) state = snapshot(state, 0, state.visible, false);
     clip.frames.add(new ReplayClip.Frame(time, outfit, state));
-    ReplayLevels.State levels = event.sample.levels;
+    ReplayLevels.State levels = event.sceneCut ? null : event.levels;
     ReplayLevels.State previous = clip.levels.at(time);
-    if (clip.devDeath && levels != null && time == clip.eventTime() && levels.current(1) != 0) {
-      byte[] values = levels.levels.clone();
-      values[3] = 0;
-      levels = new ReplayLevels.State(values, levels.total);
-    }
-    // A restart can arrive during the post-roll. Boosts/respawn may change, base progression cannot reset.
-    if (levels != null && previous != null && levels.total < previous.total) {
-      levels = previous;
-      if (time == clip.eventTime() && clip.pkVictim == null) {
-        byte[] values = previous.levels.clone();
-        values[3] = 0; // Hitpoints current, in Skills tab order
-        levels = new ReplayLevels.State(values, previous.total);
+    if (death && levels == null) levels = previous;
+    if (levels != null) {
+      boolean regressed = previous != null && levels.total < previous.total;
+      if (regressed) levels = previous;
+      if (death && levels.current(1) != 0) {
+        byte[] values = levels.levels.clone();
+        values[3] = 0;
+        levels = new ReplayLevels.State(values, levels.total);
       }
     }
     clip.levels.observe(time, levels);
-    loot.observe(clip, time, state.visible ? event.sample.loot : List.of());
-    if (event.sample.arena != null && (event.sample.rich || clip.pkVictim == null)) {
-      clip.arena.observe(time, state.visible ? event.sample.arena : ReplayArena.Snapshot.EMPTY);
+    loot.observe(clip, time, state.visible ? event.loot : List.of());
+    if (event.arena != null && (event.rich || clip.pkVictim == null)) {
+      clip.arena.observe(time, state.visible ? event.arena : ReplayArena.Snapshot.EMPTY);
     }
-    if (event.sample.overheads.changedFrom(icons)) {
-      icons = event.sample.overheads;
+    if (event.overheads.changedFrom(icons)) {
+      icons = event.overheads;
       int last = clip.overheads.size() - 1;
       if (last >= 0 && clip.overheads.get(last).time == time) clip.overheads.remove(last);
       clip.overheads.add(new ReplayClip.Overheads(time, icons));
@@ -441,34 +569,80 @@ final class ReplayRecorder {
     return index;
   }
 
-  private static ReplayCrowd.Observation[] addCrowd(ReplayClip clip, Observation event, long start,
-      ReplayCrowd.Observation[] previous) {
+  private static boolean newEffects(ReplayPrecision.Spot[] before, ReplayPrecision.Spot[] now) {
+    if (now == before || now == null || now.length == 0) return false;
+    if (before == null || before.length != now.length) return true;
+    for (int i = 0; i < now.length; i++)
+      if (before[i].id != now[i].id || before[i].frame != now[i].frame || before[i].height != now[i].height)
+        return true;
+    return false;
+  }
+
+  private static boolean needsCombatFrame(ReplayClip clip, Sample event, int time) {
+    var crowd = clip.crowd;
+    int last = crowd.frames.size() - 1;
+    int reserve = clip.duration / ReplayCrowd.SAMPLE_MS - time / ReplayCrowd.SAMPLE_MS
+        + clip.sceneChanges.size() - clip.sceneAt(time);
+    if (crowd.frames.size() + reserve >= ReplayCrowd.MAX_SNAPSHOTS) return false;
+    var priorFrame = crowd.frames.get(last);
+    var primary = clip.frames.get(clip.frameAt(priorFrame.time)).state.npc;
+    if (primary != null && primary.crowdKey >= 0
+        && (event.state.npc == null || primary.crowdKey != event.state.npc.crowdKey)) return true;
+    int visible = 0;
+    for (Member member : priorFrame.members)
+      if (member.model < 0 && member.actor.playerBar >= 0) visible++;
+    for (var observation : event.crowd) {
+      if (observation.look == null) continue;
+      int index = crowd.playerIndex(last, observation.key);
+      if (index < 0) continue;
+      Member prior = crowd.frames.get(last).members[index];
+      ActorData actor = prior.actor;
+      if (actor.playerBar >= 0) visible--;
+      if (observation.key == event.state.hitPlayer && (actor.seq != observation.actor.seq
+          || newEffects(actor.spots, observation.actor.spots)
+          || !observation.look.sameAs(clip.looks.get(~prior.model)))) return true;
+      int fill = observation.actor.playerBar;
+      if (fill != actor.playerBar && (fill < 0 || actor.barDelay > 0)) return true;
+    }
+    return visible > 0;
+  }
+
+  private static ReplayCrowd.Observation[] addCrowd(ReplayClip clip, Sample event, long start,
+      ReplayCrowd.Observation[] previous, int crowdLookLimit) {
     int time = (int) Math.max(0, event.time - start);
-    ReplayCrowd.Observation[] current = event.sample.crowd;
+    ReplayCrowd.Observation[] current = event.crowd;
     List<ReplayCrowd.Frame> frames = clip.crowd.frames;
     if (current != null && current != previous && (current.length > 0 || !frames.isEmpty())) {
-      // Animation and projectile events may arrive much faster than the regular 100 ms clock.
-      // Keep one pose per interval and scene, but still collect every fight and every shot.
       int last = frames.isEmpty() ? -1 : frames.get(frames.size() - 1).time;
       boolean record = last < 0 || last == time || last / ReplayCrowd.SAMPLE_MS != time / ReplayCrowd.SAMPLE_MS
-          || clip.sceneAt(last) != clip.sceneAt(time);
-      // The first hit can arrive between roster samples. Include the newly observed
-      // player in this bucket without using an extra frame per hit.
-      int newTarget = !record && event.state.hitPlayer >= 0
-          && clip.crowd.playerIndex(frames.size() - 1, event.state.hitPlayer) < 0 ? event.state.hitPlayer : -1;
+          || clip.sceneAt(last) != clip.sceneAt(time) || needsCombatFrame(clip, event, time);
       List<Member> members = record ? new ArrayList<>(current.length) : null;
       for (ReplayCrowd.Observation observation : current) {
         if (observation.look != null && time <= clip.eventTime() && observation.foughtBetween(start, event.time))
           clip.combatants.put(observation.key, playerKey(observation.combatant));
-        if (!record && (newTarget < 0 || newTarget != observation.key || observation.look == null)) continue;
+        if (!record) {
+          if (observation.look == null) continue;
+          int index = clip.crowd.playerIndex(frames.size() - 1, observation.key);
+          if (index >= 0) {
+            Member[] prior = frames.get(frames.size() - 1).members;
+            Member old = prior[index];
+            int fill = observation.actor.playerBar;
+            if (fill >= 0 && fill != old.actor.playerBar)
+              prior[index] = new Member(old.key, old.model, old.actor.withBar(fill, time - last, old.actor.barAt(0)));
+            continue;
+          }
+          if (observation.key != event.state.hitPlayer) continue;
+        }
         int model = observation.npc;
         if (observation.look != null) {
-          int index = outfit(clip, observation.look, ReplayClip.MAX_LOOKS - ReplayClip.LEGACY_MAX_LOOKS);
+          int index = outfit(clip, observation.look, crowdLookLimit);
           if (index < 0) continue;
           model = ~index;
           clip.names.remember(observation.key, observation.localLabel, observation.combatLevel);
         }
-        Member member = new Member(observation.key, model, observation.actor);
+        ActorData actor = observation.actor;
+        if (!record && actor.playerBar >= 0) actor = actor.withBar(actor.playerBar, time - last, -1);
+        Member member = new Member(observation.key, model, actor);
         if (record) members.add(member);
         else {
           Member[] prior = frames.get(frames.size()-1).members;
@@ -488,13 +662,11 @@ final class ReplayRecorder {
       if (record && frames.size() < ReplayCrowd.MAX_SNAPSHOTS)
         frames.add(new ReplayCrowd.Frame(time, members.toArray(new Member[0])));
     }
-    if (event.time >= start && event.sample.crowdShot != null && clip.crowd.shots.size() < ReplayCrowd.MAX_SHOTS)
-      clip.crowd.shots.add(event.sample.crowdShot.at(time));
+    if (!event.sceneCut && event.time >= start && event.crowdShot != null && clip.crowd.shots.size() < ReplayCrowd.MAX_SHOTS)
+      clip.crowd.shots.add(event.crowdShot.at(time));
     return current;
   }
 
-  // A despawn or roster refresh can follow a hitsplat in the same millisecond.
-  // Keep only the missing hit recipients for that pose, never across a scene cut.
   private static void retainHitPlayers(ReplayClip clip, int time, List<Member> members) {
     if (time > 0 && clip.sceneAt(time - 1) != clip.sceneAt(time)) return;
     int last = clip.crowd.frames.size() - 1;

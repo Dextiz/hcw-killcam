@@ -19,19 +19,22 @@ import se.sandr.killcam.ReplayArena.Tornado;
 import se.sandr.killcam.ReplayClip.Location;
 import se.sandr.killcam.ReplayMesh.Texture;
 
-/** Resolves the cached models for the recorded states and draws them at the observed positions. */
 final class ReplayArenaPlayback {
   private final ReplayClip clip;
   private final Map<Integer, Effect> crowdEffects = new LinkedHashMap<>();
 
-  void actorEffects(ReplayPrecision.Spot[] spots, ReplayRaster raster,
+  ReplayMesh actorEffect(ReplayPrecision.Spot spot, Map<Integer, ReplayMesh> meshes) {
+    var effect = crowdEffects.get(spot.id << 16 | spot.frame);
+    return effect == null ? null : meshes.get(effect.id);
+  }
+
+  void actorEffects(ReplayPrecision.Spot[] spots, ReplayBows bows, int time, ReplayRaster raster,
       Map<Integer, ReplayMesh> meshes, Map<Integer, Texture> textures, float x, float y, float z, float yaw) {
     if (spots == null) return;
     for (var spot : spots) {
-      var effect = crowdEffects.get(spot.id << 16 | spot.frame);
-      ReplayMesh mesh = effect == null ? null : meshes.get(effect.id);
-      if (mesh != null) raster.mesh(mesh, null, 0, textures, x, y, z + spot.height,
-          ReplayCasts.casting(spot.id) ? yaw : 0, 0);
+      if (bows.released(spot, time)) continue;
+      ReplayMesh mesh = actorEffect(spot, meshes);
+      if (mesh != null) raster.mesh(mesh, null, 0, textures, x, y, z + spot.height, yaw, 0);
     }
   }
   private final Map<Integer, CacheRequest.Prop> floorModels = new LinkedHashMap<>();
@@ -44,19 +47,16 @@ final class ReplayArenaPlayback {
 
   ReplayArenaPlayback(ReplayClip clip) {
     this.clip = clip;
-    for (var frame : clip.crowd.frames)
+    var priority = new ArrayList<>(clip.crowd.frames);
+    priority.sort(java.util.Comparator.comparingInt(f -> Math.abs(f.time - clip.eventTime())));
+    for (var frame : priority)
       for (var member : frame.members)
         if (member.actor.spots != null)
           for (var spot : member.actor.spots) {
             if (crowdEffects.size() >= 256) break;
             int id = spot.id << 16 | spot.frame;
-            crowdEffects.computeIfAbsent(id, k -> {
-              Effect effect = new Effect();
-              effect.id = ReplayMeshId.SPOT.key(crowdEffects.size());
-              effect.spot = spot.id;
-              effect.frame = spot.frame;
-              return effect;
-            });
+            crowdEffects.computeIfAbsent(id, k ->
+                Effect.observed(ReplayMeshId.SPOT.key(crowdEffects.size()), spot.id, spot.frame));
           }
     for (Frame frame : clip.arena.frames) {
       for (Floor floor : frame.snapshot.floor) {
@@ -93,20 +93,14 @@ final class ReplayArenaPlayback {
         });
       }
       for (Impact impact : frame.snapshot.impacts) {
-        impactModels.computeIfAbsent(impactKey(impact), key -> {
-          Effect effect = new Effect();
-          effect.id = ReplayMeshId.IMPACT.key(impactModels.size());
-          effect.spot = impact.id;
-          effect.frame = impact.frame;
-          return effect;
-        });
+        impactModels.computeIfAbsent(impactKey(impact), key ->
+            Effect.observed(ReplayMeshId.IMPACT.key(impactModels.size()), impact.id, impact.frame));
       }
     }
   }
 
   void assets(CacheRequest request) {
     if (clip.arena.frames.isEmpty() && crowdEffects.isEmpty()) return;
-    // Secure a recorded pose for each part before filling the model budget with animation frames.
     List<CacheRequest.Prop> props = new ArrayList<>(firstOlmPose.values());
     props.addAll(floorModels.values());
     for (CacheRequest.Prop model : objectModels.values())
@@ -153,7 +147,6 @@ final class ReplayArenaPlayback {
         if (object.model < 0 || objectMesh(object, meshes) != null) return true;
       }
     }
-    // The active model includes its recess. Replace only the matching empty recess on this wall.
     if (!prop.below && !firstOlmPose.isEmpty()) {
       ReplayOlm cave = ReplayOlm.cave(prop.key.id);
       if (cave != null) {
@@ -178,7 +171,6 @@ final class ReplayArenaPlayback {
         float x = tileX(prop.x, location), y = tileY(prop.y, location);
         ReplayOlm part = ReplayOlm.object(prop.model);
         if (part != null) {
-          // A boss is an interactive target, never a wall to hide when it overlaps the player.
           raster.targets.actor(part.npc, part.label, x, y);
           raster.mesh(mesh, null, 0, textures, x, y, prop.height, prop.yaw, 0);
           raster.targets.current = 0;
@@ -204,7 +196,7 @@ final class ReplayArenaPlayback {
 
   void actorsAndImpacts(Frame frame, int time, int scene, ReplayRaster raster, ReplayGround ground,
       Location location, Map<Integer, ReplayMesh> meshes, Map<Integer, Texture> textures,
-      float[] player, float playerYaw) {
+        float[] player, float playerYaw, float[] opponent, float opponentYaw) {
     if (frame == null) return;
     int index = clip.arena.frameAt(time) + 1;
     Frame next = index < clip.arena.frames.size() ? clip.arena.frames.get(index) : null;
@@ -230,17 +222,27 @@ final class ReplayArenaPlayback {
       raster.mesh(mesh, tween, t, textures, x, y, height(ground, x, y), yaw, 0);
     }
     if (frame.snapshot.impacts.isEmpty()) return;
-    var caster = clip.frames.get(clip.frameAt(frame.time)).state.actor;
+    var observed = clip.frames.get(clip.frameAt(frame.time)).state;
+    var current = clip.frames.get(clip.frameAt(time)).state;
     for (Impact impact : frame.snapshot.impacts) {
       ReplayMesh mesh = meshes.get(impactModels.get(impactKey(impact)).id);
       if (mesh == null) continue;
       float x = tileX(impact.x, location), y = tileY(impact.y, location);
       float yaw = 0;
-      if (ReplayCasts.onCaster(impact, caster)) {
+      boolean held = ReplayLaunch.held(impact.id) || ReplayCasts.casting(impact.id);
+      boolean local = held && ReplayCasts.at(impact, observed.actor);
+      boolean npc = held && observed.npc != null && ReplayCasts.at(impact, observed.npc.actor);
+      if (local && !npc) {
         if (player == null) continue;
         x = player[0];
         y = player[1];
         yaw = playerYaw;
+      } else if (npc && !local) {
+        if (opponent == null || current.npc == null ||
+            !ReplayImpacts.same(current.npc, observed.npc)) continue;
+        x = opponent[0];
+        y = opponent[1];
+        yaw = opponentYaw;
       }
       raster.mesh(mesh, null, 0, textures, x, y, height(ground, x, y) + impact.height, yaw, 0);
     }

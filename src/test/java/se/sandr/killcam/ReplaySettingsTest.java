@@ -7,98 +7,28 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import javax.swing.JCheckBox;
-import javax.swing.JComboBox;
-import javax.swing.JLabel;
-import javax.swing.JPanel;
-import javax.swing.SwingUtilities;
 import net.runelite.client.config.ConfigItem;
 import net.runelite.client.config.ConfigSection;
-import net.runelite.client.eventbus.EventBus;
-import net.runelite.client.ui.MultiplexingPluginPanel;
-import net.runelite.client.ui.PluginPanel;
+import se.sandr.killcam.KillCamConfig.NormalWorlds;
 import org.junit.Test;
 import se.sandr.killcam.KillCamConfig.Audience;
 import se.sandr.killcam.KillCamConfig.Display;
 
 public class ReplaySettingsTest {
-  // Keep the real outer tab in this test. Testing the two rows alone missed a navigation bug.
-  private static PluginPanel runeLitePanel(String name, Object... args) throws Exception {
-    var type = Class.forName("net.runelite.client.plugins.config." + name);
-    for (var constructor : type.getDeclaredConstructors()) {
-      if (constructor.getParameterCount() != args.length) continue;
-      constructor.setAccessible(true);
-      return (PluginPanel) constructor.newInstance(args);
+  @Test public void normalWorldsIsOptInAndPreservesLegacyChoices() {
+    assertEquals(NormalWorlds.OFF, new KillCamConfig(){}.normalWorlds());
+    assertEquals(List.of("Off","HCIM","HCGIM","Both"),
+        java.util.Arrays.stream(NormalWorlds.values()).map(Object::toString)
+            .collect(java.util.stream.Collectors.toList()));
+    for (int mask=0;mask<8;mask++) {
+      boolean on=(mask&1)!=0, hcim=(mask&2)!=0, group=(mask&4)!=0;
+      var migrated=NormalWorlds.from(on,hcim,group);
+      int expected = on ? (hcim?ReplayDetails.HCIM:0) | (group?ReplayDetails.HCGIM:0) : 0;
+      assertEquals("previous switches "+mask,expected,migrated.sources);
     }
-    throw new AssertionError(name);
   }
 
-  @Test public void normalWorldsFollowsNavigationRebuildsAndProfileChanges() throws Exception {
-    SwingUtilities.invokeAndWait(() -> {
-      var config = new KillCamConfig() {
-        boolean normal;
-        public boolean watchNormal() { return normal; }
-      };
-      var controller = new IronWorldsPanel(config);
-      try {
-        var bus = new EventBus();
-        var plugins = runeLitePanel("PluginListPanel", null, null, null, bus, null);
-        var profiles = runeLitePanel("ProfilePanel", null, null, null, null);
-        var top = runeLitePanel("TopLevelConfigPanel", bus, plugins, profiles, null);
-        var mux = plugins.getClass().getDeclaredMethod("getMuxer");
-        mux.setAccessible(true);
-        var stack = (MultiplexingPluginPanel) mux.invoke(plugins);
-        JPanel sidebar = new JPanel();
-        controller.start(sidebar);
-        sidebar.add(top.getWrappedPanel());
-        var settings = new PluginPanel(false) {};
-        JPanel form = new JPanel(), section = new JPanel(), rows = new JPanel();
-        settings.add(form);
-        form.add(section);
-        section.add(rows);
-        rows.setVisible(false);
-        JPanel filter = new JPanel();
-        filter.add(new JComboBox<>(Audience.values()));
-        rows.add(filter);
-        JPanel iron = new JPanel();
-        iron.add(new JLabel("Hardcore Ironman"));
-        JCheckBox saved = new JCheckBox("", true);
-        iron.add(saved);
-        rows.add(iron);
-        stack.pushState(settings);
-        assertFalse("Hidden before opening the section", iron.isVisible());
-        rows.setVisible(true);
-        config.normal = true;
-        controller.refresh();
-        assertTrue(iron.isVisible());
-        config.normal = false;
-        controller.refresh();
-        assertFalse(iron.isVisible());
-        assertTrue(saved.isSelected());
-        form.remove(section);
-        iron.setVisible(true);
-        form.add(section);
-        assertFalse("Rebuilt while open", iron.isVisible());
-        stack.popState();
-        assertTrue(iron.isVisible());
-        stack.pushState(settings);
-        assertFalse("Reopened settings", iron.isVisible());
-        controller.stop();
-        assertTrue(iron.isVisible());
-        controller.start(sidebar);
-        assertFalse("Plugin enabled with settings open", iron.isVisible());
-        sidebar.remove(top.getWrappedPanel());
-        assertTrue(iron.isVisible());
-        assertTrue(saved.isSelected());
-      } catch (Exception e) {
-        throw new AssertionError(e);
-      } finally {
-        controller.stop();
-      }
-    });
-  }
-
-  @Test public void visibleConfigurationHasOneTopLevelDropdownAndThreeClosedSections() {
+  @Test public void visibleConfigurationHasTwoTopLevelDropdownsAndThreeClosedSections() {
     List<String> root = new ArrayList<>(), extra = new ArrayList<>(), types = new ArrayList<>();
     for (var method : KillCamConfig.class.getDeclaredMethods()) {
       var item = method.getAnnotation(ConfigItem.class);
@@ -108,9 +38,19 @@ public class ReplaySettingsTest {
       else if (item.section().equals(KillCamConfig.SOURCES)) types.add(item.name());
       else assertEquals(KillCamConfig.SHARING, item.section());
     }
-    assertEquals(List.of("New deaths"), root);
-    assertEquals(Set.of("Show", "Hardcore Worlds", "Normal Worlds", "Hardcore Ironman", "Hardcore Group Ironman"), Set.copyOf(types));
-    assertEquals(Set.of("Min total level", "Replay sound", "Sound volume", "HCW on regular worlds"), Set.copyOf(extra));
+    assertEquals(Set.of("New deaths","Replay style"), Set.copyOf(root));
+    assertEquals(KillCamConfig.ReplayStyle.BOTH,new KillCamConfig(){}.replayStyle());
+    assertEquals(List.of("Both","Real View only","3D Replay only"),
+        java.util.Arrays.stream(KillCamConfig.ReplayStyle.values()).map(Object::toString)
+            .collect(java.util.stream.Collectors.toList()));
+    assertEquals(Set.of("Show", "Hardcore Worlds", "Normal Worlds"), Set.copyOf(types));
+    assertEquals(Set.of("Min total level", "Replay sound", "Sound volume", "HCW on regular worlds", "Recorded sounds"), Set.copyOf(extra));
+    assertTrue(new KillCamConfig(){}.replayGameSounds());
+    for (var method : KillCamConfig.class.getDeclaredMethods()) {
+      var item = method.getAnnotation(ConfigItem.class);
+      if (item != null && (item.section().equals(KillCamConfig.SHARING)
+          || item.keyName().equals(KillCamConfig.ANNOUNCEMENTS_KEY))) assertFalse(item.hidden());
+    }
     int count = 0;
     for (var field : KillCamConfig.class.getDeclaredFields()) {
       var section = field.getAnnotation(ConfigSection.class);
@@ -127,26 +67,26 @@ public class ReplaySettingsTest {
     assertEquals(Display.NONE, Display.migrate(false, false, false));
   }
 
-  @Test public void normalExpandsInPlaceAndPreservesBothNativeCheckboxes() throws Exception {
-    SwingUtilities.invokeAndWait(() -> {
-      var section = new javax.swing.JPanel(new net.runelite.client.ui.DynamicGridLayout(0,1));
-      for (String name : List.of("Hardcore Worlds","Normal Worlds","Hardcore Ironman","Hardcore Group Ironman")) {
-        var row = new javax.swing.JPanel(new java.awt.BorderLayout());
-        row.add(new javax.swing.JLabel(name), java.awt.BorderLayout.WEST);
-        row.add(new JCheckBox("",true), java.awt.BorderLayout.EAST);
-        section.add(row);
-      }
-      int expanded = section.getPreferredSize().height;
-      IronWorldsPanel.expand(section,false);
-      assertTrue(section.getPreferredSize().height < expanded);
-      for (int i=0;i<4;i++) assertEquals(i<2,section.getComponent(i).isVisible());
-      IronWorldsPanel.expand(section,true);
-      assertEquals(expanded,section.getPreferredSize().height);
-      for (var row : section.getComponents()) {
-        assertTrue(row.isVisible());
-        assertTrue(((JCheckBox)((javax.swing.JPanel)row).getComponent(1)).isSelected());
-      }
-    });
+  @Test public void normalWorldsMigrationRunsOnceEvenWhenDisplayAlreadyMigrated() {
+    var values=new java.util.HashMap<String,String>();
+    values.put("displayMigrated","true");
+    values.put("watchNormal","true");
+    values.put("watchHcim","true");
+    values.put("watchHcgim","true");
+    var config=new KillCamConfig(){};
+    NormalWorlds.migrate(config, key -> Boolean.parseBoolean(values.get(key)),
+        (key,value) -> values.put(key, String.valueOf(value)));
+    assertEquals("Both",values.get(KillCamConfig.NORMAL_WORLDS_KEY));
+    values.put(KillCamConfig.NORMAL_WORLDS_KEY,"Off");
+    NormalWorlds.migrate(config, key -> Boolean.parseBoolean(values.get(key)),
+        (key,value) -> fail("Reactivated "+key));
+    assertEquals("Off",values.get(KillCamConfig.NORMAL_WORLDS_KEY));
+    assertEquals("true",values.get("watchHcgim"));
+    values.clear();
+    var preset=new KillCamConfig(){@Override public NormalWorlds normalWorlds(){return NormalWorlds.HCIM;}};
+    NormalWorlds.migrate(preset, key -> !"normalWorldsMigrated20".equals(key),
+        (key,value) -> values.put(key, String.valueOf(value)));
+    assertFalse(values.containsKey(KillCamConfig.NORMAL_WORLDS_KEY));
   }
 
   @Test public void audienceAndIconChangesRemoveStaleAndDuplicateAlerts() {
@@ -196,7 +136,7 @@ public class ReplaySettingsTest {
       var sound = new CountDownLatch(1);
       var opened = new AtomicInteger();
       var alerts = new AtomicInteger();
-      var listener = new ReplayEngine.Listener() {
+      var listener = new PackedFrames.Listener() {
         public void newDeath(RecentDeaths.Death entry) { ready.countDown(); }
         public void open(int id, ReplayClip clip, boolean cached) { opened.incrementAndGet(); }
         public void loadAssets(ReplayEngine.Assets assets, CacheRequest request, ReplayClip clip) {

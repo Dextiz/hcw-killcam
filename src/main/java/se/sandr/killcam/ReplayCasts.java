@@ -6,12 +6,11 @@ import net.runelite.api.gameval.AnimationID;
 import net.runelite.api.gameval.SpotanimID;
 import se.sandr.killcam.KillCamRuntime.ActorData;
 import se.sandr.killcam.ReplayArena.Impact;
+import se.sandr.killcam.ReplayFlightIndex.Event;
 
-/** Connect the visible casting animation to a recorded or inferred flight. */
 final class ReplayCasts {
   private ReplayCasts() {}
 
-  // Each elemental spell has three consecutive cache entries: cast, travel, impact.
   static boolean casting(int id) {
     return group(id, SpotanimID.WINDSTRIKE_CASTING, SpotanimID.FIRESTRIKE_CASTING)
         || boltBlastOrWave(id)
@@ -20,10 +19,9 @@ final class ReplayCasts {
         || ReplayTrident.cast(id) != null;
   }
 
-  private static int travel(int cast) {
+  static int travel(int cast) {
     var trident = ReplayTrident.cast(cast);
     if (trident != null) return trident.travel;
-    // The fast surge variants reuse the normal travel and impact models.
     return cast >= SpotanimID.WINDSURGE_CASTING_FAST
         ? SpotanimID.WINDSURGE_TRAVEL + 3 * (cast - SpotanimID.WINDSURGE_CASTING_FAST) : cast + 1;
   }
@@ -57,13 +55,11 @@ final class ReplayCasts {
       case AnimationID.HUMAN_CASTSTRIKE_STAFF:
       case AnimationID.HUMAN_CASTSTRIKE_WALKMERGE:
       case AnimationID.HUMAN_CASTSTRIKE_STAFF_WALKMERGE:
-        // Strike, bolt and blast all use model 3083. Frame 9 is the first invisible frame.
         return cast.id <= SpotanimID.EARTHBLAST_CASTING && cast.frame == 9;
       case AnimationID.HUMAN_CASTWAVE:
       case AnimationID.HUMAN_CASTWAVE_STAFF:
       case AnimationID.HUMAN_CASTWAVE_WALKMERGE:
       case AnimationID.HUMAN_CASTWAVE_STAFF_WALKMERGE:
-        // A trident continues to animate after release. Sampling can skip frame 3.
         if (ReplayTrident.cast(cast.id) != null) return cast.frame >= 3 && cast.frame <= 5;
         return wave(cast.id) && cast.frame == 13;
       case AnimationID.HUMAN_CAST_SURGE:
@@ -75,7 +71,6 @@ final class ReplayCasts {
     }
   }
 
-  /** Place a local shot at the hand when the matching casting pose is present at launch. */
   static int fromHand(ReplayClip clip, ReplayMotion player, int time, int scene, int effect, float[] source) {
     boolean trident = ReplayTrident.projectile(effect);
     int fallback = ReplayTrident.launchHeight(effect);
@@ -90,12 +85,10 @@ final class ReplayCasts {
       if (!onCaster(cast, sample.actor) || travel(cast.id) != effect) continue;
       double angle = player.observedYaw(time, clip.frames.get(clip.frameAt(time)).state.actor) * ReplayMotion.ANGLE;
       if (trident) {
-        // Measured centre of the casting particles in sequence 5460 at release.
         source[0] -= (float) (12 * (Math.cos(angle) + Math.sin(angle)) / 128);
         source[1] -= (float) (12 * (Math.cos(angle) - Math.sin(angle)) / 128);
         return cast.height + 227;
       }
-      // Centre of the last visible cast frame for each of the three elemental models.
       boolean bolt = cast.id <= SpotanimID.EARTHBLAST_CASTING, wave = cast.id <= SpotanimID.EARTHWAVE_CASTING;
       float offset = (bolt ? 40 : wave ? 54 : 57) / 128f;
       source[0] -= (float) Math.sin(angle) * offset;
@@ -105,21 +98,10 @@ final class ReplayCasts {
     return fallback;
   }
 
-  static final class Path {
-    final int start, end, effect, npc, member, impactHeight;
-    Path(int start, int end, Impact cast, int npc, int member, int height) {
-      this.start = start;
-      this.end = end;
-      this.effect = travel(cast.id);
-      this.npc = npc;
-      this.member = member;
-      this.impactHeight = height;
-    }
-  }
+  static List<Event> recover(ReplayClip clip) { return recover(clip, new ReplayFlightIndex(clip)); }
 
-  /** Don't mutate the recording, introduce damage or promote a splash to evidence of a PK. */
-  static List<Path> recover(ReplayClip clip) {
-    List<Path> result = new ArrayList<>();
+  static List<Event> recover(ReplayClip clip, ReplayFlightIndex shots) {
+    List<Event> result = new ArrayList<>();
     int last = -1000;
     for (var frame : clip.arena.frames) {
       if (frame.time - last < 600 || frame.snapshot.impacts.isEmpty()) continue;
@@ -130,18 +112,18 @@ final class ReplayCasts {
         if (frame.time == 0 && cast.frame > 3 && ReplayTrident.cast(cast.id) != null && at(cast, state.actor)) {
           var tail = ReplayTrident.cast(cast.id).inProgress(clip, cast);
           if (tail == null) continue;
-          if (!recorded(clip, tail.effect, tail.start)) result.add(tail);
+          if (!recorded(shots, clip.sceneAt(tail.start), tail.effect, tail.start)) result.add(tail);
           last = 0;
           break;
         }
         if (!releasing(cast, state.actor)) continue;
         last = frame.time;
         boolean twin = boltBlastOrWave(cast.id) && ReplayTwinflame.equipped(clip, release);
-        boolean observed = recorded(clip, travel(cast.id), last);
+        boolean observed = recorded(shots, clip.sceneAt(last), travel(cast.id), last);
         if (observed && !twin) break;
-        Path path = match(clip, state.actor, cast, last, twin);
+        Event path = match(clip, state.actor, cast, last, twin);
         if (path == null) break;
-        if (twin) ReplayTwinflame.restore(clip, cast, path, observed, result);
+        if (twin) ReplayTwinflame.restore(clip, path, observed, result, shots);
         else result.add(path);
         break;
       }
@@ -149,21 +131,12 @@ final class ReplayCasts {
     return result;
   }
 
-  private static boolean recorded(ReplayClip clip, int effect, int release) {
-    int scene = clip.sceneAt(release);
-    for (var frame : clip.frames) {
-      var shot = frame.state.shot;
-      if (shot != null && shot.outgoing && shot.id == effect && clip.sceneAt(frame.time) == scene
-          && sameRelease(frame.time + shot.delay, shot.duration, release)) return true;
-    }
-    for (var shot : clip.crowd.shots)
-      if (shot.effect == effect && shot.target != ReplayCrowd.Shot.LOCAL && clip.sceneAt(shot.time) == scene
-          && sameRelease(shot.time + shot.delay, shot.duration, release)) return true;
+  private static boolean recorded(ReplayFlightIndex shots, int scene, int effect, int release) {
+    for (var shot : shots.effect(effect)) if (shot.sameRelease(scene, release)) return true;
     return false;
   }
 
   static boolean sameRelease(int start, int duration, int release) {
-    // At the clip boundary an existing flight can have a negative delay or be trimmed to time zero.
     return release < 0 ? start <= 0 && start + duration > 0 : Math.abs(start - release) <= 1100;
   }
 
@@ -181,11 +154,14 @@ final class ReplayCasts {
   private static boolean impact(int effect, int frame, Impact cast) {
     var trident = ReplayTrident.cast(cast.id);
     int expected = trident == null ? travel(cast.id) + 1 : trident.impact;
+    return matchesImpact(expected, effect, frame);
+  }
+
+  static boolean matchesImpact(int expected, int effect, int frame) {
     return frame <= 5 && (effect == expected || effect == SpotanimID.FAILEDSPELL_IMPACT);
   }
 
   private static int impactHeight(Impact cast, int effect, int height) {
-    // Both trident impact meshes have their centre 144 units above their origin.
     return ReplayTrident.cast(cast.id) == null ? height : ReplayTrident.impactHeight(effect, height);
   }
 
@@ -204,26 +180,26 @@ final class ReplayCasts {
     return false;
   }
 
-  // Arena snapshots can skip a target switch and back between release and impact.
-  static boolean sameNpc(ReplayClip clip, int start, int end, int id) {
+  static boolean sameNpc(ReplayClip clip, int start, int end, long id) {
     for (int i = clip.frameAt(start) + 1; i < clip.frames.size(); i++) {
       var frame = clip.frames.get(i);
       if (frame.time > end) break;
       var npc = frame.state.npc;
-      if (!frame.state.visible || npc == null || ReplayImpacts.identity(npc) != id) return false;
+      if (!frame.state.visible || npc == null) return false;
+      long observed = ReplayImpacts.identity(npc);
+      if (!ReplayImpacts.same(id, observed)) return false;
+      id |= observed;
     }
     return true;
   }
 
-  private static Path match(ReplayClip clip, ActorData caster, Impact cast, int start, boolean twin) {
+  private static Event match(ReplayClip clip, ActorData caster, Impact cast, int start, boolean twin) {
     int scene = clip.sceneAt(start);
     int until = Math.min(clip.duration, start + (ReplayTrident.cast(cast.id) == null ? 1800 : 2100));
     var npc = clip.frames.get(clip.frameAt(start)).state.npc;
-    Path match = null;
+    Event match = null;
     if (npc != null && facing(caster, npc.actor)) {
-      int id = ReplayImpacts.identity(npc);
-      // A distant wave or Twinflame echo can arrive a tick later. Only accept a single fresh
-      // impact of the right element on the original NPC during that extra tick.
+      long id = ReplayImpacts.identity(npc);
       int npcUntil = (wave(cast.id) || twin) && distant(caster, npc.actor) ? start + 2400 : until;
       ActorData previous = npc.actor;
       for (int i = clip.arena.frameAt(start) + 1; i < clip.arena.frames.size(); i++) {
@@ -231,14 +207,14 @@ final class ReplayCasts {
         if (f.time > npcUntil || clip.sceneAt(f.time) != scene) break;
         var state = clip.frames.get(clip.frameAt(f.time)).state;
         var target = state.npc;
-        if (!state.visible || target == null || ReplayImpacts.identity(target) != id) break;
+        if (!state.visible || target == null || !ReplayImpacts.same(ReplayImpacts.identity(target), id)) break;
         boolean late = f.time > until;
         for (Impact hit : f.snapshot.impacts) {
           if (late && hit.id != cast.id + 2) continue;
           if (f.time - start >= 60 && impact(hit.id, hit.frame, cast) && at(hit, target.actor)
               && !continued(clip.arena.frames.get(i-1), previous, hit)) {
-            if (match != null || late && !sameNpc(clip, start, f.time, id)) return null;
-            match = new Path(start, f.time, cast, id, -1, impactHeight(cast, hit.id, hit.height));
+            if (match != null || !sameNpc(clip, start, f.time, id)) return null;
+            match = Event.cast(clip, start, f.time, travel(cast.id), id, -1, impactHeight(cast, hit.id, hit.height));
             if (!late) break;
           }
         }
@@ -248,8 +224,7 @@ final class ReplayCasts {
     }
     int first = clip.crowd.frameAt(start);
     if (first < 0 || clip.sceneAt(clip.crowd.frames.get(first).time) != scene) return match;
-    // Include competing player targets when checking a late NPC impact.
-    int playerUntil = twin || match != null && match.end > until ? start + 2400 : until;
+    int playerUntil = twin || match != null && match.end() > until ? start + 2400 : until;
     for (int i = first + 1; i < clip.crowd.frames.size(); i++) {
       var f = clip.crowd.frames.get(i);
       if (f.time > playerUntil || clip.sceneAt(f.time) != scene) break;
@@ -262,8 +237,8 @@ final class ReplayCasts {
             if (before.key != target.key || before.model >= 0 || !facing(caster, before.actor)) continue;
             if (f.time > until && match == null && (spot.id != cast.id + 2 || !distant(caster, before.actor)
                 || !ReplayTwinflame.samePlayer(clip, start, f.time, target.key))) continue;
-            if (match != null && match.member != target.key) return null;
-            if (match == null) match = new Path(start, f.time, cast, -1, target.key,
+            if (match != null && match.member() != target.key) return null;
+            if (match == null) match = Event.cast(clip, start, f.time, travel(cast.id), -1, target.key,
                 impactHeight(cast, spot.id, spot.height));
           }
         }

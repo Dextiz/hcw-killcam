@@ -44,13 +44,12 @@ public class ObjectLoader {
         case 21: def.setContouredGround(0); break;
         case 29: def.setAmbient(in.readByte()); break;
         case 39: def.setContrast(in.readByte() * 25); break;
+        case 68: def.setMapSceneId(in.readUnsignedShort()); break;
+        case 82: def.setMapIconId(in.readUnsignedShort()); break;
         case 40: case 41:
           int count = in.readUnsignedByte();
           short[] from = new short[count], to = new short[count];
-          for (int i = 0; i < count; i++) {
-            from[i] = in.readShort();
-            to[i] = in.readShort();
-          }
+          in.readPairs(from, to);
           if (op == 40) {
             def.setRecolorToFind(from);
             def.setRecolorToReplace(to);
@@ -63,7 +62,6 @@ public class ObjectLoader {
         case 65: def.setModelSizeX(in.readUnsignedShort()); break;
         case 66: def.setModelSizeHeight(in.readUnsignedShort()); break;
         case 67: def.setModelSizeY(in.readUnsignedShort()); break;
-        // Translations are signed, unlike model IDs and scale factors.
         case 70: def.setOffsetX(in.readShort()); break;
         case 71: def.setOffsetHeight(in.readShort()); break;
         case 72: def.setOffsetY(in.readShort()); break;
@@ -87,7 +85,6 @@ public class ObjectLoader {
     def.setObjectTypes(types);
   }
 
-  // Consume non-rendering attributes without building interaction, audio or variant tables.
   private static void skipAttribute(InputStream in, int op) {
     switch (op) {
       case 17: case 18: case 22: case 23: case 27: case 62:
@@ -96,7 +93,7 @@ public class ObjectLoader {
       case 19: case 28: case 69: case 75: case 91: case 95: case 96:
         in.skip(1);
         break;
-      case 24: case 42: case 61: case 68: case 82:
+      case 24: case 42: case 61:
         in.skip(2);
         break;
       case 2: case 30: case 31: case 32: case 33: case 34:
@@ -104,11 +101,11 @@ public class ObjectLoader {
         break;
       case 77: case 92: case 97: case 98:
         int width = op >= 97 ? 3 : 2;
-        in.skip(4); // varbit and varp
-        if (op == 92 || op == 98) in.skip(width); // fallback
+        in.skip(4);
+        if (op == 92 || op == 98) in.skip(width);
         in.skip((in.readUnsignedByte() + 1) * width);
         break;
-      // Current (revision 220+) sound records include the retain byte.
+      // Sound records revision 220+ include retain byte.
       case 78: in.skip(4); break;
       case 79:
         in.skip(6);

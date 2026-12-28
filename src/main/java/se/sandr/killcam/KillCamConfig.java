@@ -1,11 +1,14 @@
 package se.sandr.killcam;
 
+import lombok.RequiredArgsConstructor;
 import net.runelite.api.gameval.SoundEffectID;
 import net.runelite.client.config.*;
 
-@ConfigGroup("hcwkillcam")
+@ConfigGroup(KillCamRuntime.CONFIG_GROUP)
 public interface KillCamConfig extends Config {
   String DISPLAY_KEY = "deathDisplay";
+  String REPLAY_STYLE_KEY = "replayStyle";
+  String NORMAL_WORLDS_KEY = "normalWorlds";
   String AUDIENCE_KEY = "deathAudience";
   String ANNOUNCEMENTS_KEY = "hcwAnnouncements";
 
@@ -14,11 +17,11 @@ public interface KillCamConfig extends Config {
           + "Hold Alt to move the camera icon. Nothing turns off popup, icon and sound. New replays always have a chat link.")
   default Display display() { return Display.CAMERA; }
 
+  @RequiredArgsConstructor
   enum Display {
     POPUP("Automatic popup"), CAMERA("Camera icon"), SOUND("Sound only"), NONE("Nothing");
 
     private final String label;
-    Display(String label) { this.label = label; }
     @Override public String toString() { return label; }
 
     static Display migrate(boolean auto, boolean paused, boolean camera) {
@@ -26,31 +29,41 @@ public interface KillCamConfig extends Config {
     }
   }
 
+  @ConfigItem(keyName = REPLAY_STYLE_KEY, name = "Replay style", position = 1,
+      description = "Both lets you switch between the recorded view and the free 3D camera. "
+          + "With two shared recordings, Both and Real View only offer PK Cam, Death Cam and Split Screen. "
+          + "Replays without a recorded camera always open in 3D.")
+  default ReplayStyle replayStyle() { return ReplayStyle.BOTH; }
+
+  @RequiredArgsConstructor
+  enum ReplayStyle {
+    BOTH("Both"), REAL_VIEW_ONLY("Real View only"), REPLAY_3D_ONLY("3D Replay only");
+
+    private final String label;
+    @Override public String toString() { return label; }
+  }
+
   @ConfigSection(name = "Types of deaths", description = "Choose what you receive. These settings never enable sharing.",
-      position = 1, closedByDefault = true)
+      position = 2, closedByDefault = true)
   String SOURCES = "deathSources";
   @ConfigSection(name = "Recording & sharing", description = "Choose whether to share replays and public HCW announcements.",
-      position = 2, closedByDefault = true)
+      position = 3, closedByDefault = true)
   String SHARING = "recording";
   @ConfigSection(name = "Extra", description = "Filter by total level, customize sound and receive HCW announcements.",
-      position = 3, closedByDefault = true)
+      position = 4, closedByDefault = true)
   String EXTRA = "extra";
 
   @ConfigItem(keyName = AUDIENCE_KEY, name = "Show", section = SOURCES, position = 0,
       description = "Filter by the player who died. Friends / clan matches either group.")
   default Audience audience() { return Audience.ALL; }
 
+  @RequiredArgsConstructor
   enum Audience {
     ALL("All deaths", false, false), FRIENDS("Friends only", true, false),
     CLAN("Clan only", false, true), BOTH("Friends/clan only", true, true);
 
-    final boolean friends, clan;
     private final String label;
-    Audience(String label, boolean friends, boolean clan) {
-      this.label = label;
-      this.friends = friends;
-      this.clan = clan;
-    }
+    final boolean friends, clan;
     @Override public String toString() { return label; }
 
     static Audience from(boolean friends, boolean clan) {
@@ -60,13 +73,37 @@ public interface KillCamConfig extends Config {
 
   @ConfigItem(keyName="watchHcw", name="Hardcore Worlds", description="Receive Hardcore World deaths and PKs.", section=SOURCES, position=1)
   default boolean watchHcw() { return true; }
-  @ConfigItem(keyName="watchNormal", name="Normal Worlds", section=SOURCES, position=2,
-      description="Expand to choose Hardcore Ironman or Hardcore Group Ironman. Ordinary deaths are excluded.")
-  default boolean watchNormal() { return false; }
-  @ConfigItem(keyName="watchHcim", name="Hardcore Ironman", description="Show lost hardcore status on Normal Worlds.", section=SOURCES, position=3)
-  default boolean watchHcim() { return false; }
-  @ConfigItem(keyName="watchHcgim", name="Hardcore Group Ironman", description="Show confirmed group lives lost on Normal Worlds.", section=SOURCES, position=4)
-  default boolean watchHcgim() { return false; }
+  @ConfigItem(keyName=NORMAL_WORLDS_KEY, name="Normal Worlds", section=SOURCES, position=2,
+      description="Choose Hardcore Ironman deaths (HCIM), Hardcore Group Ironman life losses (HCGIM) or both. "
+          + "Ordinary deaths are excluded.")
+  default NormalWorlds normalWorlds() { return NormalWorlds.OFF; }
+
+  @RequiredArgsConstructor
+  enum NormalWorlds {
+    OFF("Off", 0), HCIM("HCIM", ReplayDetails.HCIM), HCGIM("HCGIM", ReplayDetails.HCGIM),
+    BOTH("Both", ReplayDetails.HCIM | ReplayDetails.HCGIM);
+
+    private final String label;
+    final int sources;
+
+    @Override public String toString() { return label; }
+
+    static NormalWorlds from(boolean enabled, boolean hcim, boolean group) {
+      if (!enabled) return OFF;
+      if (hcim && group) return BOTH;
+      return hcim ? HCIM : group ? HCGIM : OFF;
+    }
+
+    static void migrate(KillCamConfig config, java.util.function.Predicate<String> flag,
+        java.util.function.BiConsumer<String, Object> save) {
+      if (flag.test("normalWorldsMigrated20")) return;
+      if (config.normalWorlds() == OFF) {
+        NormalWorlds old = from(flag.test("watchNormal"), flag.test("watchHcim"), flag.test("watchHcgim"));
+        if (old != OFF) save.accept(NORMAL_WORLDS_KEY, old);
+      }
+      save.accept("normalWorldsMigrated20", true);
+    }
+  }
 
   String REPLAY_AREA_KEY = "replayArea";
   String REPLAY_SOUND_KEY = "replaySound";
@@ -75,12 +112,11 @@ public interface KillCamConfig extends Config {
   String VIEWER_ONLY_KEY = "viewerOnly";
   String MINIMUM_TOTAL_LEVEL_KEY = "minimumTotalLevel";
 
-  // SharingNotice explains the server connection before activation. A ConfigItem warning
-  // would also show a second dialog on activation and ask again when disconnecting.
   @ConfigItem(
       keyName = SHARING_KEY,
       name = "Death Replay Sharing",
       description = "Keep your hardcore deaths locally and share them and your announced PKs automatically. "
+          + "Real View includes camera, HUD, in-game cursor, clicks, actions and game sound IDs. "
           + "Replays can include names, location, skills, inventory, gear and bank estimate. On HCW this can also "
           + "relay the game's public death announcements with names, damage and location. No other chat.",
       section = SHARING, position = 0)
@@ -91,7 +127,7 @@ public interface KillCamConfig extends Config {
   @ConfigItem(
       keyName = VIEWER_ONLY_KEY,
       name = "Viewer only",
-      description = "Watch shared replays. Your hardcore deaths and announced HCW kills stay on this device until you remove them. "
+      description = "Watch both views. Your own hardcore deaths and HCW kills are saved locally in 3D without cursor or clicks. "
           + "No announcements are forwarded. Sharing one replay requires confirmation.",
       section = SHARING, position = 1)
   default boolean viewerOnly() {
@@ -117,7 +153,7 @@ public interface KillCamConfig extends Config {
   @ConfigItem(
       keyName = SOUND_VOLUME_KEY,
       name = "Sound volume",
-      description = "Volume for game sounds and custom replay audio. Set 0 to mute.",
+      description = "Volume of the new death alert. Recorded game effects follow your in-game sound settings.",
       section = EXTRA, position = 2)
   default int soundVolume() {
     return 20;
@@ -133,6 +169,12 @@ public interface KillCamConfig extends Config {
           + "This only receives public announcements. It does not share your chat or change recording settings.")
   default boolean hcwAnnouncements() { return false; }
 
+  @ConfigItem(keyName = "replayGameSounds", name = "Recorded sounds", section = EXTRA, position = 4,
+      description = "Play recorded sound effects in Real View and 3D Replay using your in-game effect volumes. "
+          + "Older replays have no sound track. This does not change death alerts.")
+  default boolean replayGameSounds() { return true; }
+
+  @RequiredArgsConstructor
   enum ReplaySound {
     ICE_BARRAGE("Ice Barrage", SoundEffectID.ICE_BARRAGE_IMPACT),
     COW_MOO("Cow Moo", SoundEffectID.COW_ATMOSPHERIC),
@@ -145,13 +187,8 @@ public interface KillCamConfig extends Config {
     CUSTOM_FILE("Custom file…", -1),
     OFF("Off", -1);
 
-    final int id;
     private final String label;
-
-    ReplaySound(String label, int id) {
-      this.label = label;
-      this.id = id;
-    }
+    final int id;
 
     @Override public String toString() {
       return label;

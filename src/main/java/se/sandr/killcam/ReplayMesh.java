@@ -33,7 +33,6 @@ final class ReplayMesh {
 
     private int[] share(int[] data) {
       int[] stored = faces.computeIfAbsent(new FaceKey(data), key -> key.data);
-      // The worker may reuse only a duplicate, never the canonical array owned by a mesh.
       if (stored != data && data.length <= 32 * 1024) scratch = data;
       return stored;
     }
@@ -73,7 +72,6 @@ final class ReplayMesh {
     }
 
     private Texture(int side, int[] pixels, boolean filtered, int direction, int speed) {
-      // The client expresses speed in 1/128th of a tile per 20 ms game cycle.
       scrollU = direction == 2 ? -speed : direction == 4 ? speed : 0;
       scrollV = direction == 1 ? -speed : direction == 3 ? speed : 0;
       animated = scrollU != 0 || scrollV != 0;
@@ -92,7 +90,6 @@ final class ReplayMesh {
       }
     }
 
-    // Keep coverage across levels. Transparent texels must not darken leaf edges.
     private int[] downsample() {
       int[] result = new int[side * side / 4];
       int i = 0;
@@ -130,7 +127,6 @@ final class ReplayMesh {
 
     int sample(float u, float v, int time) {
       if (!animated) return sample(u, v);
-      // Wrap before converting to float so every loop has exactly the same sampling positions.
       u += (scrollU * time % CYCLE) / (float) CYCLE;
       v += (scrollV * time % CYCLE) / (float) CYCLE;
       float x = u * side - .5f, y = v * side - .5f;
@@ -261,7 +257,6 @@ final class ReplayMesh {
 
   private static int color(int value, int material) {
     if (material < 0) return paletteColor(value);
-    // RuneLite's linear texture lighting maps 7-bit face light to 0..1. Our raster uses 128 as unity.
     return Math.round((value & 127) * (128f / 127f)) * 0x10101;
   }
 

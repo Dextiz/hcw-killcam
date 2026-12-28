@@ -9,19 +9,15 @@ import net.runelite.api.Client;
 import net.runelite.api.MessageNode;
 import net.runelite.client.util.Text;
 
-/** Client thread only. One row can receive the public notice and the play link in either order. */
 final class ReplayChat {
   private static final long MATCH_WINDOW = 90_000;
   private static final int CAP = 100;
   private static final String PLAY = " <col=0088cc>Click to play</col>";
-  // RuneLite can prepend a date and a 12-hour clock to the widget only.
-  // Keep this separate from parsing game announcements for the relay.
   private static final Pattern DISPLAY_TIME = Pattern.compile(
       "^\\[?(?:\\d{1,4}[-./]\\d{1,2}[-./]\\d{1,4} )?\\d{1,2}:\\d{2}(?::\\d{2})?(?: ?[ap]m)?\\]? +",
       Pattern.CASE_INSENSITIVE);
   private final Deque<Row> rows = new ArrayDeque<>();
 
-  // Keep the chat node identity and replay ID, never the replay bytes.
   private static final class Row {
     final String player;
     final MessageNode node;
@@ -66,7 +62,7 @@ final class ReplayChat {
       id = entry.id;
       received = entry.receivedAt;
       expires = entry.expiresAt;
-      kind = entry.kind;
+      kind = entry.pairedPreview ? 0 : entry.kind;
       pkKiller = entry.pkKiller;
       this.suffix = suffix;
     }
@@ -95,14 +91,12 @@ final class ReplayChat {
         row = candidate;
       }
     }
-    String message = "<col=ef6b15>[HCW] " + notice.text + "</col>";
+    String message = "<col=803400>[HCW] " + notice.text + "</col>";
     if (row == null) row = add(client, key, message);
     if (row == null) return;
     row.announcement = message;
     row.broadcast = broadcast;
     row.created = now;
-    // A generic link can arrive before the announcement. Don't present an unmatched
-    // killer's perspective as the game-announced fight, or add a second chat row.
     if (row.id != null && row.pkKiller != null && !row.pkKiller.equals(killer)) {
       row.id = null;
       row.update(client, message);
@@ -119,7 +113,7 @@ final class ReplayChat {
     for (Row row : rows) {
       if (entry.id.equals(row.id)) return;
       if (!row.player.equals(entry.player)) continue;
-      if (row.kind == ReplayDetails.HCW && entry.kind == row.kind) {
+      if (!entry.pairedPreview && row.kind == ReplayDetails.HCW && entry.kind == row.kind) {
         if (row.id != null && Math.abs(entry.receivedAt - row.received) <= MATCH_WINDOW) return;
         if (row.id == null && Row.sameEvent(entry.receivedAt, row.broadcast)) {
           if (entry.pkKiller != null && !entry.pkKiller.equals(row.pkKiller)) return;
@@ -134,7 +128,8 @@ final class ReplayChat {
       pending.update(client, pending.announcement + suffix + PLAY);
       return;
     }
-    String message = "<col=ef6b15>New Kill Cam</col> for " + name + suffix + " -" + PLAY;
+    String title = entry.pairedPreview ? "[HCW Test] Kill Cam" : "New Kill Cam";
+    String message = "<col=ef6b15>" + title + "</col> for " + name + suffix + " -" + PLAY;
     Row link = add(client, entry.player, message);
     if (link != null) link.attach(entry, suffix);
   }
@@ -147,8 +142,6 @@ final class ReplayChat {
     if (!plain.endsWith("Click to play")) return null;
     for (Row row : rows) {
       if (row.id == null || row.expires <= now || !row.plain.equals(plain) || row.node.getId() != row.nodeId) continue;
-      // Other chat plugins can recolour a node without changing what it says.
-      // Keep the stricter raw check in update() before writing to any node.
       String value = row.node.getValue();
       if (row.message.equals(value) || plain.equals(DeathBroadcast.plain(value))) return row.id;
     }

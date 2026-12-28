@@ -3,6 +3,7 @@ package se.sandr.killcam;
 import javax.swing.JButton;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
+import javax.swing.JScrollPane;
 import javax.swing.JPanel;
 import javax.swing.JToggleButton;
 import javax.swing.SwingUtilities;
@@ -12,6 +13,16 @@ import static se.sandr.killcam.KillCamRuntime.ReplayMode.*;
 import static org.junit.Assert.*;
 
 public class SharingNoticeTest {
+  @Test public void oldConsentCannotEnableRealViewOrPublication() {
+    assertEquals(LOCAL, KillCamRuntime.ReplayMode.restore(true, false, false));
+    assertEquals(LOCAL, KillCamRuntime.ReplayMode.restore(false, false, true));
+    assertEquals(VIEWER_ONLY, KillCamRuntime.ReplayMode.restore(true, true, true));
+    assertEquals(SHARE, KillCamRuntime.ReplayMode.restore(true, false, true));
+    assertTrue(SHARE.recordsRealView());
+    assertFalse(VIEWER_ONLY.recordsRealView());
+    assertFalse(LOCAL.recordsRealView());
+  }
+
   @Test public void offlineTestCannotRestoreEarlierLiveConsentOnASharedProfile() {
     var profile = new java.util.HashMap<String, Boolean>();
     String live = SharingNotice.acceptanceKey(true);
@@ -39,7 +50,7 @@ public class SharingNoticeTest {
       assertNotEquals(SharingNotice.acceptanceKey(true), ReleaseHighlights.SEEN_KEY);
       assertNotEquals(KillCamConfig.SHARING_KEY, ReleaseHighlights.SEEN_KEY);
       assertNotEquals(KillCamConfig.VIEWER_ONLY_KEY, ReleaseHighlights.SEEN_KEY);
-      assertEquals(7, imageCount((ReleaseHighlights) content[0]));
+      assertEquals(3, imageCount((ReleaseHighlights) content[0]));
     });
   }
 
@@ -58,11 +69,11 @@ public class SharingNoticeTest {
       Object[] content = (Object[]) first.pane.getMessage();
       var news = (ReleaseHighlights) content[0];
       assertEquals(SharingNotice.content(true, true)[0], content[1]);
-      assertEquals("Accept sharing", first.accept.getText());
+      assertEquals("Accept sharing and start viewing", first.accept.getText());
       assertFalse(first.accept.isDefaultCapable());
       assertNull(first.cancel);
       var details = (JToggleButton) ((JPanel) content[2]).getComponent(0);
-      var disclosure = (JLabel) content[3];
+      var disclosure = (JScrollPane) content[3];
       assertTrue(news.isVisible());
       assertFalse(disclosure.isVisible());
       details.doClick(0);
@@ -98,6 +109,8 @@ public class SharingNoticeTest {
       var prompt = SharingNotice.Prompt.viewerOnly();
       String notice = (String) ((Object[]) prompt.pane.getMessage())[0];
       assertTrue(notice.contains("without automatic uploads"));
+      assertTrue(notice.contains("3D"));
+      assertTrue(notice.contains("cursor"));
       assertTrue(notice.contains("IP"));
       assertTrue(notice.contains("RuneLite"));
       assertEquals("Viewer only", prompt.accept.getText());
@@ -117,7 +130,7 @@ public class SharingNoticeTest {
       SharingNotice.Prompt prompt=new SharingNotice.Prompt(true, true);
       assertFalse(prompt.accept.isDefaultCapable());
       assertNull(prompt.cancel);
-      assertEquals("Accept sharing",prompt.accept.getText());
+      assertEquals("Accept sharing and start viewing",prompt.accept.getText());
       assertEquals(0,prompt.pane.getOptions().length);
       assertSame(JOptionPane.UNINITIALIZED_VALUE,prompt.pane.getValue());
       prompt.footer.setSize(436,prompt.footer.getPreferredSize().height);
@@ -157,19 +170,20 @@ public class SharingNoticeTest {
 
   @Test public void initialChoiceIsCompactAndDetailsDoNotAcceptSharing() throws Exception {
     SwingUtilities.invokeAndWait(() -> {
+      assertNotEquals("realViewAndHcwNotices200Accepted", SharingNotice.acceptanceKey(true));
       Object[] content = SharingNotice.content(true, true);
       String text = (String) content[0];
-      assertTrue(text.replaceAll("<[^>]+>", " ").trim().split("\\s+").length <= 76);
+      assertTrue(text.replaceAll("<[^>]+>", " ").trim().split("\\s+").length <= 84);
       for (String phrase : new String[]{"ONLY","14s","7 days","bank estimate","IP","no video",
-          "Viewer only?", "Recent Deaths", "never die"})
+          "Viewer only?", "Recent Deaths", "never die", "Real View", "cursor", "clicks", "camera", "HUD", "Split Screen"})
         assertTrue(phrase, text.contains(phrase));
       assertFalse(text.contains("HCW source"));
       JPanel controls = (JPanel) content[1];
       JToggleButton toggle = (JToggleButton) controls.getComponent(0);
-      JLabel details = (JLabel) content[2];
+      JScrollPane details = (JScrollPane) content[2];
       assertEquals("Learn how it works", ((JButton) controls.getComponent(2)).getText());
       String[] choices = SharingNotice.choices(true, true);
-      assertArrayEquals(new String[]{"Accept sharing"}, choices);
+      assertArrayEquals(new String[]{"Accept sharing and start viewing"}, choices);
       JOptionPane pane = new JOptionPane(content, JOptionPane.INFORMATION_MESSAGE,
           JOptionPane.DEFAULT_OPTION,null,choices,null);
       assertFalse(details.isVisible());
@@ -177,9 +191,12 @@ public class SharingNoticeTest {
       toggle.doClick(0);
       assertTrue(details.isVisible());
       assertTrue(pane.getPreferredSize().height > height);
+      assertTrue("Expanded prompt fits small screens",pane.getPreferredSize().height < 680);
       for (String phrase : new String[]{"HCGIM","names of other combat participants","ground items","quantities","until unstarred","rank","session ID",
-          "Viewer only NEVER", "damage", "Recording &amp; sharing"})
-        assertTrue(phrase, details.getText().contains(phrase));
+          "Viewer only NEVER", "damage", "Recording &amp; sharing", "sound", "keystrokes",
+          "If both players share", "PK Cam", "Death Cam", "Split Screen",
+          "59 × 59", "9 × 9", "all four planes", "heights", "bridges"})
+        assertTrue(phrase, ((JLabel) details.getViewport().getView()).getText().contains(phrase));
       toggle.doClick(0);
       assertFalse(details.isVisible());
       assertEquals(height, pane.getPreferredSize().height);
@@ -194,16 +211,19 @@ public class SharingNoticeTest {
         String text = (String) SharingNotice.content(first,true)[0];
         assertTrue(text.contains("public HCW death notices"));
         assertTrue(text.contains("names and locations"));
+        assertTrue(text.contains("Split Screen"));
         assertTrue(text.contains("No other chat"));
         assertTrue(text.contains("IP"));
         assertTrue(text.contains("RuneLite"));
-        if (!first) assertTrue(text.replaceAll("<[^>]+>", " ").trim().split("\\s+").length <= 58);
+        if (!first) assertTrue(text.replaceAll("<[^>]+>", " ").trim().split("\\s+").length <= 70);
       }
       Object[] local = SharingNotice.content(true,false);
       assertTrue(local[0].toString().contains("Nothing is uploaded"));
       assertEquals(1, ((JPanel) local[1]).getComponentCount());
       assertArrayEquals(new String[]{"Enable local test","Cancel"},SharingNotice.choices(false,false));
       assertNotEquals("replaySharing120Accepted",SharingNotice.acceptanceKey(true));
+      assertNotEquals("replayAndHcwNotices120Accepted",SharingNotice.acceptanceKey(true));
+      assertNotEquals("releaseNotes12Seen",ReleaseHighlights.SEEN_KEY);
       assertNotEquals(SharingNotice.acceptanceKey(false),SharingNotice.acceptanceKey(true));
     });
   }

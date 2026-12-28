@@ -29,7 +29,7 @@ import se.sandr.killcam.cache.io.InputStream;
 
 public class UnderlayLoader
 {
-	public UnderlayDefinition load(int id, byte[] b)
+	public UnderlayDefinition load(byte[] b)
 	{
 		UnderlayDefinition def = new UnderlayDefinition();
 		InputStream is = new InputStream(b);

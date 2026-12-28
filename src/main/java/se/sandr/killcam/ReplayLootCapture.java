@@ -11,17 +11,19 @@ import net.runelite.api.Tile;
 import net.runelite.api.TileItem;
 import net.runelite.api.WorldView;
 
-/** Client thread only. Invalidate the affected tile and read the finished pile after the event. */
 final class ReplayLootCapture {
   private final BitSet changed = new BitSet();
   private final Map<Integer, List<ReplayLoot.Stack>> piles = new HashMap<>();
   private List<ReplayLoot.Stack> snapshot = List.of();
   private int baseX, baseY, plane, count;
+  private int focusX, focusY;
+  private boolean overflow;
   private Scene scene;
 
   void reset() {
     scene = null;
     count = 0;
+    overflow = false;
     changed.clear();
     piles.clear();
     snapshot = List.of();
@@ -37,46 +39,70 @@ final class ReplayLootCapture {
   boolean dirty() { return !changed.isEmpty(); }
 
   List<ReplayLoot.Stack> sample(WorldView view, int level) {
+    return sample(view, level, 0, 0);
+  }
+
+  List<ReplayLoot.Stack> sample(WorldView view, int level, int playerX, int playerY) {
     if (view == null || view.getScene() == null) {
       reset();
       return snapshot;
     }
     boolean initial = scene != view.getScene() || level != plane || baseX != view.getBaseX() || baseY != view.getBaseY();
-    if (!initial && !dirty()) return snapshot;
-    Tile[][][] all = view.getScene().getTiles();
-    if (all == null || level < 0 || level >= all.length || all[level] == null) {
+    if (!initial && !dirty() && (!overflow || playerX == focusX && playerY == focusY)) return snapshot;
+    Tile[][] tiles = CaptureTiles.level(view, level);
+    if (tiles == null) {
       reset();
       return snapshot;
     }
-    Tile[][] tiles = all[level];
-    boolean updated = false;
+    boolean[] updated = {false};
     if (initial) {
       reset();
       scene = view.getScene();
       plane = level;
       baseX = view.getBaseX();
       baseY = view.getBaseY();
-      for (int x = 0; x < tiles.length && x < 256; x++) {
-        if (tiles[x] == null) continue;
-        for (int y = 0; y < tiles[x].length && y < 256; y++) {
-          Tile tile = tiles[x][y];
-          if (tile != null && tile.getItemLayer() != null) updated |= read(x, y, tile);
-        }
-      }
-    } else {
-      for (int i = changed.nextSetBit(0); i >= 0; i = changed.nextSetBit(i + 1)) {
-        int x = i >>> 8, y = i & 255;
-        if (x < tiles.length && tiles[x] != null && y < tiles[x].length)
-          updated |= read(x, y, tiles[x][y]);
-      }
-      changed.clear();
     }
-    if (updated) {
+    if (!overflow) {
+      CaptureTiles.visit(tiles, 0, 0, 255, 255, 256, initial ? null : changed, (x, y, tile) -> {
+        if (!overflow && (!initial || tile != null && tile.getItemLayer() != null)) updated[0] |= read(x, y, tile);
+      });
+    }
+    if (overflow) {
+      focusX = playerX;
+      focusY = playerY;
+      prioritize(tiles);
+      updated[0] = true;
+    }
+    changed.clear();
+    if (updated[0]) {
       List<ReplayLoot.Stack> items = new ArrayList<>(count);
       for (var pile : piles.values()) items.addAll(pile);
       snapshot = List.copyOf(items);
     }
     return snapshot;
+  }
+
+  private void prioritize(Tile[][] tiles) {
+    int[] order = new int[Math.min(256, tiles.length) * 256];
+    int size = 0;
+    for (int x = 0; x < tiles.length && x < 256; x++) {
+      if (tiles[x] == null) continue;
+      for (int y = 0; y < tiles[x].length && y < 256; y++) {
+        Tile tile = tiles[x][y];
+        int key = x << 8 | y;
+        if (tile == null || tile.getItemLayer() == null && !changed.get(key)) continue;
+        int distance = Math.max(Math.abs(baseX + x - focusX), Math.abs(baseY + y - focusY));
+        order[size++] = distance << 16 | key;
+      }
+    }
+    java.util.Arrays.sort(order, 0, size);
+    piles.clear();
+    count = 0;
+    overflow = false;
+    for (int i = 0; i < size && !overflow; i++) {
+      int x = order[i] >> 8 & 255, y = order[i] & 255;
+      read(x, y, tiles[x][y]);
+    }
   }
 
   private boolean read(int x, int y, Tile tile) {
@@ -95,7 +121,10 @@ final class ReplayLootCapture {
     }
     List<ReplayLoot.Stack> pile = new ArrayList<>();
     for (var entry : totals.entrySet()) {
-      if (count >= ReplayLoot.MAX) break;
+      if (count >= ReplayLoot.MAX) {
+        overflow = true;
+        break;
+      }
       pile.add(new ReplayLoot.Stack(baseX + x, baseY + y, entry.getKey(), entry.getValue()));
       count++;
     }

@@ -11,12 +11,13 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import lombok.RequiredArgsConstructor;
 import net.runelite.api.Experience;
 import net.runelite.api.NPCComposition;
 import net.runelite.api.gameval.NpcID;
 import net.runelite.client.ui.FontManager;
 
-/** A read-only replica. These rows have no connection to the live game's menu or input. */
+@RequiredArgsConstructor
 final class ReplayMenu {
   static final String TITLE = "Choose Option";
   static final int LINE = 15, TRIM = 22;
@@ -26,28 +27,21 @@ final class ReplayMenu {
       new Color(0xc0ff00), new Color(0x80ff00), new Color(0x40ff00), Color.GREEN
   };
 
-  /** Copy only the display metadata. No reference to the game or its menu actions. */
+  @RequiredArgsConstructor
   static final class Npc {
     final String name;
     final int level;
-
-    Npc(String name, int level) {
-      this.name = name;
-      this.level = level;
-    }
 
     static Npc from(int id, NPCComposition definition) {
       String name = definition.getName();
       if (name == null || name.isBlank() || "null".equalsIgnoreCase(name) || name.length() > 80) name = null;
       int level = definition.getCombatLevel();
-      // The unscaled Doom cache entry is below the first playable delve.
       if (id == NpcID.DOM_BOSS && level == 508) level = 558;
       return new Npc(name, level);
     }
   }
 
   static int combat(ReplayLevels.State s) {
-    // Convert SkillTab indices to the order expected by Experience.getCombatLevel.
     return s == null ? 0 : Experience.getCombatLevel(s.base(0), s.base(3), s.base(6), s.base(1),
         s.base(15), s.base(9), s.base(12));
   }
@@ -85,11 +79,6 @@ final class ReplayMenu {
   private final Map<String, BufferedImage> labels = new HashMap<>();
   private int width;
 
-  ReplayMenu(int player, ReplayMenuFont font) {
-    this.player = player;
-    this.font = font;
-  }
-
   void add(int model, String name, int level) {
     if (name == null) name = model < 0 ? "Player" : "NPC #" + model;
     rows.add(new Row(name, model >= 0, level, player));
@@ -120,11 +109,7 @@ final class ReplayMenu {
       bounds.setBounds(left, top, w, h);
       g.translate(left, top);
       g.clipRect(0, 0, w, h);
-      g.setColor(FRAME);
-      g.fillRect(0, 0, w, h);
-      g.setColor(Color.BLACK);
-      g.fillRect(1, 1, w - 2, 16);
-      g.drawRect(1, 18, w - 3, h - 20);
+      PovPaint.menuFrame(g, 0, 0, w, h, FRAME, 18);
       g.setColor(FRAME);
       text(g, TITLE, 3, 14, FRAME);
       if (count < rows.size()) {
@@ -132,7 +117,7 @@ final class ReplayMenu {
         String counter = (first + 1) + "-" + (first + count) + "/" + rows.size();
         g.drawString(counter, w - 4 - metrics.stringWidth(counter), 16);
       }
-      g.clipRect(2, 19, w - 4, h - 21);
+      PovPaint.menuRows(g, 0, 0, w, h, 18);
       for (int i = 0; i < count; i++) {
         Row row = rows.get(first + i);
         int baseline = 31 + LINE * i;
@@ -160,13 +145,11 @@ final class ReplayMenu {
       g.drawImage(image, x, baseline - font.ascent, null);
       return x + image.getWidth() - 1;
     }
-    // RuneLite's bundled font also works in previews and while the game cache is loading.
-    if (shadow) {
-      g.setColor(Color.BLACK);
-      g.drawString(part, x + 1, baseline + 3);
+    if (shadow) PovHud.text(g, part, x, baseline + 2, color);
+    else {
+      g.setColor(color);
+      g.drawString(part, x, baseline + 2);
     }
-    g.setColor(color);
-    g.drawString(part, x, baseline + 2);
     return x + g.getFontMetrics().stringWidth(part);
   }
 }

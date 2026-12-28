@@ -17,7 +17,6 @@ public class ReplayMeshIsolationTest {
   private static ReplayClip raid() {
     var clip = ReplayFixture.clip(243);
     clip.rich = clip.localMotion = true;
-    // Two crowd samples with four missing poses. These used to replace the first four objects.
     for (int i = 0; i < 2; i++) {
       var actor = new KillCamRuntime.ActorData();
       actor.x = 3221;
@@ -40,7 +39,6 @@ public class ReplayMeshIsolationTest {
       clip.arena.observe(frame * 100, new ReplayArena.Snapshot(List.of(), List.of(), List.of(impact), props));
     }
     clip.arena.observe(1000, ReplayArena.Snapshot.EMPTY);
-    // A low item ID overlaps the old mesh ranges for both keyframes and dynamic objects.
     clip.loot.drops.add(new ReplayLoot.Drop(840, 2, 1, 0, 1000));
     return clip;
   }
@@ -75,7 +73,6 @@ public class ReplayMeshIsolationTest {
     for (var prop : request.props) {
       if (ReplayOlm.object(prop.object) == null) continue;
       var frames = expected.computeIfAbsent(prop.object, k -> new ReplayMesh[10]);
-      // Simulate one missing pose. Only this part's own first pose is a valid fallback.
       if (prop.frame == 5 && prop.object == ObjectID.OLM_HEAD) continue;
       frames[prop.frame] = ReplayPrecisionTest.triangle(0, 100 + prop.frame);
       scene.meshes.put(prop.mesh, frames[prop.frame]);

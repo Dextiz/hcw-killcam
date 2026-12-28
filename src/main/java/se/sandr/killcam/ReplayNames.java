@@ -8,7 +8,6 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
 
-/** Separate, bounded tables for a private recording and a negotiated seven-day replay. */
 final class ReplayNames {
   static final byte PRIVATE = 17;
   static final byte SHARED = 18;
@@ -23,20 +22,24 @@ final class ReplayNames {
   static String player(String value) {
     if (value == null) return null;
     String s = value.replace('\u00a0', ' ').strip();
-    return NAME.matcher(s).matches() ? s : null;
+    return valid(s) ? s : null;
   }
+
+  static boolean valid(String value) { return NAME.matcher(value).matches(); }
 
   void remember(int key, String name) {
     remember(key, name, 0);
   }
 
   void remember(int key, String name, int level) {
-    if (key < 0 || key > 65535 || name == null) return;
+    if (key < 0 || key > 65535) return;
     String existing = labels.get(key);
+    if (existing == null && labels.size() >= MAX) return;
+    if (existing != null && (level < 3 || level > 126 || combat.containsKey(key))) return;
+    name = player(name);
+    if (name == null) return;
     if (existing == null) {
-      if (labels.size() >= MAX) return;
-      existing = player(name);
-      if (existing == null) return;
+      existing = name;
       labels.put(key, existing);
     }
     if (level >= 3 && level <= 126 && existing.equals(name)) combat.putIfAbsent(key, level);
@@ -44,8 +47,6 @@ final class ReplayNames {
 
   int combat(int key) { return combat.getOrDefault(key, 0); }
 
-  // The optional details block uses one byte per name in the *final* table. A
-  // reduced upload may have dropped players, so never use the original roster order.
   byte[] combatBlock(byte[] named) throws IOException {
     if (combat.isEmpty() || (named[0] != SHARED && named[0] != PRIVATE)) return new byte[0];
     ByteBuffer in = ByteBuffer.wrap(named);
@@ -64,7 +65,6 @@ final class ReplayNames {
   }
 
   void readCombat(ByteBuffer in) throws IOException {
-    // A skills timeline starts with a time from 0 to 14000, so its top bit is always clear.
     if (!in.hasRemaining() || in.get(in.position()) >= 0) return;
     int count = in.get() & 127;
     if (count == 0 || count != labels.size() || in.remaining() < count)
@@ -79,6 +79,19 @@ final class ReplayNames {
   }
 
   String get(int key) { return labels.get(key); }
+  int uniqueSlot(String name) {
+    if (name == null) return -1;
+    String player = RecentDeaths.playerKey(name);
+    if (player.isEmpty()) return -1;
+    int found = -1;
+    for (var entry : labels.entrySet()) {
+      if (!player.equals(RecentDeaths.playerKey(entry.getValue()))) continue;
+      if (found != -1) return -1;
+      found = entry.getKey();
+    }
+    return found;
+  }
+
   boolean empty() { return labels.isEmpty(); }
 
   byte[] local(byte[] events) {
@@ -102,7 +115,6 @@ final class ReplayNames {
     return out.put(events).array();
   }
 
-  // Only slots already present in the filtered public track can receive a name.
   static ReplayNames fighters(ReplayClip source) {
     return fighters(source, ReplayCodec.pvpFighters(source));
   }
@@ -134,7 +146,6 @@ final class ReplayNames {
     return result;
   }
 
-  // Caller has already validated the envelope. Older clients receive the original v15/v16 stream.
   static byte[] withoutNames(byte[] payload) {
     if (payload[0] != SHARED) return payload;
     int start = 2;
@@ -146,7 +157,7 @@ final class ReplayNames {
     byte[] wire = in.array();
     boolean shared = in.get() == SHARED;
     int count = in.get() & 255;
-    if (shared ? count > ReplayCrowd.PLAYER_LIMIT || wire.length > ReplayCodec.LIMIT : count < 1 || count > MAX)
+    if (shared ? count > ReplayCrowd.PLAYER_LIMIT || wire.length > ReplayCodec.LOCAL_LIMIT : count < 1 || count > MAX)
       throw new IOException("Invalid actor count");
     ReplayNames names = new ReplayNames();
     for (int i = 0; i < count; i++) {

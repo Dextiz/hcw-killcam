@@ -54,7 +54,6 @@ public class ReplayBridgeSurfaceTest {
     }
   }
 
-  // Classify by centroid: the same boundary XY must have distinct heights on the two planes.
   private static void assertTile(ReplayGround ground, int x, int y, int height) {
     int count = 0;
     for (var triangle : ground.triangles) {
@@ -71,9 +70,9 @@ public class ReplayBridgeSurfaceTest {
     ByteBuffer archive = ByteBuffer.allocate(Region.Z * Region.X * Region.Y * 8);
     for (int plane = 0; plane < Region.Z; plane++) {
       for (int tile = 0; tile < Region.X * Region.Y; tile++) {
-        if (plane == 0) archive.putShort((short) 82); // painted base across the region
+        if (plane == 0) archive.putShort((short) 82);
         if (plane == 1 && tile == 32 * Region.Y + 32) {
-          archive.putShort((short) 51); // bridge flag only on the central tile
+          archive.putShort((short) 51);
           if (opaque) archive.putShort((short) 82);
         }
         archive.putShort((short) 1).put((byte) (plane == 0 ? 8 : plane == 1 ? 7 : 0));

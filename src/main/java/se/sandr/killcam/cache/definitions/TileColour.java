@@ -31,7 +31,6 @@ abstract class TileColour
 {
 	private int hue, saturation, lightness, hueMultiplier;
 
-	// Overlays use an unweighted hue. Underlays weight the hue for blending adjacent tiles.
 	final void calculate(int rgb, boolean weighted)
 	{
 		double r = (rgb >> 16 & 255) / 256.0;

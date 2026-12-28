@@ -217,7 +217,6 @@ public class ReplayReleaseTest {
           .getMessage().contains("size limit"));
       assertTrue(engine.visibleDeaths().isEmpty());
       first.exhausted();
-      // Wait until the worker has released the scene and scheduled its retry.
       assertEquals(ReplayEngine.LOW_MEMORY_NOTICE, notices.poll(3, TimeUnit.SECONDS));
       clock.set(4999);
       assertNull(loading.poll(100, TimeUnit.MILLISECONDS));
@@ -241,7 +240,7 @@ public class ReplayReleaseTest {
     assertEquals(11, ReplayCodec.legacyCopy(copy, 20480)[0]);
   }
 
-  private static class Listener implements ReplayEngine.Listener {
+  private static class Listener implements PackedFrames.Listener {
     public void loadAssets(ReplayEngine.Assets assets, CacheRequest request, ReplayClip clip) {
       ReplayFixture.loadPlayer(assets);
       assets.ready();
@@ -386,8 +385,7 @@ public class ReplayReleaseTest {
     var root = net.runelite.client.util.Filepath.Unchecked.getRooted(folder.getRoot().toPath());
     var accesses = new AtomicInteger();
     var favorites = new FavoriteReplays(() -> {
-      // The serialized file worker prunes on construction and on activation before the first list request.
-      if (accesses.incrementAndGet() == 3) throw new java.io.IOException("Transient list failure");
+      if (accesses.incrementAndGet() == 4) throw new java.io.IOException("Transient list failure");
       return root;
     });
     try (var engine = new ReplayEngine(new Listener())) {
@@ -407,7 +405,7 @@ public class ReplayReleaseTest {
       try {
         clickReplayButton(ref.get(), entry.displayName, "Play");
         assertEquals(entry.id, java.util.Objects.requireNonNull(played.poll(2, TimeUnit.SECONDS)).id);
-        assertEquals(4, accesses.get());
+        assertEquals(5, accesses.get());
       } finally {
         SwingUtilities.invokeAndWait(ref.get()::close);
       }
@@ -479,7 +477,7 @@ public class ReplayReleaseTest {
     var http = new OkHttpClient.Builder().addInterceptor(chain -> {
       var request = chain.request();
       boolean history = request.url().queryParameter("history") != null;
-      int code = history ? (attempts.incrementAndGet() == 1 ? 503 : 200) : 204;
+      int code = history ? (attempts.incrementAndGet() <= 2 ? 503 : 200) : 204;
       return new Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
           .code(code).message("Mock").header("HCW-Cursor", "1").header(ReplayArchiveClient.HEADER, "1")
           .body(ResponseBody.create(null, new byte[0])).build();
@@ -503,7 +501,7 @@ public class ReplayReleaseTest {
             SwingUtilities.invokeAndWait(() -> {
               if (visibleText(panel, expected) == null) return;
               shown.set(true);
-              if (attempts.get() == 1) {
+              if (attempts.get() == 2) {
                 assertNotNull(visibleText(panel, "Downloaded"));
                 ((JButton)visibleText(panel, "Refresh")).doClick(0);
               }
@@ -512,7 +510,7 @@ public class ReplayReleaseTest {
           }
           assertTrue(expected, shown.get());
         }
-        assertEquals(2, attempts.get());
+        assertEquals(3, attempts.get());
       } finally {
         SwingUtilities.invokeAndWait(ref.get()::close);
       }

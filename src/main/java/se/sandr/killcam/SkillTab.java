@@ -58,13 +58,9 @@ final class SkillTab {
 
   private static void number(Graphics2D g,String text,int center,int y) {
     int x = center - g.getFontMetrics().stringWidth(text)/2;
-    g.setColor(Color.BLACK);
-    g.drawString(text,x+1,y+1);
-    g.setColor(Color.YELLOW);
-    g.drawString(text,x,y);
+    PovHud.text(g, text, x, y, Color.YELLOW);
   }
 
-  /** Cache one native-size panel until a level or a sprite changes. */
   BufferedImage draw(ReplayLevels.State state) {
     if (drawn == state && image != null) return image;
     if (image == null) image = new BufferedImage(196,266,BufferedImage.TYPE_INT_RGB);
@@ -78,7 +74,7 @@ final class SkillTab {
       ReplayProfileCard.inset(g,x,y,62,30,ReplayProfileCard.STONE,ReplayProfileCard.LIP,ReplayProfileCard.SHADOW);
       g.setColor(Color.BLACK);
       g.drawLine(x+33,y+25,x+55,y+3);
-      if (icons[i]!=null) g.drawImage(icons[i],x+15-icons[i].getWidth()/2,y+15-icons[i].getHeight()/2,null);
+      PovPaint.center(g, icons[i], x + 15, y + 15);
       number(g,""+state.current(i),x+36,y+12);
       number(g,""+state.base(i),x+52,y+25);
     }

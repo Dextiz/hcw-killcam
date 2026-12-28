@@ -7,7 +7,6 @@ import net.runelite.client.game.SpriteManager;
 import net.runelite.client.hiscore.HiscoreSkill;
 import net.runelite.client.hiscore.HiscoreSkillType;
 
-/** Skill and boss details for the replay's subject. */
 final class ReplayStats {
   final int total, level, kc, rank;
   final HiscoreSkill skill, boss;
@@ -39,7 +38,6 @@ final class ReplayStats {
   }
 
   ReplayStats withRanking(ReplayStats result) {
-    // A reset or a stale Hiscores response must never replace levels read from the game.
     if (result == null || result.total != total || result.boss == null || result.kc <= 0 ||
         result.rank <= 0 || result.level != level) return this;
     return new ReplayStats(total, level, skill, result.boss, result.kc, result.rank);
@@ -83,7 +81,6 @@ final class ReplayStats {
       return new ReplayStats(state.total, state.base(best),
           resolve(SkillTab.at(best).name(), HiscoreSkillType.SKILL), null, 0, 0);
     }
-    // A PK archive row describes the victim, while the card shows the recorder.
     return clip.pkVictim == null && clip.archiveTotalLevel > 0
         ? new ReplayStats(clip.archiveTotalLevel, 0, null, null, 0, 0) : null;
   }

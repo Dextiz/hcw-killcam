@@ -5,7 +5,6 @@ import java.util.Arrays;
 import java.util.zip.CRC32;
 import org.junit.Test;
 
-/** Repeated fixed inputs for the isolated comparison, not a RuneLite FPS benchmark. */
 public class ReplayRenderProbeTest {
   @Test public void compareIdenticalInputs() {
     ReplayClip clip = ReplayFixture.multiPvpClip(243);
@@ -13,7 +12,7 @@ public class ReplayRenderProbeTest {
     ReplayMesh mesh = simpleMesh();
     for (CacheRequest.Pose pose : scene.assets().poses) scene.meshes.put(pose.id,mesh);
     ReplayPlayback playback = new ReplayPlayback(clip,0);
-    ReplayWindow window = new ReplayWindow(()->new java.awt.Dimension(1280,720),null,p->{},n->{},(id,c,a,b)->{});
+    ReplayWindow window = new ReplayWindow(()->new java.awt.Dimension(1280,720),null,p->{},n->{},(id,c,a,b)->{}, ReplayWindowFadeTest.settledClock());
     window.open(1,clip);
     java.awt.image.BufferedImage canvas = new java.awt.image.BufferedImage(1280,720,java.awt.image.BufferedImage.TYPE_INT_RGB);
     java.awt.Graphics2D g=canvas.createGraphics();
@@ -28,7 +27,7 @@ public class ReplayRenderProbeTest {
       long cost = System.nanoTime()-start;
       if(i>=0) {
         samples[i]=cost;
-        if(i%10==0)crc.update(raster.packedFrame());
+        if(i%10==0)crc.update(PackedFrames.encode(raster));
       }
     }
     org.junit.Assert.assertEquals("Baseline RGB and playback header", 682482311L, crc.getValue());

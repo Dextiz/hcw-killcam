@@ -99,8 +99,7 @@ public class ReplayProjectileTest {
       field(runtime, "engine").set(runtime, engine);
       field(runtime, "client").set(runtime, client);
       field(runtime, "nextMotion").setLong(runtime, Long.MAX_VALUE);
-      var shots = (Map<?, ?>) field(runtime, "shots").get(runtime);
-      var pending = (Map<?, ?>) field(runtime, "pendingShots").get(runtime);
+      var projectiles = (ProjectileCapture) field(runtime, "projectiles").get(runtime);
       var event = new ProjectileMoved();
       var ground = projectile(SpotanimID.FIREWAVE_TRAVEL, local, null, player, origin);
       event.setProjectile(ground);
@@ -120,17 +119,64 @@ public class ReplayProjectileTest {
       event.setProjectile(aimed);
       runtime.onProjectileMoved(event);
       runtime.onProjectileMoved(event);
-      assertEquals(2, pending.size());
-      assertTrue(shots.isEmpty());
+      assertEquals(2, projectiles.pending());
+      assertTrue(projectiles.recorded() == 0);
       target.set(boss);
       cycle.incrementAndGet();
       runtime.onClientTick(null);
-      assertTrue(pending.isEmpty());
-      assertEquals(2, shots.size());
+      assertTrue(projectiles.pending() == 0);
+      assertEquals(2, projectiles.recorded());
       assertSame(boss, field(runtime, "opponent").get(runtime));
       runtime.onProjectileMoved(event);
-      assertEquals(2, shots.size());
+      assertEquals(2, projectiles.recorded());
     }
+  }
+
+  @Test public void suspendingMeasuredViewKeepsTheDelayedRoleAndNeverDuplicatesIt() {
+    var target = new AtomicReference<Actor>();
+    var projectile = stub(Projectile.class, method -> {
+      switch (method) {
+        case "getSourceActor": return local;
+        case "getTargetActor": return target.get();
+        case "getSourcePoint": return player;
+        case "getTargetPoint": return origin;
+        case "getId": return SpotanimID.FIREWAVE_TRAVEL;
+        case "getStartCycle": return 100;
+        case "getEndCycle": return 141;
+        case "getSourceLevel": case "getTargetLevel": return 0;
+        case "getX": return 1024d;
+        case "getY": return 2048d;
+        case "getZ": return -350d;
+        case "getOrientation": return 1536;
+        default: return null;
+      }
+    });
+    var records = new AtomicInteger();
+    var capture = new ProjectileCapture(new ReplayCrowdCapture(), (shot, additional, npc) -> {
+      assertNotNull(shot);
+      assertSame(boss, npc);
+      records.incrementAndGet();
+    });
+    var buffer = new PovTrack.Buffer();
+    buffer.put(PovTrack.CAM, 0, 0,0,0,256,320,512,0,0,512,334,765,503);
+    capture.moved(projectile, local, 100);
+    assertEquals(1, capture.pending());
+    capture.observe(java.util.List.of(projectile), 100, 0, 1024, 2048, -240, 0, buffer);
+    capture.suspend();
+    assertEquals(1, capture.pending());
+    target.set(boss);
+    capture.retry(local, 101);
+    capture.moved(projectile, local, 101);
+    assertEquals(0, capture.pending());
+    assertEquals(1, capture.recorded());
+    assertEquals(1, records.get());
+    capture.observe(java.util.List.of(projectile), 101, 0, 1024, 2048, -240, 20, buffer);
+    var tape = buffer.take(0, 0);
+    assertEquals(2, tape.total(PovTrack.PROJECTILE));
+    assertEquals(1, tape.rows(PovTrack.PROJECTILE).get(0).v[PovProjectiles.KEY]);
+    assertEquals(2, tape.rows(PovTrack.PROJECTILE).get(1).v[PovProjectiles.KEY]);
+    capture.retire(142);
+    assertEquals(0, capture.recorded());
   }
 
   private static java.lang.reflect.Field field(KillCamRuntime runtime, String name) throws Exception {

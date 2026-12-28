@@ -1,8 +1,10 @@
 package se.sandr.killcam;
 
 import static se.sandr.killcam.ReplayMotion.clamp;
+import se.sandr.killcam.KillCamConfig.ReplayStyle;
 
 final class ReplayPlayback {
+  static final int REAL_VIEW=1, REPLAY_3D=2, PK_CAM=3, DEATH_CAM=4, SPLIT_SCREEN=5;
   static final class Camera {
     float yaw, pitch, distance, x, y;
 
@@ -13,50 +15,120 @@ final class ReplayPlayback {
     }
   }
 
-  final int duration, start;
+  int start, duration;
+  private static final int FINAL_FRAME_MS = 200;
   final int closeDelay;
   boolean playing = true, finished;
   Camera camera;
+  private Camera saved3d;
+  private final boolean hasRealView;
+  private ReplayStyle style = ReplayStyle.BOTH;
   int speed = 2;
   private long anchor;
-  private int position;
+  private int halfMillis;
 
   ReplayPlayback(ReplayClip clip, long now) {
-    duration = clip.duration;
-    position = start = clip.availableFrom;
-    closeDelay = clip.test ? 3000 : 0;
+    duration = clip.availableUntil();
+    hasRealView = clip.hasRealView();
+    start = clip.availableFrom;
+    halfMillis = start * 2;
+    closeDelay = clip.test ? 3000 : FINAL_FRAME_MS;
     anchor = now;
   }
 
-  int time(long now) {
-    return (int) Math.min(duration, position + (playing ? Math.max(0, now - anchor) * speed / 2 : 0));
+  private int halfTime(long now) {
+    return (int) Math.min(duration * 2, halfMillis + (playing ? Math.max(0, now - anchor) * speed : 0));
   }
+
+  int time(long now) { return halfTime(now) / 2; }
 
   void advance(long now) {
     if (playing && time(now) == duration) {
-      position = duration;
+      halfMillis = duration * 2;
       anchor = now;
       playing = false;
       finished = true;
     }
   }
 
-  boolean expired(long now) { return finished && now - anchor >= closeDelay; }
+  void finalFrameRendered(long now) { anchor = now; }
 
-  void control(char op, int a, int b, ReplayScene scene, long now) {
-    position = time(now);
-    anchor = now;
-    finished = false;
+  boolean expired(long now) { return expired(now, false); }
+
+  boolean expired(long now, boolean queued) {
+    return finished && now - anchor >= (queued ? FINAL_FRAME_MS : closeDelay);
+  }
+
+  void switchRecording(ReplayClip clip, long now) {
+    switchRecording(clip.availableFrom, clip.availableUntil(), now);
+  }
+
+  void range(int from, int until, long now) {
+    int previous = halfTime(now);
+    boolean atEnd = previous == duration * 2;
+    start = from;
+    duration = until;
+    if (previous < start * 2 || previous > duration * 2 || atEnd && playing) {
+      halfMillis = Math.max(start * 2, Math.min(duration * 2, previous));
+      anchor = now;
+    }
+    if (finished && previous < duration * 2) finished = false;
+  }
+
+  void switchRecording(int from, int until, long now) {
+    range(from, until, now);
+    camera = saved3d = null;
+    if (style == ReplayStyle.REPLAY_3D_ONLY) selectView(REPLAY_3D);
+  }
+
+  boolean applyStyle(ReplayStyle next) {
+    if (!hasRealView || style == next) return false;
+    style = next;
+    if (style == ReplayStyle.REAL_VIEW_ONLY) selectView(REAL_VIEW);
+    if (style == ReplayStyle.REPLAY_3D_ONLY) selectView(REPLAY_3D);
+    return true;
+  }
+
+  private void selectView(int view) {
+    if (view == REAL_VIEW || view == 0 && camera != null) {
+      if (camera != null) saved3d = camera;
+      camera = null;
+    } else if (camera == null && (view == REPLAY_3D || view == 0)) {
+      if (saved3d == null) {
+        int[] standard = ReplayClip.standardCamera();
+        saved3d = new Camera(standard[0], standard[1], standard[2]);
+      }
+      camera = saved3d;
+    }
+  }
+
+  boolean control(char op, int a, int b, ReplayScene scene, long now) {
+    if (op == 'v') {
+      if (!hasRealView || style != ReplayStyle.BOTH) return false;
+      boolean wasReal = camera == null;
+      selectView(a);
+      if (wasReal && camera != null && a == REPLAY_3D) {
+        Camera recorded = PovProjection.manual(scene.clip, Math.max(start, Math.min(duration, b)));
+        if (recorded != null) camera = saved3d = recorded;
+      }
+      return wasReal != (camera == null);
+    }
+    if (hasRealView && camera == null && (op == 'r' || op == 'o' || op == 'z' || op == 'm')) return false;
+    if (op == 'p' || op == 't' || op == 'd' || op == 's' && playing) {
+      halfMillis = halfTime(now);
+      anchor = now;
+      finished = false;
+    }
     switch (op) {
       case 'p':
-        if (position == duration) {
-          position = start;
+        if (halfMillis == duration * 2) {
+          halfMillis = start * 2;
           playing = true;
         } else playing = !playing;
         break;
       case 't':
       case 'd':
-        position = Math.max(start, Math.min(duration, op == 't' ? a : position + a));
+        halfMillis = 2 * Math.max(start, Math.min(duration, op == 't' ? a : halfMillis / 2 + a));
         playing = false;
         break;
       case 's':
@@ -64,16 +136,19 @@ final class ReplayPlayback {
         break;
       case 'r':
         camera = null;
+        saved3d = null;
+        if (hasRealView) selectView(REPLAY_3D);
         break;
       case 'o':
       case 'z':
       case 'm':
-        if (camera == null) camera = scene.camera(position);
+        if (camera == null) camera = scene.camera(time(now));
         moveCamera(op, a, b);
         break;
       default:
         break;
     }
+    return true;
   }
 
   private void moveCamera(char op, int a, int b) {

@@ -12,9 +12,8 @@ import javax.swing.SwingConstants;
 import net.runelite.client.ui.FontManager;
 import net.runelite.client.util.ImageUtil;
 
-/** The small 1.2 announcement uses packaged images only, even before login. */
 final class ReleaseHighlights extends JPanel {
-  static final String SEEN_KEY = "releaseNotes12Seen";
+  static final String SEEN_KEY = "releaseNotes20Seen";
   private static final Color GOLD = new Color(0xe8b863);
   private static final Color INK = new Color(0x1d1c1a);
   private static final String ICONS = "/net/runelite/client/plugins/";
@@ -31,29 +30,24 @@ final class ReleaseHighlights extends JPanel {
         BorderLayout.WEST);
     JPanel heading = new JPanel(new GridLayout(2, 1));
     heading.setOpaque(false);
-    JLabel title = new JLabel("HCW Kill Cam is now " + KillCamPlugin.NAME + "!");
+    JLabel title = new JLabel("HC Kill Cam  ·  Real View Preview");
     title.setFont(FontManager.getRunescapeBoldFont().deriveFont(18f));
     title.setForeground(GOLD);
     heading.add(title);
-    JLabel version = new JLabel("What's new in 1.2?");
+    JLabel version = new JLabel("Game events + cache. No screen recording.");
     version.setForeground(Color.WHITE);
     heading.add(version);
     banner.add(heading);
     add(banner, BorderLayout.NORTH);
 
-    JPanel grid = new JPanel(new GridLayout(3, 2, 3, 3));
+    JPanel grid = new JPanel(new GridLayout(1, 2, 3, 3));
     grid.setOpaque(false);
-    grid.add(item(icon(ICONS + "hiscore/hardcore_ironman.png"), "HCIM & HCGIM", "Opt in via Normal Worlds."));
-    grid.add(item(icon(ICONS + "barbarianassault/clock.png"), "10s before, 4s after", "For deaths and PKs."));
-    grid.add(item(icon(ICONS + "config/star_on.png"), "Recent Deaths", "7 days. Star to keep."));
-    grid.add(item(ReplayCamera.icon(), "Camera icon", "Appears for new replays."));
-    grid.add(item(icon(ICONS + "loottracker/panel_icon.png"), "Stats & loot", "See skills and drops."));
-    grid.add(item(icon("/skill_icons/attack.png"), "Combat fixes", "Shots follow targets."));
+    grid.add(item(ReplayCamera.icon(), "Real View", "Near 1:1 player POV."));
+    grid.add(item(icon(ICONS + "worldhopper/icon.png"), "3D Replay", "Free camera."));
     add(grid, BorderLayout.CENTER);
   }
 
   private static BufferedImage icon(String path) {
-    // Client artwork can move between RuneLite versions. The notice must still be readable.
     try {
       BufferedImage image = ImageUtil.loadImageResource(FontManager.class, path);
       return ImageUtil.resizeImage(image, 25, 25, true);
@@ -74,7 +68,7 @@ final class ReleaseHighlights extends JPanel {
     JPanel lines = new JPanel(new GridLayout(2, 1, 0, 1));
     lines.setOpaque(false);
     JLabel label = new JLabel(name);
-    label.setFont(FontManager.getRunescapeBoldFont());
+    label.setFont(FontManager.getRunescapeBoldFont().deriveFont(16f));
     label.setForeground(GOLD);
     lines.add(label);
     JLabel body = new JLabel(detail);

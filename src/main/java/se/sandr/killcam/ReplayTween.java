@@ -1,6 +1,7 @@
 package se.sandr.killcam;
 
-/** One continuous occurrence of a pose, regardless of how many samples repeat it. */
+import se.sandr.killcam.KillCamRuntime.ActorData;
+
 final class ReplayTween {
   private static final int MAX_BLEND_MS = 600;
   final int mesh, time;
@@ -26,6 +27,30 @@ final class ReplayTween {
     ReplayTween pose = new ReplayTween(mesh, time);
     if (previous != null) previous.next = pose;
     return pose;
+  }
+
+  static ReplayTween link(ReplayTween previous, ActorData a, ActorData b, int mesh, int time, boolean alive) {
+    if (previous != null && a != null) {
+      if (sameSequences(a, b)) return append(previous, mesh, time);
+      if (alive && crossfade(a, b)) return previous.bridge = append(null, mesh, time);
+    }
+    return append(null, mesh, time);
+  }
+
+  static boolean nearby(ActorData a, ActorData b) {
+    return Math.abs(a.x - b.x) <= 2 && Math.abs(a.y - b.y) <= 2;
+  }
+
+  static boolean sameSequences(ActorData a, ActorData b) {
+    if (a.seq != b.seq) return false;
+    if (a.motion == null || b.motion == null) return a.motion == b.motion;
+    return a.motion.action == b.motion.action && a.motion.movement == b.motion.movement;
+  }
+
+  private static boolean crossfade(ActorData a, ActorData b) {
+    if (a.seq == 836 || b.seq == 836 || b.seq < 0) return false;
+    return b.motion != null ? !b.motion.action : b.seq == 808 || b.seq == 813 || b.seq == 819
+        || b.seq == 824 || b.seq >= 1205 && b.seq <= 1210;
   }
 
   float fraction(int now) {

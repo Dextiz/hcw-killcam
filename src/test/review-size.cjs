@@ -1,4 +1,3 @@
-// Optional local estimate. RuneLite makes the eligibility decision.
 const fs = require('node:fs');
 const path = require('node:path');
 const {Worker} = require('node:worker_threads');
@@ -8,14 +7,12 @@ function sources(dir) {
     const file = path.join(dir, entry.name);
     if (entry.isDirectory()) return sources(file);
     if (!entry.name.endsWith('.java')) return [];
-    // Java 11 strings and chars can contain comment delimiters.
     return [fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n')
       .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,
         token => token.startsWith('/') ? '' : token)];
   });
 }
 
-// An installed editor may already have the offline tokenizer and both BPE tables.
 async function offlineCounts(directory, names, source) {
   const worker = new Worker(path.resolve(directory, 'tikTokenizerWorker.js'));
   let id = 0;

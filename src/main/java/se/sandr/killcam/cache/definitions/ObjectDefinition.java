@@ -28,11 +28,11 @@ package se.sandr.killcam.cache.definitions;
 import lombok.Getter;
 import lombok.Setter;
 
-/** Object attributes consumed by the replay renderer. */
 @Getter
 @Setter
 public class ObjectDefinition {
   private int id;
+  private int mapSceneId = -1, mapIconId = -1;
   private int[] objectModels, objectTypes;
   private int sizeX = 1, sizeY = 1;
   private int contouredGround = -1;

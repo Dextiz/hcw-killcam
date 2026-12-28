@@ -6,7 +6,6 @@ import lombok.AccessLevel;
 import lombok.AllArgsConstructor;
 import se.sandr.killcam.KillCamRuntime.ActorData;
 
-/** Additional actors. Public member tracks contain only opaque keys. */
 final class ReplayCrowd {
   static final int STANDARD_PER_TYPE = 10;
   static final int NPC_LIMIT = 50;
@@ -22,7 +21,6 @@ final class ReplayCrowd {
 
   boolean empty() { return frames.isEmpty() && shots.isEmpty(); }
 
-  // One empty frame ends the previous group. Further empty frames carry no change.
   void addVisibleFrame(int time, List<Member> visible) {
     if (visible.isEmpty() && (frames.isEmpty() || frames.get(frames.size() - 1).members.length == 0)) return;
     frames.add(new Frame(time, visible.toArray(new Member[0])));

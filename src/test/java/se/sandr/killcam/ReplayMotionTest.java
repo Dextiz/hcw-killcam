@@ -85,6 +85,43 @@ public class ReplayMotionTest {
     assertEquals(center + 3 + 4f / 128, motion.position(60, teleport.actor, clip.origin)[0], .00001f);
   }
 
+  @Test public void bothSidesFollowTheSameMeasuredStepOrHoldTheSameJump() {
+    for (int gap : new int[]{20, 100, 300, 400, 500, 600, 620, 640}) {
+      var c = ReplayFixture.clip(243);
+      c.frames.clear();
+      c.crowd.frames.clear();
+      var a = state(3224, 64, 64, 2040);
+      var b = state(3225, 96, 64, 8);
+      c.frames.add(new ReplayClip.Frame(0, 0, a));
+      c.frames.add(new ReplayClip.Frame(gap, 0, b));
+      for (var f : c.frames) c.crowd.frames.add(new ReplayCrowd.Frame(f.time, new ReplayCrowd.Member[]{
+          new ReplayCrowd.Member(25, -1, f.state.actor)}));
+      var self = new ReplayMotion(c, false);
+      var other = new ReplayCrowdMotion(c).frames[0][0];
+      for (int t : new int[]{gap - 1, gap / 2, 0, gap - 1}) {
+        float expected = self.position(t, a.actor, c.origin)[0] + c.origin.x - ReplayGround.RADIUS;
+        assertEquals("gap " + gap, expected, other.x(t) + .5f, .001f);
+        assertEquals(self.observedYaw(t, a.actor), other.yaw(t), .01f);
+      }
+    }
+  }
+
+  @Test public void aCorrectionInsideOneTileKeepsItsRecordedOffsetOnBothSides() {
+    var c = ReplayFixture.clip(243);
+    c.frames.clear();
+    c.crowd.frames.clear();
+    for (int time : new int[]{0,100}) {
+      var state = state(3224, time == 0 ? 0 : 96, 96, 60);
+      c.frames.add(new ReplayClip.Frame(time, 0, state));
+      c.crowd.frames.add(new ReplayCrowd.Frame(time, new ReplayCrowd.Member[]{
+          new ReplayCrowd.Member(25, -1, state.actor)}));
+    }
+    float own = new ReplayMotion(c, false).position(50, c.frames.get(0).state.actor, c.origin)[0];
+    float other = new ReplayCrowdMotion(c).frames[0][0].x(50) + .5f;
+    assertEquals(3224.375f, own + c.origin.x - ReplayGround.RADIUS, .0001f);
+    assertEquals(3224.375f, other, .0001f);
+  }
+
   @Test public void keepsNpcIdentityAndRespawnSceneTransitionsDiscrete() {
     ReplayClip clip = ReplayFixture.clip(243);
     clip.origin = new ReplayClip.Location(0, 0, 3224, 3218, null);

@@ -63,6 +63,15 @@ public final class InputStream
 		return buffer.getShort();
 	}
 
+	public void readPairs(short[] find, short[] replace)
+	{
+		for (int i = 0; i < find.length; i++)
+		{
+			find[i] = readShort();
+			replace[i] = readShort();
+		}
+	}
+
 	public int readUnsigned24BitInt()
 	{
 		return (this.readUnsignedByte() << 16) + (this.readUnsignedByte() << 8) + this.readUnsignedByte();
@@ -82,7 +91,7 @@ public final class InputStream
 	{
 		if (peek() < 0)
 		{
-			return readInt() & Integer.MAX_VALUE; // and off sign bit
+			return readInt() & Integer.MAX_VALUE;
 		}
 		int value = readUnsignedShort();
 		return value == 32767 ? -1 : value;
@@ -114,13 +123,11 @@ public final class InputStream
 		return var1;
 	}
 
-
 	public String readString()
 	{
 		int start = buffer.position();
 		while (buffer.get() != 0)
 		{
-			// Cache strings are zero terminated.
 		}
 		return new String(buffer.array(), start, buffer.position() - start - 1, CP1252)
 			.replace('\uFFFD', '?');
@@ -132,7 +139,6 @@ public final class InputStream
 		return readString();
 	}
 
-	// Sub-operation, conditional operation or conditional sub-operation, then text.
 	public void skipOp(int kind)
 	{
 		skip(kind == 0 ? 2 : kind == 1 ? 13 : 15);
@@ -144,7 +150,7 @@ public final class InputStream
 		for (int left = readUnsignedByte(); left > 0; left--)
 		{
 			int type = readUnsignedByte();
-			skip(3); // parameter id
+			skip(3);
 			if (type == 1) readString();
 			else skip(type == 2 ? 8 : 4);
 		}

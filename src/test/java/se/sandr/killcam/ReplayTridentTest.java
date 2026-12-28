@@ -72,8 +72,7 @@ public class ReplayTridentTest {
     int[] end = {522,3359,4760};
     for (int i = 0; i < paths.size(); i++) {
       var path = paths.get(i);
-      var flight = new ReplayMotion.Flight(clip,path,null,new ReplayMotion(clip,false),
-          new ReplayMotion(clip,true),new ReplayCrowdMotion(clip));
+      var flight = FlightFixture.flight(clip, path, null);
       assertEquals(ORB,flight.spot);
       assertEquals(end[i],flight.start + flight.duration);
       if (i == 0) {
@@ -103,7 +102,7 @@ public class ReplayTridentTest {
       var paths = ReplayCasts.recover(clip);
       assertEquals(1,paths.size());
       assertEquals(spell[2],paths.get(0).effect);
-      assertEquals(4800,paths.get(0).end);
+      assertEquals(4800,paths.get(0).end());
       var s = clip.frames.get(clip.frameAt(3900)).state;
       s.shot = new KillCamRuntime.ShotData();
       s.shot.outgoing = true;
@@ -173,7 +172,7 @@ public class ReplayTridentTest {
     }
     var paths = ReplayCasts.recover(clip);
     assertEquals(1,paths.size());
-    assertEquals(25,paths.get(0).member);
+    assertEquals(25,paths.get(0).member());
     var shot = new ReplayCrowd.Shot(3900,ORB,0,900,X,Y+4,X-4,Y).tracking(25);
     clip.crowd.shots.add(shot);
     assertTrue(ReplayCasts.recover(clip).isEmpty());

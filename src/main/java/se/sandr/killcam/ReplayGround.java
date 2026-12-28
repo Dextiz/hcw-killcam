@@ -11,30 +11,53 @@ import static se.sandr.killcam.ReplayMotion.clamp;
 import static se.sandr.killcam.ReplayMotion.mix;
 
 final class ReplayGround {
-  static final int RADIUS = ReplayLoot.RADIUS;
+  static final int RADIUS = 29;
   static final int SIDE = 2 * RADIUS + 1;
   static final int GRID = SIDE + 1;
   private final int[] tileStart = new int[SIDE * SIDE + 1];
   final List<Triangle> triangles = new ArrayList<>();
+  static final int RUN = 4;
+  final List<Strip> strips = new ArrayList<>();
   final ReplayLand.Terrain map;
+  ReplayGround below;
+
+  static final class Strip {
+    final int start, end;
+    final float x, y, z, halfHeight;
+
+    Strip(int x, int y, int start, int end, float low, float high) {
+      this.start = start;
+      this.end = end;
+      this.x = x * 128 + 64;
+      this.y = y * 128 + RUN * 64;
+      z = (low + high) * .5f;
+      halfHeight = (high - low) * .5f;
+    }
+  }
 
   static final class Triangle {
     final float[][] points = new float[3][3];
-    final float[][] uv = new float[3][2];
-    final int[] color = new int[3], light = new int[3];
+    final float[][] uv;
+    final int[] color = new int[3], light;
     final int texture;
 
     Triangle(Corner a, Corner b, Corner c, int x, int y, int hsl, int texture) {
       this.texture = texture;
-      Corner[] corners = {a, b, c};
-      for (int i = 0; i < corners.length; i++) {
-        Corner p = corners[i];
-        points[i][0] = (x + p.x) * 128;
-        points[i][1] = (y + p.y) * 128;
-        points[i][2] = p.z;
+      uv = texture < 0 ? null : new float[3][2];
+      light = texture < 0 ? null : new int[3];
+      vertex(0, a, x, y, hsl);
+      vertex(1, b, x, y, hsl);
+      vertex(2, c, x, y, hsl);
+    }
+
+    private void vertex(int i, Corner p, int x, int y, int hsl) {
+      points[i][0] = (x + p.x) * 128;
+      points[i][1] = (y + p.y) * 128;
+      points[i][2] = p.z;
+      color[i] = hsl < 0 ? p.floor : litColor(hsl, p.light);
+      if (texture >= 0) {
         uv[i][0] = x + p.x;
         uv[i][1] = -y - p.y;
-        color[i] = hsl < 0 ? p.floor : litColor(hsl, p.light);
         light[i] = Math.round(p.light * (128f / 127f)) * 0x10101;
       }
     }
@@ -74,11 +97,7 @@ final class ReplayGround {
     for (int i = 0; i < materials.length; i++) {
       if (map.floor[i] >= 0) materials[i] = floors.computeIfAbsent(map.floor[i], ReplayGround::underlay);
     }
-    // A continuous surface shares vertex colours. Only the overlay has a hard boundary.
-    int[] tint = new int[GRID * GRID];
-    for (int x = 0; x < GRID; x++) {
-      for (int y = 0; y < GRID; y++) tint[x * GRID + y] = blend(materials, x, y);
-    }
+    int[] tint = blend(materials);
     for (int x = 0; x < SIDE; x++) {
       for (int y = 0; y < SIDE; y++) {
         int i = x * GRID + y, tile = x * SIDE + y;
@@ -99,6 +118,16 @@ final class ReplayGround {
       }
     }
     tileStart[SIDE * SIDE] = triangles.size();
+    for (int x = 0; x < SIDE; x++) for (int y = 0; y < SIDE; y += RUN) {
+      int start = tileStart[x * SIDE + y], end = tileStart[x * SIDE + Math.min(SIDE, y + RUN)];
+      if (start == end) continue;
+      float low = Float.POSITIVE_INFINITY, high = Float.NEGATIVE_INFINITY;
+      for (int k = start; k < end; k++) for (float[] point : triangles.get(k).points) {
+        low = Math.min(low, point[2]);
+        high = Math.max(high, point[2]);
+      }
+      strips.add(new Strip(x, y, start, end, low, high));
+    }
   }
 
   private static Corner corner(int x, int y, int i, int[] heights, int[] lights, int[] tint) {
@@ -124,21 +153,47 @@ final class ReplayGround {
     return pack(def.getHue(), def.getSaturation(), def.getLightness());
   }
 
-  // Blend the cache's weighted hue over a ten-tile window, ignoring empty map squares.
-  private static int blend(UnderlayDefinition[] materials, int x, int y) {
-    int hue = 0, weight = 0, saturation = 0, lightness = 0, count = 0;
-    for (int i = Math.max(0, x - 5); i < Math.min(SIDE, x + 5); i++) {
-      for (int j = Math.max(0, y - 5); j < Math.min(SIDE, y + 5); j++) {
-        UnderlayDefinition d = materials[i * SIDE + j];
-        if (d == null) continue;
-        hue += d.getHue();
-        weight += d.getHueMultiplier();
-        saturation += d.getSaturation();
-        lightness += d.getLightness();
-        count++;
+  private static int[] blend(UnderlayDefinition[] materials) {
+    int[] tint = new int[GRID * GRID];
+    Blend[] columns = new Blend[SIDE];
+    Arrays.setAll(columns, i -> new Blend());
+    for (int x = -4; x < GRID; x++) {
+      for (int y = 0; y < SIDE; y++) {
+        if (x + 4 < SIDE) columns[y].add(materials[(x + 4) * SIDE + y], 1);
+        if (x >= 6) columns[y].add(materials[(x - 6) * SIDE + y], -1);
+      }
+      if (x < 0) continue;
+      Blend row = new Blend();
+      for (int y = -4; y < GRID; y++) {
+        if (y + 4 < SIDE) row.add(columns[y + 4], 1);
+        if (y >= 6) row.add(columns[y - 6], -1);
+        if (y >= 0 && row.count > 0) tint[x * GRID + y] = row.color();
       }
     }
-    return count == 0 ? 0 : pack(hue * 256 / weight, saturation / count, lightness / count);
+    return tint;
+  }
+
+  private static final class Blend {
+    int hue, weight, saturation, lightness, count;
+
+    void add(UnderlayDefinition floor, int sign) {
+      if (floor == null) return;
+      hue += sign * floor.getHue();
+      weight += sign * floor.getHueMultiplier();
+      saturation += sign * floor.getSaturation();
+      lightness += sign * floor.getLightness();
+      count += sign;
+    }
+
+    void add(Blend column, int sign) {
+      hue += sign * column.hue;
+      weight += sign * column.weight;
+      saturation += sign * column.saturation;
+      lightness += sign * column.lightness;
+      count += sign * column.count;
+    }
+
+    int color() { return pack(hue * 256 / weight, saturation / count, lightness / count); }
   }
 
   private static int pack(int hue, int saturation, int lightness) {
@@ -156,7 +211,6 @@ final class ReplayGround {
         int i = x * GRID + y;
         int dx = heights[x == SIDE ? i : i + GRID] - heights[x == 0 ? i : i - GRID];
         int dy = heights[y == SIDE ? i : i + 1] - heights[y == 0 ? i : i - 1];
-        // The replay measures height upwards. Two adjacent tile steps span 256 model units.
         int length = (int) Math.sqrt((double) dx * dx + (double) dy * dy + 65536);
         int nx = dx * 256 / length, ny = dy * 256 / length, up = 65536 / length;
         int diffuse = 96 + (50 * nx + 50 * ny - 10 * up) / 213;
@@ -187,8 +241,6 @@ final class ReplayGround {
     return light;
   }
 
-  // Each split tile has the four square corners and at most two extra points.
-  // Rotate the basis once, keeping the height and light attached to the world corner.
   private final class Tile {
     final int x, y, texture;
     final int color;
@@ -238,7 +290,6 @@ final class ReplayGround {
         face(path == 8, south, ne, nw);
         face(path == 8, south, se, ne);
       } else if (path <= 10) {
-        // A rounded corner and its inverse share the same two inset edge points.
         Corner west = sw.midpoint(nw).inset();
         Corner north = nw.midpoint(ne).inset();
         face(path == 9, sw, west, nw);
@@ -248,7 +299,6 @@ final class ReplayGround {
         face(path == 10, west, se, north);
         face(path == 10, north, se, ne);
       } else {
-        // The end of a path is a short trapezoid spanning only one quarter of a tile.
         Corner left = sw.inset(), right = se.inset();
         face(true, sw, se, right);
         face(true, sw, right, left);
@@ -264,7 +314,6 @@ final class ReplayGround {
     return map.bridges[tile] && !map.paintsBelow[tile];
   }
 
-  // Actors can stand on a transparent bridge even when only the lower floor is drawn.
   float height(float x, float y) {
     int tile = (int) clamp(x, 0, SIDE - .001f) * SIDE + (int) clamp(y, 0, SIDE - .001f);
     return surfaceHeight(x, y, map.bridges[tile]);
@@ -280,7 +329,6 @@ final class ReplayGround {
     float sw = heights[corner], se = heights[corner + GRID];
     float nw = heights[corner + 1], ne = heights[corner + GRID + 1];
     if (sw == se && sw == nw && sw == ne) return sw;
-    // Keep feet and contact shadows on the triangle that was drawn, including split slopes.
     int tile = i * SIDE + j;
     if (paintedBridge(tile) == bridge && map.shape[tile] >= 4) {
       for (int k = tileStart[tile]; k < tileStart[tile + 1]; k++) {

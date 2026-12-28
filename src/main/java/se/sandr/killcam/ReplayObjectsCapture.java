@@ -4,6 +4,7 @@ import static se.sandr.killcam.ReplayArena.MAX_PROPS;
 
 import java.util.ArrayList;
 import java.util.BitSet;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -31,28 +32,30 @@ import net.runelite.api.coords.WorldPoint;
 import se.sandr.killcam.ReplayArena.Prop;
 import se.sandr.killcam.ReplayArena.PropKey;
 
-/** Watches the few scene objects whose visible state differs from the cache map. */
 final class ReplayObjectsCapture {
-  private static final int RANGE = 12;
+  private static final int RADIUS = ReplayGround.RADIUS;
   private final Map<Integer, Boolean> doorIds = new HashMap<>();
   private final Set<PropKey> tracked = new LinkedHashSet<>();
+  private final Set<PropKey> outside = new LinkedHashSet<>();
   private Map<PropKey, List<Part>> nearby = Map.of();
   private final List<Part> probes = new ArrayList<>(), watched = new ArrayList<>();
   private List<Prop> currentProps = List.of();
   private Scene scene;
-  private WorldPoint center;
+  private WorldPoint center, rankedAt;
   private int baseX, baseY;
   private final BitSet changedTiles = new BitSet();
   private boolean rescan = true;
 
   void reset() {
     tracked.clear();
+    outside.clear();
     probes.clear();
     watched.clear();
     nearby = Map.of();
     currentProps = List.of();
     scene = null;
     center = null;
+    rankedAt = null;
     changedTiles.clear();
     rescan = true;
   }
@@ -67,7 +70,6 @@ final class ReplayObjectsCapture {
     if (where.getPlane() != center.getPlane()) return;
     int x = where.getX(), y = where.getY();
     if (object instanceof GameObject) {
-      // Multi-tile objects are indexed by their minimum tile, not their centre.
       net.runelite.api.Point origin = ((GameObject) object).getSceneMinLocation();
       if (origin == null) {
         rescan = true;
@@ -77,12 +79,15 @@ final class ReplayObjectsCapture {
       y = baseY + origin.getY();
     }
     int dx = x - center.getX(), dy = y - center.getY();
-    if (Math.abs(dx) <= RANGE && Math.abs(dy) <= RANGE) changedTiles.set(index(dx, dy));
-    else if (Math.abs(dx) <= RANGE + 2 && Math.abs(dy) <= RANGE + 2) rescan = true;
+    if (scanned(dx, dy)) changedTiles.set(index(dx, dy));
+  }
+
+  private static boolean scanned(int dx, int dy) {
+    return Math.max(Math.abs(dx), Math.abs(dy)) <= RADIUS;
   }
 
   private static int index(int dx, int dy) {
-    return (dx + RANGE) * (RANGE * 2 + 1) + dy + RANGE;
+    return (dx + RADIUS) * ReplayGround.SIDE + dy + RADIUS;
   }
 
   List<Prop> sample(Client client, WorldView view, LocalPoint position, int plane, WorldPoint world) {
@@ -94,23 +99,17 @@ final class ReplayObjectsCapture {
       baseX = view.getBaseX();
       baseY = view.getBaseY();
     }
-    if (rescan || !changedTiles.isEmpty() || center == null || center.distanceTo(world) > 4) {
+    if (rescan || !changedTiles.isEmpty() || !world.equals(center)) {
       refresh(client, view, position, plane, world);
-      indexParts();
+      indexParts(world);
     }
-    // Static objects can start animating without a spawn event. Keep checking those references,
-    // but read each already tracked model only once when sampling its state.
     int count = tracked.size();
     for (int i = 0; i < probes.size(); i++) {
       Part part = probes.get(i);
-      if (part.startedAnimating()) {
-        track(part.key);
-        if (tracked.size() == MAX_PROPS) break;
-      }
+      if (part.startedAnimating()) tracked.add(part.key);
     }
-    if (count != tracked.size()) indexParts();
+    if (count != tracked.size() || rankedAt != null && !rankedAt.equals(world)) indexParts(world);
 
-    // A snapshot can outlive this tick. Reuse unchanged immutable props and copy on first change.
     int size = watched.size();
     List<Prop> next = null;
     for (int i = 0; i < size; i++) {
@@ -127,48 +126,70 @@ final class ReplayObjectsCapture {
     return currentProps;
   }
 
-  private void indexParts() {
+  private void indexParts(WorldPoint world) {
     probes.clear();
     watched.clear();
-    if (tracked.size() < MAX_PROPS) {
-      for (Map.Entry<PropKey, List<Part>> entry : nearby.entrySet()) {
-        if (!tracked.contains(entry.getKey())) {
-          List<Part> parts = entry.getValue();
-          for (int i = 0; i < parts.size(); i++) probes.add(parts.get(i));
-        }
-      }
+    for (Map.Entry<PropKey, List<Part>> entry : nearby.entrySet()) {
+      if (!tracked.contains(entry.getKey())) probes.addAll(entry.getValue());
     }
     for (PropKey key : tracked) {
       List<Part> parts = nearby.get(key);
       if (parts == null) watched.add(new Part(key, null, 0, 0));
-      else for (int i = 0; i < parts.size() && watched.size() < MAX_PROPS; i++) watched.add(parts.get(i));
-      if (watched.size() == MAX_PROPS) return;
+      else watched.addAll(parts);
     }
+    rankedAt = watched.size() > MAX_PROPS ? world : null;
+    if (rankedAt == null) return;
+    watched.sort(Comparator.comparingInt((Part part) -> distanceSquared(world, part.key))
+        .thenComparingInt(part -> part.key.tile()).thenComparingInt(part -> part.object == null ? 1 : 0));
+    int count = 0, missing = 0;
+    for (int start = 0; start < watched.size();) {
+      int end = start + 1;
+      while (end < watched.size() && watched.get(start).key.tile() == watched.get(end).key.tile()) end++;
+      boolean fits = count + Math.min(end - start, MAX_PROPS) <= MAX_PROPS;
+      for (int i = start; i < end; i++) {
+        Part part = watched.get(i);
+        if (part.object == null && (i - start >= MAX_PROPS || ++missing > 2 * MAX_PROPS))
+          tracked.remove(part.key);
+        else if (fits && count < MAX_PROPS) watched.set(count++, part);
+      }
+      start = end;
+    }
+    watched.subList(count, watched.size()).clear();
+  }
+
+  private static int distanceSquared(WorldPoint world, PropKey key) {
+    int dx = world.getX() - key.x, dy = world.getY() - key.y;
+    return dx * dx + dy * dy;
   }
 
   private void refresh(Client client, WorldView view, LocalPoint position, int plane, WorldPoint world) {
     boolean partial = !rescan && world.equals(center);
-    Map<PropKey, List<Part>> visible = scan(view, position, plane, partial ? changedTiles : null);
-    tracked.removeIf(key -> !near(world, key));
+    if (!partial && !rescan && changedTiles.isEmpty() && center != null && center.distanceTo(world) <= 4) {
+      nearby.keySet().removeIf(key -> !near(world, key));
+      markEntering(world.getX() - center.getX(), world.getY() - center.getY());
+      partial = true;
+    }
+    if (!world.equals(center)) moveTracked(world);
+    Map<PropKey, List<Part>> visible = scan(view, position, plane, partial);
     if (center != null) {
       var old = nearby.keySet().iterator();
       while (old.hasNext()) {
         PropKey key = old.next();
         if (partial && !changedTiles.get(index(key.x - world.getX(), key.y - world.getY()))) continue;
         if (near(world, key) && !visible.containsKey(key)) {
-          track(key);
+          tracked.add(key);
           if (partial) old.remove();
         }
       }
       for (PropKey key : visible.keySet()) {
         List<Part> previous = nearby.get(key), next = visible.get(key);
-        if (near(center, key) && (previous == null || previous.size() != next.size()
-            || previous.get(0).yaw != next.get(0).yaw)) track(key);
+        if (scanned(key.x - center.getX(), key.y - center.getY()) && (previous == null || previous.size() != next.size()
+            || previous.get(0).yaw != next.get(0).yaw)) tracked.add(key);
       }
     }
     for (PropKey key : visible.keySet()) {
       if (key.type <= 3 || key.type == 10 || key.type == 11) {
-        if (doorIds.computeIfAbsent(key.id, id -> isDoor(client.getObjectDefinition(id)))) track(key);
+        if (doorIds.computeIfAbsent(key.id, id -> isDoor(client.getObjectDefinition(id)))) tracked.add(key);
       }
     }
     if (partial) nearby.putAll(visible);
@@ -178,12 +199,32 @@ final class ReplayObjectsCapture {
     rescan = false;
   }
 
-  private void track(PropKey key) {
-    if (tracked.size() < MAX_PROPS) tracked.add(key);
+  private void moveTracked(WorldPoint world) {
+    outside.removeIf(key -> {
+      if (!near(world, key)) return false;
+      tracked.add(key);
+      return true;
+    });
+    tracked.removeIf(key -> {
+      if (near(world, key)) return false;
+      outside.add(key);
+      if (outside.size() > 2 * MAX_PROPS) outside.remove(outside.iterator().next());
+      return true;
+    });
   }
 
   private static boolean near(WorldPoint center, PropKey key) {
-    return Math.abs(center.getX() - key.x) <= RANGE && Math.abs(center.getY() - key.y) <= RANGE;
+    return scanned(center.getX() - key.x, center.getY() - key.y);
+  }
+
+  private void markEntering(int dx, int dy) {
+    int side = ReplayGround.SIDE;
+    for (int x = 0; x < side; x++) {
+      int row = x * side;
+      if (x + dx < 0 || x + dx >= side) changedTiles.set(row, row + side);
+      else if (dy < 0) changedTiles.set(row, row - dy);
+      else if (dy > 0) changedTiles.set(row + side - dy, row + side);
+    }
   }
 
   private static boolean isDoor(ObjectComposition definition) {
@@ -192,27 +233,13 @@ final class ReplayObjectsCapture {
     return name.endsWith("door") || name.endsWith("gate") || name.endsWith("portcullis");
   }
 
-  private static Map<PropKey, List<Part>> scan(WorldView view, LocalPoint point, int plane, BitSet changed) {
+  private Map<PropKey, List<Part>> scan(WorldView view, LocalPoint point, int plane, boolean partial) {
     Map<PropKey, List<Part>> result = new LinkedHashMap<>();
-    Tile[][][] tiles = view.getScene().getTiles();
-    if (tiles == null || plane < 0 || plane >= tiles.length || tiles[plane] == null) return result;
-    Tile[][] level = tiles[plane];
     int sx = point.getSceneX(), sy = point.getSceneY();
-    int baseX = view.getBaseX(), baseY = view.getBaseY();
-    if (changed != null) {
-      int width = 2 * RANGE + 1;
-      for (int bit = changed.nextSetBit(0); bit >= 0; bit = changed.nextSetBit(bit + 1)) {
-        int x = sx - RANGE + bit / width, y = sy - RANGE + bit % width;
-        if (x >= 0 && x < level.length && level[x] != null && y >= 0 && y < level[x].length)
-          scanTile(result, level[x][y], x, y, baseX + x, baseY + y);
-      }
-    } else {
-      for (int x = Math.max(0, sx - RANGE); x < level.length && x <= sx + RANGE; x++) {
-        if (level[x] == null) continue;
-        for (int y = Math.max(0, sy - RANGE); y < level[x].length && y <= sy + RANGE; y++)
-          scanTile(result, level[x][y], x, y, baseX + x, baseY + y);
-      }
-    }
+    Tile[][] level = CaptureTiles.level(view, plane);
+    CaptureTiles.Visitor read = (x, y, tile) -> scanTile(result, tile, x, y, baseX + x, baseY + y);
+    CaptureTiles.visit(level, sx - RADIUS, sy - RADIUS, sx + RADIUS, sy + RADIUS,
+        ReplayGround.SIDE, partial ? changedTiles : null, read);
     return result;
   }
 
@@ -255,7 +282,6 @@ final class ReplayObjectsCapture {
 
     private Class<?> staticType;
 
-    // Remember the type only. Keeping a reference to the model could retain old scene data.
     boolean startedAnimating() {
       Renderable model = renderable();
       if (model == null || model.getClass() == staticType) return false;

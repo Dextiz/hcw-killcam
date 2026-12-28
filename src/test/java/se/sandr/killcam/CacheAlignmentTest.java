@@ -9,7 +9,6 @@ import se.sandr.killcam.cache.definitions.loaders.NpcLoader;
 import se.sandr.killcam.cache.definitions.loaders.ObjectLoader;
 
 public class CacheAlignmentTest {
-  // Put each kind of unused operation and parameter before the fields under test.
   private static byte[] record(int firstOp, int... fields) {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     int op = firstOp;
@@ -31,7 +30,7 @@ public class CacheAlignmentTest {
 
   @Test public void npcSparseIconsAndTransformsPreserveMovementAndLighting() {
     var npc = new NpcLoader().load(1, record(251,
-        102, 5, 0, 1, 4, 128, 0, 0, 3, 128, 2, // two icons, both smart widths
+        102, 5, 0, 1, 4, 128, 0, 0, 3, 128, 2,
         106, 0, 1, 0, 2, 0, 0, 3,
         118, 0, 1, 0, 2, 0, 3, 1, 0, 4, 0, 5,
         17, 1, 2, 0, 0, 0, 0, 0, 0,
@@ -47,7 +46,7 @@ public class CacheAlignmentTest {
   }
 
   @Test public void itemSubmenusAndListsPreserveWideModelsAndStackVariants() {
-    var item = new ItemLoader().load(1, record(200,
+    var item = new ItemLoader().load(record(200,
         43, 1, 1, 'a', 0, 2, 'b', 0, 0,
         161, 0, 2, 0, 7, 0, 8,
         45, 0, 1, 0, 1, 255,
@@ -67,9 +66,16 @@ public class CacheAlignmentTest {
         78, 0, 1, 2, 3,
         79, 0, 1, 0, 2, 3, 4, 2, 0, 5, 0, 6,
         6, 1, 0, 1, 0, 2, 10,
+        68, 0, 9, 40, 2, 128, 0, 127, 255, 255, 255, 0, 1, 82, 0, 12, 41, 1, 0, 2, 255, 254,
         70, 255, 254));
     assertArrayEquals(new int[] {65538}, obj.getObjectModels());
     assertArrayEquals(new int[] {10}, obj.getObjectTypes());
     assertEquals(-2, obj.getOffsetX());
+    assertEquals(9, obj.getMapSceneId());
+    assertEquals(12, obj.getMapIconId());
+    assertArrayEquals(new short[] {Short.MIN_VALUE, -1}, obj.getRecolorToFind());
+    assertArrayEquals(new short[] {Short.MAX_VALUE, 1}, obj.getRecolorToReplace());
+    assertArrayEquals(new short[] {2}, obj.getRetextureToFind());
+    assertArrayEquals(new short[] {-2}, obj.getTextureToReplace());
   }
 }

@@ -4,7 +4,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Only the two public HCW game-message layouts. No free-form chat, formatting or replay data. */
 final class HcwNotice {
   static final String HEADER = "HCW-Announcements";
   static final String OFFER = "report-v1";
@@ -40,7 +39,6 @@ final class HcwNotice {
     return victim.isEmpty() ? null : new HcwNotice(line, victim, seconds);
   }
 
-  // Ignore differences in the game's rendering of character spaces and case.
   String key() {
     return text.replace('_', ' ').toLowerCase(java.util.Locale.ROOT);
   }

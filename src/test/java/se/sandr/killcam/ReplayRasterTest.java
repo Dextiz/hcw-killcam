@@ -47,8 +47,9 @@ public class ReplayRasterTest {
     assertEquals(secondMesh, arena.olmMesh(frame, NpcID.OLM_HEAD, meshes));
 
     ReplayRaster r = new ReplayRaster();
-    r.reset(20.5f, 20.5f, 100, 0, 0, 1000);
-    float[][] subject = {r.project(2624, 2624, 60), r.project(2624, 2624, 130)};
+    float center = ReplayGround.RADIUS + .5f;
+    r.reset(center, center, 100, 0, 0, 1000);
+    float[][] subject = {r.project(center * 128, center * 128, 60), r.project(center * 128, center * 128, 130)};
     var location = new ReplayClip.Location(0, 0, 3221, 3218, null);
     arena.objects(frame, r, location, meshes, Map.of(), subject, false, new java.util.HashSet<>());
     assertArrayEquals(new String[]{"NPC · Great Olm"}, r.targets.pick(354, 204, 708, 408));
@@ -313,7 +314,6 @@ public class ReplayRasterTest {
     int faces = 16_385;
     ByteBuffer data = ByteBuffer.allocate(8 + 3 * 12 + faces * 28);
     data.putInt(3).putInt(faces);
-    // A tiny triangle away from the effect makes the visible overflow case inexpensive to rasterize.
     for (int[] vertex : new int[][] {{-180, -100, 0}, {-175, -100, 0}, {-180, -105, 0}})
       for (int coordinate : vertex) data.putFloat(coordinate);
     for (int i = 0; i < faces; i++)

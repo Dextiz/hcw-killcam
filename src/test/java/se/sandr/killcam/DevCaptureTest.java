@@ -85,7 +85,6 @@ public class DevCaptureTest {
   }
 
   @Test public void battleUsesTheClientRevisionAndNeverMarksADeath() {
-    // With no dev bundle this engine ignores playBattle, so it needs no synthetic fixture.
     try (ReplayEngine worker = new ReplayEngine(mock(ReplayEngine.Listener.class, (method, args) -> null))) {
       assertEquals(0, dev.command(new String[]{"BATTLE"}, client, worker, 0));
       assertEquals(1, revisions);
@@ -144,7 +143,6 @@ public class DevCaptureTest {
 
   @Test public void sceneResetInvalidatesThePreviousInventoryAndHp() throws Exception {
     var runtime = new KillCamRuntime();
-    // Simulate the installed hook independently of the marker guard tested above.
     var preview = KillCamRuntime.class.getDeclaredField("preview");
     preview.setAccessible(true);
     preview.set(runtime, dev);

@@ -18,7 +18,7 @@ import se.sandr.killcam.cache.definitions.ItemDefinition;
 import static org.junit.Assert.*;
 
 public class ReplayLootTest {
-  private static final int CENTER = 20 * 41 + 20;
+  private static final int CENTER = ReplayLoot.RADIUS * (ReplayLoot.SIDE + 1);
 
   private static <T> T stub(Class<T> type, Map<String, Object> values) {
     return type.cast(Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type},
@@ -26,6 +26,37 @@ public class ReplayLootTest {
   }
 
   private static TileItem coins(int n) { return stub(TileItem.class,Map.of("getId",995,"getQuantity",n)); }
+
+  @Test public void lootOutsideTheRecordingCannotDisplaceItemsInsideTheSquare() throws Exception {
+    var capture = new ReplayLootCapture();
+    var layer = stub(ItemLayer.class, Map.of());
+    var tile = stub(Tile.class, Map.of("getItemLayer", layer, "getGroundItems", List.of(coins(2))));
+    var tiles = new Tile[1][104][104];
+    for (var row : tiles[0]) java.util.Arrays.fill(row, tile);
+    var scene = stub(Scene.class, Map.of("getTiles", tiles));
+    var view = stub(WorldView.class, Map.of("getScene", scene, "getBaseX", 3168, "getBaseY", 3168));
+    var sample = capture.sample(view, 0, 3232, 3232);
+    assertEquals(ReplayLoot.MAX, sample.size());
+    assertSame(sample, capture.sample(view, 0, 3232, 3232));
+    var clip = ReplayFixture.clip(243);
+    clip.origin = new ReplayClip.Location(0, 0, 3232, 3232, null);
+    clip.rich = clip.localMotion = true;
+    new ReplayLoot.Recorder().observe(clip, 100, sample);
+    clip.loot.finish();
+    assertEquals(59 * 59, clip.loot.drops.size());
+    var wire = ReplaySceneTransferTest.upload(clip, true, true);
+    var remote = RealViewPacket.forUpload(wire, true, true).publicClip();
+    assertEquals(59 * 59, remote.loot.drops.size());
+    var seen = new java.util.BitSet();
+    for (var drop : remote.loot.drops) {
+      assertEquals(2, drop.amount);
+      seen.set(drop.tile);
+    }
+    assertEquals(3481, seen.nextClearBit(0));
+    var moved = capture.sample(view, 0, 3200, 3200);
+    assertTrue(moved.stream().anyMatch(p -> p.x == 3171 && p.y == 3171));
+    assertFalse(moved.stream().anyMatch(p -> p.x == 3261 && p.y == 3261));
+  }
 
   @Test public void initialPileChangesAndRemovalOnlyReadDirtyTile() {
     var capture = new ReplayLootCapture();
@@ -108,7 +139,7 @@ public class ReplayLootTest {
     assertEquals(27985,drops.get(1).amount);
     assertTrue(drops.get(1).visible(10_000));
     assertEquals(4151,drops.get(2).id);
-    assertEquals(40,drops.get(3).tile);
+    assertEquals(40,drops.get(3).wireTile());
     assertFalse(drops.get(3).visible(12_000));
     assertTrue(drops.get(3).visible(11_999));
     assertTrue(drops.get(0).visible(9_999));
@@ -140,9 +171,9 @@ public class ReplayLootTest {
 
   @Test public void fullSceneCompressesAndKeepsWholePilesInSmallBudget() throws Exception {
     var clip = ReplayFixture.clip(243);
-    for (int i=0; i<ReplayLoot.SIDE*ReplayLoot.SIDE; i++) {
-      clip.loot.drops.add(new ReplayLoot.Drop(i,995,2147483655L,0,8001));
-      clip.loot.drops.add(new ReplayLoot.Drop(i,1,3,2000,14001));
+    for (int i=0; i<41*41; i++) {
+      clip.loot.drops.add(new ReplayLoot.Drop(ReplayLoot.sceneTile(i),995,2147483655L,0,8001));
+      clip.loot.drops.add(new ReplayLoot.Drop(ReplayLoot.sceneTile(i),1,3,2000,14001));
     }
     clip.loot.finish();
     int full = 41*41*2;
@@ -158,6 +189,21 @@ public class ReplayLootTest {
       if (limit == 500) assertTrue(copy.drops.size()<full);
       System.out.println("Ground track limit="+limit+" bytes="+data.length+" included="+copy.drops.size()+"/"+full);
     }
+  }
+
+  @Test public void rightClickAtTheOuterEdgeDoesNotWrapIntoTheNextRow() {
+    var targets = new ReplayTargets();
+    int tile = ReplayLoot.SIDE * 12;
+    var drop = new ReplayLoot.Drop(tile, 995, 1, 0, 1000);
+    targets.loot.add(new ReplayLootView.Item(drop, "Coins", 995), tile, 30, 30);
+    targets.actor(-1, "Bird", 12.5f, .5f);
+    targets.pixels[100 * targets.width + 100] = targets.current;
+    targets.actor(-1, "Owl", 11.5f, ReplayLoot.SIDE + .5f);
+    targets.pixels[100 * targets.width + 200] = targets.current;
+    var on = targets.menu(100, 100, targets.width, targets.height, null, 0, null);
+    var off = targets.menu(200, 100, targets.width, targets.height, null, 0, null);
+    assertTrue(on.rows.stream().anyMatch(row -> row.target.contains("Coins")));
+    assertFalse(off.rows.stream().anyMatch(row -> row.target.contains("Coins")));
   }
 
   @Test public void busyFrameKeepsExamineForItemsThatDoNotFitAsLabels() {
@@ -191,7 +237,7 @@ public class ReplayLootTest {
   }
 
   @Test public void cacheUsesQuantityVariantAndLabelsFollowPaintedFrame() throws Exception {
-    ItemDefinition coins = new ItemDefinition(995);
+    ItemDefinition coins = new ItemDefinition();
     coins.countCo = new int[] {2,3,4,5,25,100,250,1000,10000,0};
     coins.countObj = new int[] {996,997,998,999,1000,1001,1002,1003,1004,0};
     assertEquals(995,SceneModels.pileVariant(995,1,coins));
@@ -210,7 +256,7 @@ public class ReplayLootTest {
       var g = canvas.createGraphics();
       raster.targets.loot.paint(g,596,336);
       g.dispose();
-      var p = raster.project(20.5f*128,20.5f*128,2);
+      var p = raster.project((ReplayGround.RADIUS + .5f)*128,(ReplayGround.RADIUS + .5f)*128,2);
       int x = Math.round(p[0]*596/708), y = Math.round(p[1]*336/408);
       ReplayMenu menu = raster.targets.menu(x,y-10,596,336,null,0,null);
       if (t==12100) {

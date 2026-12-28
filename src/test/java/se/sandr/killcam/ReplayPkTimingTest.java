@@ -6,7 +6,6 @@ import java.io.IOException;
 import java.util.Arrays;
 import org.junit.Test;
 
-/** The attacker's client owns the whole timeline. A message confirms the kill, never a hitsplat. */
 public class ReplayPkTimingTest {
   private static final int DEATH = ReplayFixture.DEATH;
   private static final int TARGET = 25;
@@ -77,7 +76,8 @@ public class ReplayPkTimingTest {
     assertEquals(90,clip.levels.at(10_100).current(0));
     var shot = clip.crowd.shots.get(0);
     assertEquals(target, shot.target);
-    assertEquals(600,new ReplayImpacts(clip).duration(shot,shot.time,shot.duration));
+    assertEquals(600, FlightFixture.aligned(clip, ReplayFlightIndex.Event.crowd(clip, shot,
+        ReplayFlightIndex.Kind.RECORDED)).playDuration());
   }
 
   @Test public void delayedAnnouncementKeepsEarlyCombatAndCorrectHitRecipients() throws Exception {
@@ -198,7 +198,7 @@ public class ReplayPkTimingTest {
       int pos=((int)xy[1]-9)*ReplayRaster.WIDTH+(int)xy[0];
       assertEquals(style.color,raster.rgb[pos-1]);
       assertEquals(style.color,raster.rgb[pos]);
-      assertEquals(3,pixels); // "37" on the opponent, "3" from the separate incoming "13" on us.
+      assertEquals(3,pixels);
     }
   }
 }

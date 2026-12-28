@@ -19,7 +19,6 @@ import net.runelite.client.util.ReflectUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** Watches the local build pointer in a development client. */
 @PluginDescriptor(name = "HCW Kill Cam reload", hidden = true, developerPlugin = true)
 public final class DevReloadPlugin extends Plugin {
   private static final Logger LOG = LoggerFactory.getLogger(DevReloadPlugin.class);
@@ -96,7 +95,6 @@ public final class DevReloadPlugin extends Plugin {
       List<Plugin> loaded = plugins.loadPlugins(List.of(type), null);
       if (loaded.size() != 1) throw new IllegalStateException("Could not instantiate HCW Kill Cam");
       next = loaded.get(0);
-      // Resolve the dev hooks from this build, never from the launcher or production JAR.
       if (nextLoader.findResource("se/sandr/killcam/DevCapture.class") != null)
         nextLoader.loadClass("se.sandr.killcam.DevCapture").getMethod("attach", Plugin.class).invoke(null, next);
       if (wasRunning) plugins.stopPlugin(active);

@@ -3,7 +3,6 @@ package se.sandr.killcam;
 import net.runelite.api.gameval.NpcID;
 import net.runelite.api.gameval.ObjectID;
 
-/** Olm's attack targets are NPCs. The visible models and animation frames live on scene objects. */
 enum ReplayOlm {
   HEAD(NpcID.OLM_HEAD, "Great Olm"),
   LEFT(NpcID.OLM_HAND_LEFT, "Great Olm (Left claw)"),
@@ -25,7 +24,7 @@ enum ReplayOlm {
       case ObjectID.OLM_HAND_LEFT: return LEFT;
       case ObjectID.OLM_HAND_RIGHT_SPAWNING:
       case ObjectID.OLM_HAND_RIGHT: return RIGHT;
-      default: return null; // Includes the empty caves on the opposite wall.
+      default: return null;
     }
   }
 

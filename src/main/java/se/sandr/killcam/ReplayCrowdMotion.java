@@ -6,7 +6,6 @@ import static se.sandr.killcam.ReplayMotion.angle;
 import static se.sandr.killcam.ReplayMotion.clamp;
 import static se.sandr.killcam.ReplayMotion.mix;
 
-/** Reconstruct tile crossings once, then use the same path for models and homing shots. */
 final class ReplayCrowdMotion {
   final Sample[][] frames;
   private final byte[][] slots;
@@ -17,22 +16,27 @@ final class ReplayCrowdMotion {
     Frame previous = null;
     for (int i = 0; i < frames.length; i++) {
       Frame frame = clip.crowd.frames.get(i);
-      if (previous != null && (frame.time <= previous.time || frame.time - previous.time > 600
+      if (previous != null && (frame.time <= previous.time || frame.time - previous.time > ReplayMotion.MAX_OBSERVED_GAP
           || clip.sceneAt(frame.time) != clip.sceneAt(previous.time))) previous = null;
       frames[i] = new Sample[frame.members.length];
-      // Dense replays normally have compact actor keys. Never size this table by an external key.
       if (frame.members.length > 2 * ReplayCrowd.STANDARD_PER_TYPE) slots[i] = new byte[128];
       for (int j = 0; j < frame.members.length; j++) {
         Member member = frame.members[j];
         if (slots[i] != null && member.key >= 0 && member.key < slots[i].length)
           slots[i][member.key] = (byte) (j + 1);
         int prior = previous == null ? -1 : memberIndex(i - 1, previous, member.key);
+        int pose = prior;
         if (prior >= 0) {
           var other = previous.members[prior];
-          if (member.model != other.model || Math.abs(member.actor.x - other.actor.x) > 2
-              || Math.abs(member.actor.y - other.actor.y) > 2) prior = -1;
+          if (member.model != other.model) {
+            pose = -1;
+            if (member.model >= 0 || other.model >= 0) prior = -1;
+          }
+          if (!ReplayTween.nearby(member.actor, other.actor)
+              || member.actor.motion != null && other.actor.motion != null
+                  && !ReplayMotion.reachable(other.actor, member.actor, frame.time - previous.time)) prior = pose = -1;
         }
-        frames[i][j] = new Sample(frame.time, member, prior, prior < 0 ? null : frames[i - 1][prior]);
+        frames[i][j] = new Sample(frame.time, member, pose, prior < 0 ? null : frames[i - 1][prior]);
       }
       previous = frame;
     }
@@ -77,8 +81,7 @@ final class ReplayCrowdMotion {
     private float coordinate(int now, boolean horizontal) {
       if (Float.isNaN(fineX)) return tile.coordinate(now, horizontal);
       float pos = horizontal ? fineX : fineY;
-      if (next == null || Float.isNaN(next.fineX) || next.time - time > 300
-          || Math.abs(next.fineX - fineX) > 1.5f || Math.abs(next.fineY - fineY) > 1.5f) return pos;
+      if (next == null || Float.isNaN(next.fineX)) return pos;
       float t = clamp((now - time) / (float)(next.time - time), 0, 1);
       return mix(pos, horizontal ? next.fineX : next.fineY, t);
     }
@@ -101,8 +104,6 @@ final class ReplayCrowdMotion {
       if (previous != null) previous.next = this;
     }
 
-    // Center a short run of equal tile readings. Extend each side by at most
-    // one observation, so a long stationary interval stays stationary.
     int edge() { return Math.min(ReplayCrowd.SAMPLE_MS, (end - start) / 2); }
 
     float coordinate(int now, boolean horizontal) {

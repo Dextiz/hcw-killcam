@@ -27,7 +27,6 @@ package se.sandr.killcam.cache.definitions;
 
 import lombok.Getter;
 
-// RuneLite's NPCComposition supplies the other model attributes.
 public final class NpcDefinition
 {
     @Getter public int standingAnimation = -1;

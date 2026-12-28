@@ -134,7 +134,7 @@ public class Replay12Test {
     var received = new java.util.concurrent.LinkedBlockingQueue<RecentDeaths.Death>();
     var frame = new java.util.concurrent.CountDownLatch(1);
     var opened = new AtomicReference<ReplayClip>();
-    var listener = new ReplayEngine.Listener() {
+    var listener = new PackedFrames.Listener() {
       public void newDeath(RecentDeaths.Death entry) { received.offer(entry); }
       public void open(int id,ReplayClip clip,boolean cached) { opened.set(clip); }
       public void loadAssets(ReplayEngine.Assets assets,CacheRequest request,ReplayClip clip) {

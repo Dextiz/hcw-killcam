@@ -32,9 +32,9 @@ import se.sandr.killcam.cache.io.InputStream;
 @Slf4j
 public class ItemLoader
 {
-	public ItemDefinition load(int id, byte[] bytes)
+	public ItemDefinition load(byte[] bytes)
 	{
-		ItemDefinition def = new ItemDefinition(id);
+		ItemDefinition def = new ItemDefinition();
 		InputStream in = new InputStream(bytes);
 		for (int op; (op = in.readUnsignedByte()) != 0;)
 		{
@@ -78,11 +78,7 @@ public class ItemLoader
 			case 40: case 41:
 				int count = in.readUnsignedByte();
 				short[] from = new short[count], to = new short[count];
-				for (int i = 0; i < count; i++)
-				{
-					from[i] = in.readShort();
-					to[i] = in.readShort();
-				}
+				in.readPairs(from, to);
 				if (op == 40)
 				{
 					def.colorFind = from;
@@ -100,7 +96,7 @@ public class ItemLoader
 			case 113: def.ambient = in.readByte(); break;
 			case 114: def.contrast = in.readByte(); break;
 
-			// Consume unused properties without retaining their values.
+
 			case 11: case 15: case 16: case 65: case 160: case 251:
 				break;
 			case 13: case 14: case 27: case 42: case 115:

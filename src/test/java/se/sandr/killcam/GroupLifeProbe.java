@@ -14,7 +14,6 @@ import net.runelite.api.gameval.VarbitID;
 import net.runelite.api.vars.AccountType;
 import net.runelite.client.eventbus.Subscribe;
 
-/** Opt-in observer for the local test launcher only. Never confirms a death or reads chat. */
 final class GroupLifeProbe {
   private static final int[] BITS = {
       VarbitID.IRONMAN, VarbitID.IRONMAN_HARDCORE_DEAD, VarbitID.GIM_GROUPSIZE,
@@ -85,7 +84,6 @@ final class GroupLifeProbe {
     if (event.getGameState() != GameState.LOGGED_IN && event.getGameState() != GameState.LOADING) stop();
   }
 
-  // Server confirmation of a client prediction need not fire a second VarbitChanged.
   private void sample(String reason) {
     StringBuilder line = reason == null ? null : new StringBuilder(reason);
     for (int i = 0; i < BITS.length; i++) {

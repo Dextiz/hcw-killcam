@@ -13,7 +13,6 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
-/** Frozen synthetic files written by the Hub build at c876e17 using ReplayFixture, never user data. */
 public class ReplayUpgradeTest {
   private static final long NOW = 1797842400000L;
   private static final long YEAR_LATER = NOW + TimeUnit.DAYS.toMillis(365);
@@ -94,7 +93,6 @@ public class ReplayUpgradeTest {
     star(1, fixture("own-death.hcw"), "OHCW Demo\nPRIVATE\n1456");
     String expired = star(2, fixture("own-pk.hcw"), "PMega Hard");
     saved.joinSegment(expired + ".temporary").write(new byte[]{1});
-    // A nonempty directory makes deletion fail deterministically, even as administrator.
     var blocked = saved.joinSegment(expired + ".pk");
     blocked.createDirectories();
     blocked.joinSegment("busy").write(new byte[]{1});

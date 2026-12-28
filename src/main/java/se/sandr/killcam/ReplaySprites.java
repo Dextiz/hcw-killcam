@@ -2,6 +2,7 @@ package se.sandr.killcam;
 
 import java.util.HashSet;
 import java.util.Set;
+import lombok.RequiredArgsConstructor;
 import net.runelite.api.Client;
 import net.runelite.api.IndexDataBase;
 import net.runelite.api.SpritePixels;
@@ -10,22 +11,17 @@ import se.sandr.killcam.cache.IndexType;
 import se.sandr.killcam.cache.definitions.HitSplatDefinition;
 import se.sandr.killcam.cache.definitions.loaders.HitSplatLoader;
 
-/** Copies sprite and font pixels from RuneLite's cache for the replay renderer. */
+@RequiredArgsConstructor
 final class ReplaySprites {
-  // HitsplatID and FontID are constants in the RuneLite API source, stripped from runtime jars.
   static final int BLOCK_ME = 12, DAMAGE_ME = 16;
   private static final int PLAIN_11 = 494;
   private final Client client;
   private final ReplayEngine.Assets assets;
   private final Set<Integer> sent = new HashSet<>();
 
-  ReplaySprites(Client client, ReplayEngine.Assets assets) {
-    this.client = client;
-    this.assets = assets;
-  }
-
   static final class Style {
     int id, cycles, fade, dx, dy, baseline, color, font;
+    int ascent = 12;
     String format;
     int[] sprites;
   }
@@ -61,6 +57,9 @@ final class ReplaySprites {
     SpritePixels[] glyphs = client.getSprites(index, style.font, 0);
     IndexDataBase fonts = client.getIndex(IndexType.FONTS.getNumber());
     byte[] metrics = fonts == null ? null : fonts.loadData(style.font, 0);
+    if (metrics != null && metrics.length == 257 && (metrics[256] & 255) > 0 && (metrics[256] & 255) <= 32)
+      style.ascent = metrics[256] & 255;
+    else if (style.font == PLAIN_11) style.ascent = 10;
     if (glyphs != null) {
       String characters = "0123456789-" + style.format.replace("%1", "");
       for (int c : characters.chars().toArray()) {

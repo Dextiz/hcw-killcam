@@ -116,7 +116,10 @@ public class ReplaySnapshotTest {
     assertEquals(limit, bytes.length);
     var compact = ReplayCodec.decode(bytes);
     assertArrayEquals(clip.levels.at(10_000).levels, compact.levels.at(10_000).levels);
-    assertEquals(0, compact.levels.at(0).current(1));
+    assertNull(compact.levels.at(0));
+    assertNull(compact.displayLevels(compact.eventTime() - 1));
+    assertEquals(0, ReplayMenu.combat(compact.levels.at(0)));
+    assertEquals(0, compact.displayLevels(compact.eventTime()).current(1));
     assertEquals(43, ReplayStats.forClip(compact).rank);
     assertThrows(IOException.class, () -> details.wrap(inner, false, limit - 1));
     bytes[8] = 100;

@@ -30,13 +30,12 @@ import okhttp3.Request;
 import org.junit.Test;
 import static org.junit.Assert.*;
 
-/** Exercises relay decoding, the RuneLite chat menu callback and playback without network or a running game. */
 public class ChatClickTest {
   private final LinkedBlockingQueue<RecentDeaths.Death> links = new LinkedBlockingQueue<>();
   private final CountDownLatch frame = new CountDownLatch(1);
   private final AtomicReference<ReplayClip> opened = new AtomicReference<>();
   private final AtomicInteger notices = new AtomicInteger(), sounds = new AtomicInteger();
-  private final ReplayEngine.Listener listener = new ReplayEngine.Listener() {
+  private final ReplayEngine.Listener listener = new PackedFrames.Listener() {
     public void announcement(HcwNotice notice) { notices.incrementAndGet(); }
     public void newDeath(RecentDeaths.Death death) { links.offer(death); }
     public void loadAssets(ReplayEngine.Assets assets, CacheRequest request, ReplayClip clip) {
@@ -57,7 +56,6 @@ public class ChatClickTest {
     field.setAccessible(true);
     var worker = (ExecutorService)field.get(engine);
     worker.submit(() -> method.invoke(engine, event)).get(5, TimeUnit.SECONDS);
-    // Both audience checks run synchronously in this harness and enqueue their result on the worker.
     worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
   }
 
@@ -142,7 +140,6 @@ public class ChatClickTest {
       }
     });
     private Widget[] parts() {
-      // Game messages occupy 4*n, with 4*n+1 hidden. A player line has both a sender and a body.
       Widget[] cells = new Widget[8];
       cells[textSlot == 0 ? 5 : 4] = sender;
       cells[4 + textSlot] = message;
@@ -233,7 +230,6 @@ public class ChatClickTest {
         var notice = HcwNotice.parse("HCW Demo(975) was killed in Varlamore.", time);
         assertNotNull(notice);
         if (replayFirst) rows.ready(box.client, death);
-        // Announcement timestamps use wall time. The chat timer uses the client's monotonic clock.
         long start = KillCamRuntime.now();
         rows.announcement(box.client, notice, start);
         rows.expire(start + 21_000);

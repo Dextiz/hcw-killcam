@@ -128,7 +128,6 @@ public class DownloadedReplaysTest {
     final long downloadedAt = now.get();
     AtomicInteger requests = new AtomicInteger();
     byte[] bytes = ReplayCodec.encodeForRelay(ReplayFixture.clip(243), true);
-    // A late download must not extend local retention.
     var entry = new ReplayArchiveClient.Entry(42,
         downloadedAt - TimeUnit.DAYS.toMillis(6),
         "HCW Demo", 243, false, 0, -1);

@@ -3,11 +3,11 @@ package se.sandr.killcam;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
 import net.runelite.api.Client;
 import net.runelite.api.Model;
 import net.runelite.api.TextureProvider;
 
-/** Only the receiving client's game thread can request RuneLite cache assets and native poses. */
 final class AssetJob implements BooleanSupplier {
   private static final long SLICE_NANOS = 2_000_000L;
   private final Client client;
@@ -16,12 +16,16 @@ final class AssetJob implements BooleanSupplier {
   private final SceneModels models;
   private final ReplayLand[] maps;
   private final ReplaySprites sprites;
-  private final long deadline = System.nanoTime() + 18_000_000_000L;
+  private final LongSupplier clock;
+  private final long warmUntil, mapUntil, deadline;
   private boolean ready;
   private int warmMap, warmLook, warmPose;
-  private boolean missing;
+  private boolean missing, missingPlayer, playable;
   private final Set<Integer> crowdNpcs = new HashSet<>();
   private int index, mapIndex, pileIndex;
+  private int lowerMap, lowerPlane;
+  private ReplayLand lower;
+  private long lowerDeadline;
   private long pileDeadline;
   private final ReplayLootView.Item[] loot;
   private int hitsplatIndex, overheadIndex, effectIndex, propIndex;
@@ -31,57 +35,74 @@ final class AssetJob implements BooleanSupplier {
   private long effectDeadline, propDeadline;
 
   AssetJob(Client client, ReplayEngine.Assets assets, CacheRequest r) {
+    this(client, assets, r, System::nanoTime);
+  }
+
+  AssetJob(Client client, ReplayEngine.Assets assets, CacheRequest r, LongSupplier clock) {
+    this.clock = clock;
+    long started = clock.getAsLong();
+    warmUntil = started + 1_500_000_000L;
+    mapUntil = started + 4_000_000_000L;
+    deadline = started + 18_000_000_000L;
     this.client = client;
     this.assets = assets;
-    assets.loadingTerrain(true);
     request = r;
     loot = new ReplayLootView.Item[r.loot.size()];
     models = new SceneModels(client);
     maps = new ReplayLand[r.maps.length];
     for (int i = 0; i < maps.length; i++) maps[i] = new ReplayLand(models, r.maps[i], assets, i);
+    assets.preparingTerrain(maps);
     sprites = new ReplaySprites(client, assets);
   }
 
   public boolean getAsBoolean() {
     if (!assets.active()) return true;
-    if (!assets.canLoad() || client.getRevision() != request.revision || System.nanoTime() > deadline) {
+    long now = clock.getAsLong();
+    if (!assets.canLoad() || client.getRevision() != request.revision || now > deadline) {
       return finish();
     }
-    if (System.nanoTime() < next) return false;
+    if (now < next) return false;
     try {
       long slice = System.nanoTime() + SLICE_NANOS;
       if (!ready) {
-        // Resume at the next item on the next client tick. Only a cache miss needs a new pass.
-        while (warmMap < maps.length) {
-          if (!assets.canLoad()) return finish();
-          ReplayLand.Progress progress = maps[warmMap].prepare(slice);
-          if (progress == ReplayLand.Progress.YIELD) return false;
-          if (progress == ReplayLand.Progress.WAIT) missing = true;
-          warmMap++;
-          if (System.nanoTime() >= slice) return false;
-        }
         while (warmLook < request.looks.length) {
           if (!assets.canLoad()) return finish();
-          if (models.player(request.looks[warmLook++]) == null) missing = true;
+          if (models.player(request.looks[warmLook++]) == null && now < warmUntil) missing = true;
           if (System.nanoTime() >= slice) return false;
         }
         while (warmPose < request.poses.length) {
           if (!assets.canLoad()) return finish();
           CacheRequest.Pose p = request.poses[warmPose++];
           if (p.id >= ReplayScene.CROWD_MESH_START) {
-            if (p.npc >= 0 && crowdNpcs.add(p.npc) && models.npc(p.npc) == null) missing = true;
+            if (p.npc >= 0 && crowdNpcs.add(p.npc) && models.npc(p.npc) == null
+                && now < warmUntil) missing = true;
           } else {
             Model base = p.look >= 0 ? models.player(request.looks[p.look], p) : models.npc(p.npc);
-            if (base == null) missing = true;
-            else if (p.elapsed == p.confirmed && p.seq >= 0) models.warmPose(base, p);
+            if (base == null) {
+              if (p.look >= 0) missingPlayer = true;
+              if (now < warmUntil) missing = true;
+            } else {
+              if (p.look >= 0) playable = true;
+              if (p.elapsed == p.confirmed && p.seq >= 0) models.warmPose(base, p);
+            }
           }
           if (System.nanoTime() >= slice) return false;
         }
-        if (missing) {
+        boolean waitingForPlayer = missingPlayer && !playable;
+        while (warmMap < maps.length) {
+          if (!assets.canLoad()) return finish();
+          long until = warmMap == 0 ? mapUntil : warmUntil;
+          ReplayLand.Progress progress = maps[warmMap].prepare(slice, now < until, waitingForPlayer);
+          if (progress == ReplayLand.Progress.YIELD) return false;
+          if (progress == ReplayLand.Progress.WAIT) missing = true;
+          warmMap++;
+          if (System.nanoTime() >= slice) return false;
+        }
+        if (missing || waitingForPlayer) {
           warmMap = warmLook = warmPose = 0;
-          missing = false;
+          missing = missingPlayer = false;
           crowdNpcs.clear();
-          next = System.nanoTime() + 150_000_000L;
+          next = now + 150_000_000L;
           return false;
         }
         while (mapIndex < maps.length) {
@@ -90,20 +111,20 @@ final class AssetJob implements BooleanSupplier {
           if (System.nanoTime() >= slice) return false;
         }
         ready = true;
-        assets.loadingTerrain(false);
-        spriteDeadline = System.nanoTime() + 3_000_000_000L;
-        next = System.nanoTime() + 300_000_000L;
+        assets.terrainReady();
+        spriteDeadline = Math.min(now + 3_000_000_000L, deadline - 500_000_000L);
+        next = Math.min(now + 300_000_000L, spriteDeadline);
         return false;
       }
       while (hitsplatIndex < request.hitsplats.length) {
-        if (!sprites.hitsplat(request.hitsplats[hitsplatIndex], System.nanoTime() < spriteDeadline))
+        if (!sprites.hitsplat(request.hitsplats[hitsplatIndex], now < spriteDeadline))
           return false;
         hitsplatIndex++;
         if (System.nanoTime() >= slice) return false;
       }
       while (overheadIndex < request.overhead_sprites.length) {
         int[] icon = request.overhead_sprites[overheadIndex];
-        if (!sprites.overhead(icon[0], icon[1], System.nanoTime() < spriteDeadline)) return false;
+        if (!sprites.overhead(icon[0], icon[1], now < spriteDeadline)) return false;
         overheadIndex++;
         if (System.nanoTime() >= slice) return false;
       }
@@ -111,13 +132,12 @@ final class AssetJob implements BooleanSupplier {
         if (!assets.canLoad()) return finish();
         if (!modelQueue.advance() || System.nanoTime() >= slice) return false;
       }
-      // Resolve ground models last. An unavailable item must not hold up the actual fight.
-      if (pileDeadline == 0) pileDeadline = System.nanoTime() + 400_000_000L;
+      if (pileDeadline == 0) pileDeadline = now + 400_000_000L;
       while (pileIndex < loot.length) {
         if (!assets.canLoad()) return finish();
         ReplayLoot.Drop drop = request.loot.get(pileIndex);
         try {
-          loot[pileIndex] = models.pile(assets, drop, System.nanoTime() < pileDeadline);
+          loot[pileIndex] = models.pile(assets, drop, now < pileDeadline);
         } catch (RuntimeException missingItem) {
           loot[pileIndex] = new ReplayLootView.Item(drop, null, drop.id);
         }
@@ -125,6 +145,7 @@ final class AssetJob implements BooleanSupplier {
         pileIndex++;
         if (System.nanoTime() >= slice) return false;
       }
+      if (!loadLowerPlanes(slice)) return false;
     } catch (OutOfMemoryError exhausted) {
       assets.exhausted();
       return true;
@@ -133,6 +154,43 @@ final class AssetJob implements BooleanSupplier {
           .warn("Could not read local cache assets", e);
     }
     return finish();
+  }
+
+  private boolean loadLowerPlanes(long slice) {
+    while (lowerMap < maps.length) {
+      ReplayLand map = maps[lowerMap];
+      if (lowerPlane >= map.request.lowerPlanes) {
+        lowerMap++;
+        lowerPlane = 0;
+        continue;
+      }
+      if (!map.request.hasLowerPlane(lowerPlane)) {
+        lowerPlane++;
+        continue;
+      }
+      if (lower == null) {
+        if (assets.hasPendingAssets()) return false;
+        lower = map.lower(lowerPlane);
+        if (!assets.reserveBackground(lower.cells, 0)) return true;
+      }
+      if (lowerDeadline == 0) lowerDeadline = clock.getAsLong() + 400_000_000L;
+      boolean retry = clock.getAsLong() < lowerDeadline;
+      ReplayLand.Progress progress = lower.prepareTiles(slice, retry);
+      if (progress == ReplayLand.Progress.READY) {
+        if (!assets.reserveBackground(lower.cells, lower.scenery.size())) lower.scenery.clear();
+        progress = lower.prepareScenery(slice, retry);
+      }
+      if (progress == ReplayLand.Progress.YIELD) return false;
+      if (progress == ReplayLand.Progress.WAIT) {
+        next = clock.getAsLong() + 50_000_000L;
+        return false;
+      }
+      if (!assets.land(lower.terrain())) return false;
+      lowerPlane++;
+      lower = null;
+      if (System.nanoTime() >= slice) return false;
+    }
+    return true;
   }
 
   private boolean finish() {
@@ -152,21 +210,20 @@ final class AssetJob implements BooleanSupplier {
 
   private boolean sendEffect() {
     if (effectIndex >= request.effects.length) return false;
-    if (effectDeadline == 0) effectDeadline = System.nanoTime() + 2_000_000_000L;
-    if (!models.sendEffect(assets, request.effects[effectIndex], System.nanoTime() < effectDeadline)) return false;
+    if (effectDeadline == 0) effectDeadline = clock.getAsLong() + 2_000_000_000L;
+    if (!models.sendEffect(assets, request.effects[effectIndex], clock.getAsLong() < effectDeadline)) return false;
     effectIndex++;
     return true;
   }
 
   private boolean sendProp() {
     if (propIndex >= request.props.length) return false;
-    if (propDeadline == 0) propDeadline = System.nanoTime() + 2_000_000_000L;
-    if (!models.sendProp(assets, request.props[propIndex], System.nanoTime() < propDeadline)) return false;
+    if (propDeadline == 0) propDeadline = clock.getAsLong() + 2_000_000_000L;
+    if (!models.sendProp(assets, request.props[propIndex], clock.getAsLong() < propDeadline)) return false;
     propIndex++;
     return true;
   }
 
-  /** Rotate across client ticks, so a long animation cannot consume the entire scene budget first. */
   static final class ModelQueue {
     private final BooleanSupplier[] groups;
     private int next;

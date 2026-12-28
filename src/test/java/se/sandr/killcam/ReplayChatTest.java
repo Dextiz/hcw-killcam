@@ -38,7 +38,7 @@ public class ReplayChatTest {
         if ("refreshChat".equals(m.getName())) return null;
         assertEquals("addChatMessage",m.getName());
         assertEquals(ChatMessageType.GAMEMESSAGE,a[0]);
-        assertEquals(false,a[4]); // Local display must not post a new game event.
+        assertEquals(false,a[4]);
         var node = new Node();
         node.id=log.size();
         node.value=(String)a[2];
@@ -46,6 +46,19 @@ public class ReplayChatTest {
         return node.node;
       });
   private final ReplayChat chat = new ReplayChat();
+
+  @Test public void twoOfflineDeathsCloseTogetherHaveSeparatePlayLinks() {
+    var first = entry(0, false);
+    var next = entry(8000, false);
+    first.pairedPreview = next.pairedPreview = true;
+    chat.ready(client, first);
+    chat.ready(client, first);
+    chat.ready(client, next);
+    assertEquals(2, log.size());
+    assertTrue(log.get(0).value.contains("HCW Test"));
+    assertEquals(first.id, chat.match(log.get(0).value, 1));
+    assertEquals(next.id, chat.match(log.get(1).value, 1));
+  }
 
   private static RecentDeaths.Death entry(long delay, boolean pk) {
     var clip = ReplayFixture.clip(243);
@@ -95,6 +108,7 @@ public class ReplayChatTest {
   @Test public void aStandaloneNoticeStaysUnchangedEvenAfterTheMatchingWindow() {
     chat.announcement(client, NOTICE, 0);
     String original = log.get(0).value;
+    assertEquals("<col=803400>[HCW] " + LINE + "</col>", original);
     for (long time : new long[]{20_000, 89_999, 90_000, 90_001, 600_000}) {
       chat.expire(time);
       assertEquals(1, log.size());

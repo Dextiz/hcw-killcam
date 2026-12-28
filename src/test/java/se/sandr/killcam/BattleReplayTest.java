@@ -147,7 +147,6 @@ public class BattleReplayTest {
     int number = 0;
     for (var frame : c.crowd.frames)
       for (var member : frame.members) member.actor.frame = number++;
-    // A different NPC appears after the initial burst of unique poses.
     var last = c.crowd.frames.get(c.crowd.frames.size()-1).members;
     last[99] = new ReplayCrowd.Member(last[99].key, 71, last[99].actor);
     var scene = new ReplayScene(c);

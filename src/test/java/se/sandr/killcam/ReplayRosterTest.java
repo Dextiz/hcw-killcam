@@ -90,7 +90,6 @@ public class ReplayRosterTest {
     assertEquals(capture.key(players.get(199)), selected[1].key);
     for (int i = 0; i < 17; i++) assertEquals(capture.key(players.get(i * 12)), selected[i + 2].key);
     assertEquals(-1, capture.key(players.get(11)));
-    // One world position per candidate plus validation and pose for the selected players.
     assertTrue("Location reads: " + reads, reads.get() <= players.size() + 2 * selected.length);
     var effects = capture.sample(local,null,1100,500);
     for (var entry : effects) {
@@ -118,7 +117,6 @@ public class ReplayRosterTest {
     assertEquals("Demo 199",full[51].localLabel);
     assertEquals(100,java.util.Arrays.stream(full).mapToInt(a->a.key).distinct().count());
     assertEquals(50,java.util.Arrays.stream(full).filter(a->a.npc>=0).count());
-    // A volley from an already tracked attacker must not force another 280-actor scan.
     int before = reads.get();
     var projectile = stub(net.runelite.api.Projectile.class, method -> {
       switch(method) {
@@ -241,11 +239,68 @@ public class ReplayRosterTest {
         }
       });
       var actor = KillCamRuntime.ActorData.from(player, true);
-      int[] chunks = KillCamRuntime.chunks(player, actor);
+      var sample = new KillCamRuntime.Sample();
+      sample.state.actor = actor;
+      sample.plane = player.getWorldLocation().getPlane();
+      sample.captureInstance(player.getWorldView(), null);
+      int[] chunks = sample.chunks;
       assertEquals(12208 + step[0], actor.x);
       assertEquals(16184 + step[1], actor.y);
       assertEquals(templates[0][step[0] >> 3][step[1] >> 3], chunks[12]);
     }
+  }
+
+  @Test public void departedActorLosesItsKeyAndAppearanceButKeepsBoundedFightEvidence() {
+    List<Player> players = new ArrayList<>();
+    Player[] target = new Player[1];
+    WorldView view = stub(WorldView.class, method -> {
+      if (method.equals("players")) return stub(IndexedObjectSet.class, m -> players.iterator());
+      if (method.equals("npcs")) return stub(IndexedObjectSet.class, m -> List.of().iterator());
+      return null;
+    });
+    var tile = new WorldPoint(3200,3200,0);
+    var loc = new LocalPoint(128,128,0);
+    Player local = stub(Player.class, method -> {
+      if (method.equals("getWorldView")) return view;
+      if (method.equals("getWorldLocation")) return tile;
+      if (method.equals("getInteracting")) return target[0];
+      return null;
+    });
+    PlayerComposition look = stub(PlayerComposition.class, method -> {
+      if (method.equals("getEquipmentIds")) return new int[12];
+      if (method.equals("getColors")) return new int[5];
+      return null;
+    });
+    AtomicInteger names = new AtomicInteger();
+    target[0] = stub(Player.class, method -> {
+      switch (method) {
+        case "getWorldView": return view;
+        case "getWorldLocation": return tile;
+        case "getLocalLocation": return loc;
+        case "getPlayerComposition": return look;
+        case "getInteracting": return local;
+        case "getName": names.incrementAndGet(); return "Example";
+        default: return null;
+      }
+    });
+    var capture = new ReplayCrowdCapture();
+    players.add(target[0]);
+    var first = capture.sample(local,null,1000,500);
+    assertEquals(1,first.length);
+    int oldKey = first[0].key;
+    assertTrue(capture.recentlyFought(target[0],1000));
+    players.clear();
+    capture.rosterChanged(); capture.sampleChanged();
+    assertEquals(0,capture.sample(local,null,1200,510).length);
+    assertEquals(-1,capture.key(target[0]));
+    assertTrue(capture.recentlyFought(target[0],1200));
+    players.add(target[0]);
+    capture.rosterChanged(); capture.sampleChanged();
+    var returned = capture.sample(local,null,1400,520);
+    assertNotEquals(oldKey,returned[0].key);
+    assertEquals(oldKey,first[0].key);
+    assertEquals(2,names.get());
+    assertFalse(capture.recentlyFought(target[0],1400 + ReplayClip.BEFORE + 1));
   }
 
   private static <T> T stub(Class<T> type, Function<String, Object> get) {

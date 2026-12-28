@@ -77,6 +77,18 @@ public class ReplayMenuTest {
     assertThrows(java.io.IOException.class,()->ReplayCodec.decode(damaged));
   }
 
+  @Test public void normalizedSpacesKeepTheRecordedLevelWithoutReassigningIt() {
+    var names = new ReplayNames();
+    names.remember(25, "Blue\u00a0Moon", 113);
+    names.remember(26, "Red Moon");
+    names.remember(26, "Blue\u00a0Moon", 126);
+    assertEquals("Blue Moon", names.get(25));
+    assertEquals(113, names.combat(25));
+    assertEquals(0, names.combat(26));
+    names.remember(26, "Red\u00a0Moon", 103);
+    assertEquals(103, names.combat(26));
+  }
+
   @Test public void namesRejectInvalidLevelsAndCannotChangeOwners() {
     var names = new ReplayNames();
     names.remember(1,"Player",1);

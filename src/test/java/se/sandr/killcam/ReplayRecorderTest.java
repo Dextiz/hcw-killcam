@@ -11,7 +11,7 @@ public class ReplayRecorderTest {
     int cacheRevision = 244;
     var clips = new LinkedBlockingQueue<ReplayClip>();
     var frames = new LinkedBlockingQueue<byte[]>();
-    try (ReplayEngine engine = new ReplayEngine(new ReplayEngine.Listener() {
+    try (ReplayEngine engine = new ReplayEngine(new PackedFrames.Listener() {
       @Override public void loadAssets(ReplayEngine.Assets assets, CacheRequest request, ReplayClip clip) {
         ReplayFixture.loadPlayer(assets);
         assets.ready();

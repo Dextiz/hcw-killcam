@@ -1,10 +1,5 @@
 package se.sandr.killcam;
 
-/**
- * All mesh producers in a scene share one map, including the poses added for smoothing.
- * These keys are local to playback and never serialized. Negative keys are projectiles.
- * The first block holds primary poses and up to eight terrain maps.
- */
 enum ReplayMeshId {
   CROWD, FLOOR, OBJECT, KEYFRAME, LOOT, TORNADO, IMPACT, SPOT;
 

@@ -29,11 +29,10 @@ import se.sandr.killcam.cache.io.InputStream;
 
 public class SpotAnimLoader
 {
-	public SpotAnimDefinition load(int id, byte[] data)
+	public SpotAnimDefinition load(byte[] data)
 	{
 		InputStream in = new InputStream(data);
 		SpotAnimDefinition def = new SpotAnimDefinition();
-		def.id = id;
 		for (int op; (op = in.readUnsignedByte()) != 0;)
 		{
 			switch (op)
@@ -50,8 +49,8 @@ public class SpotAnimLoader
 				case 40:
 				case 41:
 					int count = in.readUnsignedByte();
-					if (op == 40) KitLoader.readPairs(in, def.recolorToFind = new short[count], def.recolorToReplace = new short[count]);
-					else KitLoader.readPairs(in, def.textureToFind = new short[count], def.textureToReplace = new short[count]);
+					if (op == 40) in.readPairs(def.recolorToFind = new short[count], def.recolorToReplace = new short[count]);
+					else in.readPairs(def.textureToFind = new short[count], def.textureToReplace = new short[count]);
 					break;
 				case 42: in.readShort(); break;
 			}

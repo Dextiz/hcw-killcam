@@ -2,7 +2,9 @@ package se.sandr.killcam;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
-import java.io.IOException;
+import java.math.BigDecimal;
+import java.math.MathContext;
+import java.math.RoundingMode;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -15,16 +17,12 @@ import net.runelite.client.callback.ClientThread;
 import net.runelite.client.game.ItemManager;
 import net.runelite.client.util.QuantityFormatter;
 import okhttp3.Call;
-import okhttp3.Callback;
-import okhttp3.CookieJar;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
-import okhttp3.Response;
-import okhttp3.ResponseBody;
 
-/** Values the last local bank seen in the replay's world mode. */
 final class LocalBankValue {
   private static final String UNKNOWN = "null";
+  private static final MathContext DISPLAY_PRECISION = new MathContext(3, RoundingMode.DOWN);
   private static final String HCW_PRICES = "https://hcw.sandr.se/api/prices";
   private static final int MAX_RESPONSE = 2_000_000;
   private final ClientThread game;
@@ -43,8 +41,7 @@ final class LocalBankValue {
     this.game = game;
     this.items = items;
     this.gson = gson;
-    this.http = http.newBuilder().cookieJar(CookieJar.NO_COOKIES)
-        .followRedirects(false).followSslRedirects(false).callTimeout(15, TimeUnit.SECONDS).build();
+    this.http = ReplayNetwork.timed(http, 15);
   }
 
   void remember(String player, ItemContainer container, boolean hcw, boolean online) {
@@ -94,7 +91,16 @@ final class LocalBankValue {
 
   static String label(Report report) {
     if (report == null) return UNKNOWN;
-    return (report.partial ? "~" : "") + QuantityFormatter.quantityToStackSize(report.gp);
+    return (report.partial ? "~" : "") + amount(report.gp);
+  }
+
+  private static String amount(long gp) {
+    if (gp < 1_000_000) return QuantityFormatter.quantityToStackSize(gp);
+    BigDecimal value = BigDecimal.valueOf(gp).round(DISPLAY_PRECISION).stripTrailingZeros();
+    if (gp < 1_000_000_000) return value.movePointLeft(6).toPlainString() + "M";
+    if (gp < 1_000_000_000_000L) return value.movePointLeft(9).toPlainString() + "B";
+    if (gp < 1_000_000_000_000_000L) return value.movePointLeft(12).toPlainString() + "T";
+    return value.toString();
   }
 
   void stop() {
@@ -115,26 +121,10 @@ final class LocalBankValue {
         .header("User-Agent", KillCamPlugin.NAME + " by SANDR (RuneLite HCW price estimate)")
         .header("Accept", "application/json").build();
     request = http.newCall(query);
-    request.enqueue(new Callback() {
-      @Override public void onFailure(Call call, IOException error) {
-        complete(call, null);
-      }
-
-      @Override public void onResponse(Call call, Response response) {
-        Map<Integer, Long> quotes = null;
-        try (Response received = response) {
-          ResponseBody body = received.body();
-          if (received.isSuccessful() && body != null && body.contentLength() <= MAX_RESPONSE
-              && !body.source().request(MAX_RESPONSE + 1L)) {
-            JsonObject data = gson.fromJson(body.charStream(), JsonObject.class).getAsJsonObject("data");
-            quotes = parsePrices(data);
-          }
-        } catch (IOException | RuntimeException error) {
-          // Keep the last successful price list on a failed refresh.
-        }
-        complete(call, quotes);
-      }
-    });
+    Call call = request;
+    ReplayNetwork.response(call, response -> ReplayNetwork.json(response, MAX_RESPONSE,
+        json -> parsePrices(gson.fromJson(json, JsonObject.class).getAsJsonObject("data"))))
+        .whenComplete((quotes, error) -> complete(call, quotes));
   }
 
   private void complete(Call call, Map<Integer, Long> quotes) {

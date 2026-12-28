@@ -49,7 +49,7 @@ public final class NpcLoader
                 case 13: def.standingAnimation = in.readUnsignedShort(); break;
                 case 14: case 17:
                     def.walkingAnimation = in.readUnsignedShort();
-                    if (op == 17) in.skip(6); // directional variants
+                    if (op == 17) in.skip(6);
                     break;
                 case 114: case 115:
                     def.runAnimation = in.readUnsignedShort();
@@ -59,16 +59,11 @@ public final class NpcLoader
                     int count = in.readUnsignedByte();
                     def.retextureToFind = new short[count];
                     def.retextureToReplace = new short[count];
-                    for (int i = 0; i < count; i++)
-                    {
-                        def.retextureToFind[i] = (short) in.readUnsignedShort();
-                        def.retextureToReplace[i] = (short) in.readUnsignedShort();
-                    }
+                    in.readPairs(def.retextureToFind, def.retextureToReplace);
                     break;
                 case 100: def.ambient = in.readByte(); break;
                 case 101: def.contrast = in.readByte(); break;
 
-                // Skip attributes supplied by the client or unused by playback.
                 case 1: case 60: in.skip(2 * in.readUnsignedByte()); break;
                 case 40: case 61: case 62: in.skip(4 * in.readUnsignedByte()); break;
                 case 2: case 30: case 31: case 32: case 33: case 34: in.readString(); break;
@@ -80,7 +75,7 @@ public final class NpcLoader
                     break;
                 case 93: case 99: case 107: case 109: case 111: case 122: case 123:
                 case 129: case 130: case 145: case 147:
-                    break; // flags
+                    break;
                 case 102:
                     if (!modernIcons)
                     {
@@ -94,7 +89,7 @@ public final class NpcLoader
                     }
                     break;
                 case 106: case 118:
-                    in.skip(op == 118 ? 6 : 4); // varbit, varp and optional fallback
+                    in.skip(op == 118 ? 6 : 4);
                     in.skip(2 * (1 + in.readUnsignedByte()));
                     break;
                 case 117: in.skip(8); break;
@@ -103,7 +98,6 @@ public final class NpcLoader
                     in.skipOp(op - 251);
                     break;
                 default:
-                    // SceneModels falls back to NPCComposition on unsupported cache formats.
                     throw new IllegalArgumentException("NPC " + id + " opcode " + op);
             }
         }

@@ -8,7 +8,6 @@ import se.sandr.killcam.ReplayEngine.Assets;
 import se.sandr.killcam.cache.definitions.*;
 import se.sandr.killcam.cache.definitions.loaders.*;
 
-/** Builds private, lit models from the viewer's cache. Called only on RuneLite's client thread. */
 final class SceneModels {
   private static final int HUMAN_READY = 808, HUMAN_WALK = 819, HUMAN_RUN = 824;
   private final Set<Integer> sentTextures = new HashSet<>();
@@ -35,14 +34,11 @@ final class SceneModels {
     Texture material = table != null && texture >= 0 && texture < table.length ? table[texture] : null;
     int direction = material == null ? 0 : material.getAnimationDirection();
     int speed = material == null ? 0 : material.getAnimationSpeed();
-    // Start animated materials from their original cache image, not the live client's
-    // current animation cycle. The same seek should show the same phase every time.
     int[] pixels = null;
     if (direction > 0 && speed > 0) {
       try {
         pixels = originalTexture(texture, direction, speed, provider.getBrightness());
       } catch (RuntimeException unavailable) {
-        // A missing archive or unsupported sprite can still be handled by the provider.
       }
     }
     if (pixels == null) pixels = provider.load(texture);
@@ -68,7 +64,6 @@ final class SceneModels {
     IndexDataBase index = client.getIndex(se.sandr.killcam.cache.IndexType.TEXTURES.getNumber());
     if (index == null) return null;
     byte[] definition = index.loadData(0, texture);
-    // Only the simple single-sprite format. Leave composite or unfamiliar entries to the provider.
     if (definition == null || definition.length != 7 || (definition[5] & 255) != direction
         || (definition[6] & 255) != speed) return null;
     int sprite = (definition[0] & 255) << 8 | (definition[1] & 255);
@@ -117,11 +112,16 @@ final class SceneModels {
 
   private final Set<Integer> sentPiles = new HashSet<>();
 
-  private ItemDefinition item(int id) {
-    return items.computeIfAbsent(id, k -> {
-      byte[] b = config(10, k);
-      return b == null ? null : new ItemLoader().load(k, b);
+  private <T> T definition(Map<Integer, T> cache, int group, int id,
+      java.util.function.BiFunction<Integer, byte[], T> read) {
+    return cache.computeIfAbsent(id, key -> {
+      byte[] bytes = config(group, key);
+      return bytes == null ? null : read.apply(key, bytes);
     });
+  }
+
+  private ItemDefinition item(int id) {
+    return definition(items, 10, id, (key, bytes) -> new ItemLoader().load(bytes));
   }
 
   static int pileVariant(int id, long amount, ItemDefinition base) {
@@ -219,13 +219,7 @@ final class SceneModels {
         }
       } else if (raw >= PlayerComposition.KIT_OFFSET) {
         int id = raw - PlayerComposition.KIT_OFFSET;
-        KitDefinition def =
-            kits.computeIfAbsent(
-                id,
-                k -> {
-                  byte[] b = config(3, k);
-                  return b == null ? null : new KitLoader().load(k, b);
-                });
+        KitDefinition def = definition(kits, 3, id, (key, bytes) -> new KitLoader().load(bytes));
         if (def == null) {
           ready = false;
           continue;
@@ -249,8 +243,6 @@ final class SceneModels {
   }
 
   Model player(Look look, Pose pose) {
-    // Older secondary actors have only the active sequence. Its hand overrides
-    // are still authoritative even when the action flag was not recorded.
     boolean legacy = !pose.observed && pose.id >= ReplayScene.CROWD_MESH_START;
     if ((!pose.action && !legacy) || pose.seq < 0 || look.morph >= 0) return player(look);
     Animation action = sequences.computeIfAbsent(pose.seq, client::loadAnimation);
@@ -266,6 +258,16 @@ final class SceneModels {
   Model npc(int id) {
     if (id < 0) return null;
     if (npcs.containsKey(id)) return npcs.get(id);
+    try {
+      return loadNpc(id);
+    } catch (RuntimeException invalid) {
+      npcs.put(id, null);
+      org.slf4j.LoggerFactory.getLogger(SceneModels.class).debug("Cannot load NPC {}", id, invalid);
+      return null;
+    }
+  }
+
+  private Model loadNpc(int id) {
     NPCComposition def = client.getNpcDefinition(id);
     if (def == null) return null;
     npcOptions.computeIfAbsent(id, key -> ReplayMenu.Npc.from(key, def));
@@ -284,28 +286,20 @@ final class SceneModels {
 
   private NpcDefinition definition(int id) {
     if (client.getIndexConfig() == null) return null;
-    return movement.computeIfAbsent(id, key -> {
-      byte[] raw = config(se.sandr.killcam.cache.ConfigType.NPC.getId(), key);
-      if (raw == null) return null;
+    return definition(movement, se.sandr.killcam.cache.ConfigType.NPC.getId(), id, (key, raw) -> {
       try {
-        // configureForRevision expects the archive revision, not the client build number.
+        // configureForRevision takes archive revision, not client build.
         NpcLoader loader = new NpcLoader();
         if (client.getRevision() < 210) loader.configureForRevision(0);
         return loader.load(key, raw);
       } catch (RuntimeException unsupported) {
-        // The API composition still provides the basic geometry and recolours.
         return null;
       }
     });
   }
 
   ObjectDefinition object(int id) {
-    return objects.computeIfAbsent(
-        id,
-        k -> {
-          byte[] b = config(6, k);
-          return b == null ? null : new ObjectLoader().load(k, b);
-        });
+    return definition(objects, 6, id, (key, bytes) -> new ObjectLoader().load(key, bytes));
   }
 
   int[] objectParts(ObjectDefinition def, int type) {
@@ -353,8 +347,6 @@ final class SceneModels {
   }
 
   void warmPose(Model base, Pose pose) {
-    // Maya tracks load a sequence as a unit. Legacy frames can reside in different
-    // archives, so still touch each of those before playback. Never retain a posed model.
     if (pose.observed && maya(pose.seq) && (pose.movement < 0 || maya(pose.movement))) {
       long key = ((long) pose.seq << 32) | (pose.movement & 0xFFFFFFFFL);
       if (!warmedTracks.add(key)) return;
@@ -395,8 +387,6 @@ final class SceneModels {
     int frame = Math.min(pose.frame, anim.getNumFrames() - 1);
     int[] lengths = anim.getFrameLengths();
     int frameMs = lengths != null && frame < lengths.length ? (lengths[frame] + 1) * 20 : 20;
-    // Repeated snapshots bound the phase. If the span exceeds a native keyframe,
-    // it may contain a loop, so restart the estimate from the latest observation.
     int elapsed = pose.confirmed >= frameMs ? pose.elapsed - pose.confirmed : pose.elapsed;
     AnimationController action = new AnimationController(client, anim).setFrame(frame);
     if (pose.hold) action.setOnFinished(a -> a.setFrame(-1));
@@ -428,13 +418,8 @@ final class SceneModels {
 
   boolean sendEffect(Assets assets, CacheRequest.Effect effect, boolean waitForCache) {
     int spot = effect.spot;
-    SpotAnimDefinition def =
-        effectDefinitions.computeIfAbsent(
-            spot,
-            id -> {
-              byte[] data = config(se.sandr.killcam.cache.ConfigType.SPOTANIM.getId(), id);
-              return data == null ? null : new SpotAnimLoader().load(id, data);
-            });
+    SpotAnimDefinition def = definition(effectDefinitions,
+        se.sandr.killcam.cache.ConfigType.SPOTANIM.getId(), spot, (key, bytes) -> new SpotAnimLoader().load(bytes));
     if (def == null) return !waitForCache;
     Model base =
         effects.computeIfAbsent(

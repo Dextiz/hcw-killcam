@@ -3,17 +3,18 @@ package se.sandr.killcam;
 import java.util.Locale;
 import net.runelite.api.vars.AccountType;
 
-/** Binds a loss to the local player, never to a change in a teammate's life counter alone. */
 final class IronLoss {
   private String owner;
   private int world, kind, before;
   private long lastHard = -1, marker = -1, personal = -1, changed = -1;
   private boolean downgrade;
+  private DeathLife life = DeathLife.AWAIT_ZERO;
+  private final DeathAck ack = new DeathAck();
   void reset() {
     owner = null;
     kind = 0;
-    lastHard = marker = personal = changed = -1;
-    downgrade = false;
+    lastHard = -1;
+    resetEvent();
   }
 
   void update(String name, int world, AccountType type, int lost, long now) {
@@ -51,6 +52,25 @@ final class IronLoss {
 
   void marked(long now) { if (marker < 0) marker = now; }
 
+  boolean nextDeath(String name, int world, int hp, long now) {
+    if (marker < 0 || !owner.equals(name) || this.world != world) return false;
+    if (hp == 0 && life == DeathLife.RECOVERED && now - marker > ReplayClip.AFTER
+        && (ack.failed() || evidence(now) < 0)) {
+      marker = -1;
+      life = DeathLife.AWAIT_ZERO;
+      ack.reset();
+      if (now - personal > 2000) personal = -1;
+      if (now - changed > 2000) changed = -1;
+      return true;
+    }
+    health(name, world, hp);
+    return false;
+  }
+
+  void health(String name, int world, int hp) {
+    if (marker >= 0 && owner.equals(name) && this.world == world) life = life.health(hp);
+  }
+
   void message(String line, long now) {
     if (kind != ReplayDetails.HCGIM || owner == null) return;
     String msg = line.toLowerCase(Locale.ROOT);
@@ -59,7 +79,16 @@ final class IronLoss {
         && msg.contains("life") && (msg.contains("group") || msg.contains("hardcore"))) personal = now;
   }
 
-  long ready(long now) {
+  void markerQueued(long time) { if (marker == time) ack.markerQueued(); }
+  void markerResult(long time, boolean ok) { if (marker == time) ack.markerResult(ok); }
+  void confirmQueued(long time) { if (marker == time) ack.confirmQueued(); }
+  void confirmResult(long time, boolean ok) {
+    if (marker == time && ack.confirmResult(ok)) confirmed();
+  }
+
+  long ready(long now) { return ack.ready() ? evidence(now) : -1; }
+
+  private long evidence(long now) {
     if (marker < 0 || now-marker > ReplayRecorder.CONFIRM_WINDOW) return -1;
     if (kind == ReplayDetails.HCIM && downgrade) return marker;
     if (kind == ReplayDetails.HCGIM && personal >= 0 && personal >= marker-2000
@@ -68,5 +97,10 @@ final class IronLoss {
   }
 
   void confirmed() { resetEvent(); }
-  private void resetEvent() { marker = changed = personal = -1; downgrade = false; }
+  private void resetEvent() {
+    marker = changed = personal = -1;
+    downgrade = false;
+    life = DeathLife.AWAIT_ZERO;
+    ack.reset();
+  }
 }

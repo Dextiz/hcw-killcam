@@ -9,9 +9,10 @@ import net.runelite.api.GameState;
 import net.runelite.api.Player;
 import net.runelite.client.plugins.Plugin;
 
-/** Installed by the reload launcher only, inside the child plugin class loader. */
 public final class DevCapture extends KillCamRuntime.Preview {
   private ReplayItems previous;
+
+  @Override ReplayEngine.LocalPair localPair() { return DevPair.configured(); }
 
   public static void attach(Plugin plugin) {
     ((KillCamPlugin) plugin).preview(new DevCapture());
@@ -41,7 +42,6 @@ public final class DevCapture extends KillCamRuntime.Preview {
   }
 
   @Override ReplayItems items(Client client, boolean death) {
-    // Preserve the last known inventory if the only death signal arrives during respawn.
     if (itemsChanged || death) {
       previous = KillCamRuntime.captureItems(client);
       itemsChanged = false;
@@ -55,8 +55,6 @@ public final class DevCapture extends KillCamRuntime.Preview {
     Player player = client.getLocalPlayer();
     String name = player == null ? null : player.getName();
     if (name != null && iron.source(name, client.getWorld(), now()) != 0) return;
-    // During LOADING the actor can already be gone. The worker can still mark the last
-    // ordinary-world frame from this login, before it processes any respawn samples.
     if (state == LOGGED_IN && name != null && player.getPlayerComposition() != null)
       mark.run();
     else worker.localDeath(now(), client.getWorld(), name);

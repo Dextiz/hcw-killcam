@@ -38,7 +38,6 @@ public class PkSpansTest {
       }
       main.sample(time, sample);
     }
-    // A second observation in this millisecond no longer has the victim in the roster.
     var announcement = ReplayFixture.pkSample(death + 1, 243);
     announcement.name = "Clip Tester";
     announcement.rich = true;

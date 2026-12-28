@@ -5,7 +5,6 @@ import java.nio.file.Path;
 import se.sandr.killcam.KillCamRuntime.ActorData;
 import se.sandr.killcam.KillCamRuntime.MotionData;
 
-/** Deterministic stress fixture. Only the dev jar receives the non-shareable recording. */
 public final class BattleFixture {
   static final int PLAYERS = 50, NPCS = 50, SHOTS = 140;
   private static final int X = 3238, Y = 3701;
@@ -97,7 +96,6 @@ public final class BattleFixture {
           s.crowdShot = new ReplayCrowd.Shot(0,SPELLS[from % 5],0,600,a.x,a.y,
               incoming ? X : b.x,incoming ? Y : b.y,label(incoming ? from : to),false)
               .tracking(incoming ? ReplayCrowd.Shot.LOCAL : to);
-          // Several projectiles can be observed on the same client tick.
           if ((shot+1)*ReplayClip.LENGTH/shots < t+interval) {
             var extra = ReplayFixture.sample(now,243);
             extra.name = s.name;

@@ -10,7 +10,6 @@ import java.util.UUID;
 import java.util.function.Consumer;
 import net.runelite.client.ui.FontManager;
 
-/** Transparent when idle. Pulses only on frames the game already draws. */
 final class ReplayCamera {
   private static final int SIZE = ReplayItemPanel.TAB_SIZE;
   private static final Color LAMP_OFF = new Color(0x563325);
@@ -41,6 +40,8 @@ final class ReplayCamera {
     area.setBounds(0,0,0,0);
   }
 
+  boolean enabled() { return enabled; }
+
   void enabled(boolean value) {
     enabled = value;
     if (!value) cancelPositioning();
@@ -57,7 +58,6 @@ final class ReplayCamera {
   boolean visible() { return visible(inbox.count()); }
   boolean contains(Point p) { return visible() && area.contains(p); }
 
-  // Decide on press so releasing Alt before the mouse can never play or dismiss a replay.
   void press(Point pointer, boolean alt) {
     pressed = inbox.first();
     grab = alt ? new Point(pointer.x - area.x, pointer.y - area.y) : null;
@@ -95,6 +95,11 @@ final class ReplayCamera {
   }
 
   void paint(Graphics2D g, Rectangle canvas, Rectangle replay, Point pointer) {
+    paint(g, canvas, replay, pointer, 0, Integer.MAX_VALUE, null);
+  }
+
+  void paint(Graphics2D g, Rectangle canvas, Rectangle replay, Point pointer, int headerEnd,
+      int controlsTop, Rectangle panel) {
     int width = canvas.width;
     int count = inbox.count();
     if (!visible(count)) { area.setBounds(0,0,0,0); return; }
@@ -102,16 +107,32 @@ final class ReplayCamera {
     int x = manual == null ? Math.max(6,width-276) : manual.x;
     int y = manual == null ? 12 : manual.y;
     if (manual == null && replay != null && replay.intersects(x,y,SIZE,SIZE)) {
-      x = Math.max(6,Math.min(width-SIZE-6,replay.x+replay.width-118));
+      int right = replay.x + replay.width;
+      x = Math.max(6, Math.min(width - SIZE - 6, right - 118));
       y = replay.y+5;
+      if (x < replay.x + headerEnd && x + SIZE > replay.x || 5 + SIZE > controlsTop
+          || panel != null && panel.intersects(x - replay.x, 5, SIZE, SIZE)) {
+        int gap = SIZE + 6;
+        int bottom = replay.y + replay.height;
+        if (replay.x >= SIZE) x = replay.x - gap;
+        else if (width - right >= SIZE) x = right + 6;
+        else if (canvas.height - bottom >= SIZE) y = bottom + 6;
+        else if (replay.y >= SIZE) y = replay.y - gap;
+        else if (36 + SIZE <= controlsTop
+            && (panel == null || !panel.intersects(replay.width - gap, 36, SIZE, SIZE))) {
+          x = right - gap;
+          y = replay.y + 36;
+        } else {
+          area.setBounds(0, 0, 0, 0);
+          return;
+        }
+      }
     }
-    // An undersized canvas only changes what is drawn, never the saved position.
     x = clamp(x,width);
     y = clamp(y,canvas.height);
     area.setBounds(x,y,SIZE,SIZE);
     boolean hover = pointer != null && area.contains(pointer);
     ReplayItemPanel.tab(g,area,ICON,grab != null || hover && pressed != null,hover,"");
-    // Placement alone never creates a notice. Light up only for actual unread replays.
     if (count == 0) g.setColor(LAMP_OFF);
     else {
       double phase = Math.cos((System.nanoTime()%2500000000L)*(2*Math.PI/2500000000L));

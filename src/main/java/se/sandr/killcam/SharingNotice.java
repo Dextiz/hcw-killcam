@@ -5,29 +5,26 @@ import javax.swing.*;
 import static javax.swing.JOptionPane.*;
 import net.runelite.client.util.LinkBrowser;
 
-/** No consent changes until the parent dialog's explicit action is chosen. */
 final class SharingNotice {
   private static final String GUIDE = "https://github.com/Dextiz/hcw-killcam#how-it-works";
-  private static final String INTRO = "<html><body style='width: 280px'>";
+  private static final String INTRO = "<html><body style='width: 312px'>";
   private static final String END = "</body></html>";
-  private static final String SERVER = "Our server sees your <b>IP</b>. RuneLite doesn’t run or verify it.";
+  private static final String SERVER = "RuneLite doesn’t verify our server, which sees your <b>IP</b>.";
 
   private SharingNotice() {}
 
   static String acceptanceKey(boolean live) {
-    // Neither the old replay-only agreement nor the local test can enable forwarding.
-    return live ? "replayAndHcwNotices120Accepted" : "localRecording120Accepted";
+    return live ? "sceneSharing300Accepted" : "localRecording200Accepted";
   }
 
-  // The dev and live clients can share a settings profile. A local opt-in must
-  // never reactivate a live agreement left over from an earlier session.
   static void recordChoice(boolean live, boolean accepted, java.util.function.BiConsumer<String, Boolean> save) {
+    save.accept("realViewAndHcwNotices200Accepted", false);
     save.accept(acceptanceKey(true), live && accepted);
     if (!live) save.accept(acceptanceKey(false), accepted);
   }
 
   static String[] choices(boolean initial, boolean live) {
-    String action = live ? "Accept sharing" : "Enable local test";
+    String action = live ? (initial ? "Accept sharing and start viewing" : "Accept sharing") : "Enable local test";
     return initial ? new String[]{action} : new String[]{action, "Cancel"};
   }
 
@@ -53,7 +50,6 @@ final class SharingNotice {
     return button;
   }
 
-  // Use the entire dialog width, including the space below the information icon.
   static final class Prompt {
     final JOptionPane pane;
     final JButton accept, cancel;
@@ -74,7 +70,8 @@ final class SharingNotice {
     static Prompt viewerOnly() {
       return new Prompt(new Object[]{INTRO
           + "<b>Watch replays without automatic uploads.</b><br>"
-          + "Your deaths and PKs stay on this device unless you choose Share. "
+          + "Watch both views. Your own 3D replays stay on this device unless you choose Share. "
+          + "Your cursor and clicks aren’t recorded. "
           + "No HCW announcements are forwarded.<br><br>" + SERVER + END},
           new String[]{"Viewer only", "Cancel"}, Style.VIEWER, INFORMATION_MESSAGE);
     }
@@ -115,22 +112,30 @@ final class SharingNotice {
 
   private static Object[] content(boolean initial, boolean live, ReleaseHighlights news) {
     String summary = live
-        ? "<b>Auto-share ONLY</b> your hardcore deaths and HCW kills.<br>"
-            + "Up to 14s of game data, no video. Public up to <b>7 days</b>.<br>"
-            + "May show stats, gear, inventory and bank estimate.<br><br>"
-            + "We relay <b>public HCW death notices</b>. No other chat.<br>"
-            + "Both may show names and locations.<br>"
+        ? "<b>Auto-share ONLY</b> your HC deaths and HCW kills.<br>"
+            + "14s maximum, no video. Public up to <b>7 days</b>.<br><br>"
+            + "<b>Real View</b> adds camera, HUD, cursor, clicks, actions and sound IDs. "
+            + "Paired recordings enable <b>Split Screen</b>. "
+            + "May show names, stats, location, terrain, gear, inventory and bank estimate.<br><br>"
+            + "We relay <b>public HCW death notices</b> with names and locations. No other chat.<br>"
             + SERVER
         : "<b>Local test</b> saves replays on this device. Nothing is uploaded. This does not enable live sharing.";
     if (initial && live) {
-      summary += "<br><br><b>Viewer only?</b> Close this and open <b>Recent Deaths</b>."
+      summary += "<br><br><b>Viewer only?</b> Open <b>Recent Deaths</b>."
           + "<br><i>But since you never die, this doesn’t matter… Right?</i>";
     }
 
-    JLabel more = new JLabel(INTRO + "<b>When</b> · Losing HCW or HCIM status, a confirmed HCGIM life loss "
+    JLabel more = new JLabel(INTRO + "<b>Real View</b> · We reconstruct your view from gameplay events and cached assets. "
+        + "This includes in-game cursor movement, clicks, menu actions, interface layout and sound effect IDs. "
+        + "If both players share an HCW kill, viewers can switch between PK Cam and Death Cam "
+        + "or watch both recordings in Split Screen. "
+        + "No screen, keystrokes, microphone or chat history.<br><br>"
+        + "<b>When</b> · Losing HCW or HCIM status, a confirmed HCGIM life loss "
         + "or an announced HCW PK. Up to 10 seconds before and 4 after.<br><br>"
         + "<b>Replay data</b> · Your name and the names of other combat participants, combat levels, skills, total level, game mode, items and "
-        + "quantities, including ground items. Auto-sharing requests boss KC and rank once. "
+        + "quantities, including visible ground items across 59 × 59 tiles. "
+        + "The surrounding 9 × 9 chunks can include all four planes, rotations, heights and bridges. "
+        + "Auto-sharing requests boss KC and rank once. "
         + "Our server also sees a random session ID.<br><br>"
         + "<b>HCW broadcasts</b> · Selected sharing clients relay the game's public death lines, "
         + "including other players' names, total levels, killers, damage and regions. "
@@ -138,10 +143,14 @@ final class SharingNotice {
         + "<b>Storage</b> · Downloads stay for up to 7 days. Your deaths and favorites stay until unstarred. "
         + "Other viewers can keep copies.<br><br>"
         + "<b>Viewer only NEVER</b> forwards announcements or uploads automatically. It saves your PKs locally too. "
-        + "You can confirm a one-time share without your bank estimate. "
+        + "Confirm a one-time 3D share without your bank estimate. "
         + "Switch modes in Settings &gt; Recording &amp; sharing." + END);
-    more.setBorder(BorderFactory.createEmptyBorder(8, 0, 0, 0));
-    more.setVisible(false);
+    more.setBorder(BorderFactory.createEmptyBorder(6, 6, 6, 6));
+    JScrollPane details = new JScrollPane(more, ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED,
+        ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
+    details.setPreferredSize(new Dimension(more.getPreferredSize().width + 24, 174));
+    details.getVerticalScrollBar().setUnitIncrement(16);
+    details.setVisible(false);
 
     JPanel links = new JPanel(new FlowLayout(FlowLayout.LEADING, 0, 0));
     links.setOpaque(false);
@@ -151,9 +160,9 @@ final class SharingNotice {
       expand.addActionListener(event -> {
         boolean open = expand.isSelected();
         if (news != null) news.setVisible(!open);
-        more.setVisible(open);
+        details.setVisible(open);
+        if (open) details.getVerticalScrollBar().setValue(0);
         expand.setText(open ? "Hide details" : "What's shared?");
-        // The option pane caches its message size. Recalculate before packing the dialog.
         for (Container parent = more.getParent(); parent != null && !(parent instanceof Window);
             parent = parent.getParent()) parent.invalidate();
         Window window = SwingUtilities.getWindowAncestor(links);
@@ -169,6 +178,6 @@ final class SharingNotice {
     learn.addActionListener(event -> LinkBrowser.browse(GUIDE));
     links.add(learn);
     String notice = INTRO + summary + END;
-    return news == null ? new Object[]{notice, links, more} : new Object[]{news, notice, links, more};
+    return news == null ? new Object[]{notice, links, details} : new Object[]{news, notice, links, details};
   }
 }

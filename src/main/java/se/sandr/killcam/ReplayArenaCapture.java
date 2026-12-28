@@ -1,6 +1,7 @@
 package se.sandr.killcam;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -14,7 +15,6 @@ import net.runelite.api.NPC;
 import net.runelite.api.Perspective;
 import net.runelite.api.Player;
 import net.runelite.api.Scene;
-import net.runelite.api.Tile;
 import net.runelite.api.TileObject;
 import net.runelite.api.WorldView;
 import net.runelite.api.coords.LocalPoint;
@@ -24,9 +24,8 @@ import se.sandr.killcam.ReplayArena.Impact;
 import se.sandr.killcam.ReplayArena.Snapshot;
 import se.sandr.killcam.ReplayArena.Tornado;
 
-/** Samples visible hazards and spot animations from the recording client. */
 final class ReplayArenaCapture {
-  private static final int RANGE = 16;
+  private static final int RANGE = ReplayGround.RADIUS;
   private Scene scene;
   private WorldPoint center;
   private boolean floorDirty = true;
@@ -56,7 +55,7 @@ final class ReplayArenaCapture {
     if (view == null || point == null || view.getScene() == null) return false;
     int plane = player.getWorldLocation().getPlane();
     WorldPoint position = WorldPoint.fromLocal(view, point.getX(), point.getY(), plane);
-    if (scene != view.getScene() || center == null || center.distanceTo(position) > 4 || floorDirty) {
+    if (scene != view.getScene() || !position.equals(center) || floorDirty) {
       scene = view.getScene();
       center = position;
       floor = readFloor(view, point, plane);
@@ -88,7 +87,8 @@ final class ReplayArenaCapture {
         if (effect.finished() || effect.getLevel() != plane || effect.getStartCycle() > cycle
             || effect.getId() < 0 || effect.getAnimationFrame() < 0) continue;
         LocalPoint local = effect.getLocation();
-        if (local == null || local.distanceTo(point) > RANGE * Perspective.LOCAL_TILE_SIZE) continue;
+        if (local == null || Math.abs(local.getSceneX() - point.getSceneX()) > RANGE
+            || Math.abs(local.getSceneY() - point.getSceneY()) > RANGE) continue;
         int height = Perspective.getTileHeight(client, local, plane) - effect.getZ();
         impacts.add(new Impact(effect.getId(), worldX(view, local), worldY(view, local), height,
             effect.getAnimationFrame()));
@@ -114,28 +114,27 @@ final class ReplayArenaCapture {
     }
   }
 
-  private static List<Floor> readFloor(WorldView view, LocalPoint position, int plane) {
-    Tile[][][] tiles = view.getScene().getTiles();
-    if (tiles == null || plane >= tiles.length || tiles[plane] == null) return List.of();
-    Tile[][] level = tiles[plane];
+  static List<Floor> readFloor(WorldView view, LocalPoint position, int plane) {
     Map<Integer, Floor> floor = new LinkedHashMap<>();
-    int sceneX = position.getSceneX(), sceneY = position.getSceneY();
-    for (int x = Math.max(0, sceneX - RANGE); x < level.length && x <= sceneX + RANGE; x++) {
-      for (int y = Math.max(0, sceneY - RANGE); y < level[x].length && y <= sceneY + RANGE; y++) {
-        Tile tile = level[x][y];
-        if (tile == null) continue;
-        GroundObject ground = tile.getGroundObject();
-        if (ground != null) putFloor(floor, ground, ground.getConfig());
-        GameObject[] objects = tile.getGameObjects();
-        if (objects == null) continue;
-        for (GameObject object : objects) if (object != null) putFloor(floor, object, object.getConfig());
-      }
-    }
-    return List.copyOf(floor.values());
+    int x = position.getSceneX(), y = position.getSceneY();
+    CaptureTiles.visit(CaptureTiles.level(view, plane), x - RANGE, y - RANGE,
+        x + RANGE, y + RANGE, ReplayGround.SIDE, null, (tx, ty, tile) -> {
+          if (tile == null) return;
+          GroundObject ground = tile.getGroundObject();
+          if (ground != null) putFloor(floor, ground, ground.getConfig());
+          GameObject[] objects = tile.getGameObjects();
+          if (objects != null) for (GameObject object : objects)
+            if (object != null) putFloor(floor, object, object.getConfig());
+        });
+    if (floor.size() <= ReplayArena.MAX_FLOORS) return List.copyOf(floor.values());
+    int wx = view.getBaseX() + x, wy = view.getBaseY() + y;
+    var closest = new ArrayList<>(floor.values());
+    closest.sort(Comparator.comparingInt(f -> (f.x - wx) * (f.x - wx) + (f.y - wy) * (f.y - wy)));
+    return List.copyOf(closest.subList(0, ReplayArena.MAX_FLOORS));
   }
 
   private static void putFloor(Map<Integer, Floor> floor, TileObject object, int config) {
-    if (!ReplayArena.dangerFloor(object.getId()) || floor.size() >= ReplayArena.MAX_FLOORS) return;
+    if (!ReplayArena.dangerFloor(object.getId())) return;
     WorldPoint position = object.getWorldLocation();
     if (position == null) return;
     int x = position.getX(), y = position.getY();

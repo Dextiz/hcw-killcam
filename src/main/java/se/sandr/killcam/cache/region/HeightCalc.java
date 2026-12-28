@@ -21,24 +21,18 @@
  */
 package se.sandr.killcam.cache.region;
 
-/**
- * @author Kyle Friz
- * @since Feb 20, 2016
- */
 public class HeightCalc
 {
 	private static final int JAGEX_CIRCULAR_ANGLE = 2048;
 	private static final double ANGULAR_RATIO = 360D / JAGEX_CIRCULAR_ANGLE;
 	private static final double JAGEX_RADIAN = Math.toRadians(ANGULAR_RATIO);
 
-	private static final int[] SIN = new int[JAGEX_CIRCULAR_ANGLE];
 	private static final int[] COS = new int[JAGEX_CIRCULAR_ANGLE];
 
 	static
 	{
 		for (int i = 0; i < JAGEX_CIRCULAR_ANGLE; i++)
 		{
-			SIN[i] = (int) (65536.0D * Math.sin((double) i * JAGEX_RADIAN));
 			COS[i] = (int) (65536.0D * Math.cos((double) i * JAGEX_RADIAN));
 		}
 	}

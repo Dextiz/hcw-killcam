@@ -129,7 +129,7 @@ public class ReplayObjectsTest {
     assertSame(initial, capture.sample(client, view, point, 0, world));
     assertEquals(2, reads.get());
 
-    model.set(dynamic); // no spawn or change event
+    model.set(dynamic);
     var both = capture.sample(client, view, point, 0, world);
     assertEquals(2, both.size());
     assertSame(initial.get(0), both.get(0));

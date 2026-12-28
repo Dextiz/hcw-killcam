@@ -94,7 +94,6 @@ public class ReplayItemsTest {
     byte[] before = movingFight(40), now = movingFight(20);
     var baseline = ReplayCodec.decode(before);
     var clip = ReplayCodec.decode(now);
-    // Both cadences already record the off-cycle hitsplat at 1500 ms (900 ms into the clip).
     assertNotNull(baseline.frames.get(baseline.frameAt(900)).state.hit);
     assertEquals(ReplayClip.BEFORE / 40 - 1, clip.frames.size() - baseline.frames.size());
     for (int t = 0; t <= ReplayClip.BEFORE; t += 20) {

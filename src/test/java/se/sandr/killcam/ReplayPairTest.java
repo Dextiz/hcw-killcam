@@ -1,0 +1,193 @@
+package se.sandr.killcam;
+
+import static org.junit.Assert.*;
+
+import java.util.UUID;
+import org.junit.Test;
+import se.sandr.killcam.RecentDeaths.Death;
+
+public class ReplayPairTest {
+  private static final DeathBroadcast.Death KILL =
+      new DeathBroadcast.Death("Mega Hard", "HCW Demo", "1700");
+
+  @Test public void bothReportsBeforeBroadcastHaveOnePrimaryAndKeepBothClips() {
+    var events = new ReplayAnnouncements<String>();
+    assertNull(events.receive("Mega_Hard", "Wrong", 0, "other"));
+    assertNull(events.receive("Mega_Hard", null, 1, "victim"));
+    assertNull(events.receive("Mega Hard", "HCW Demo", 2, "pk"));
+    var match = events.announce(KILL, 99, 3);
+    assertEquals("pk", match.replay);
+    assertEquals("victim", match.also);
+    assertNull(events.receive("Mega Hard", "HCW Demo", 4, "duplicate"));
+    assertNull(events.receive("Mega Hard", null, 5, "duplicate"));
+    assertNull(events.announce(KILL, 99, 6));
+  }
+
+  @Test public void eachRoleMatchesAtMostOnceInEitherOrder() {
+    for (boolean firstPk : new boolean[]{true, false}) {
+      var events = new ReplayAnnouncements<String>();
+      assertNull(events.announce(KILL, 100, 0));
+      for (boolean pk : new boolean[]{firstPk, !firstPk}) {
+        assertNull(events.receive("Mega Hard", "Other", 1, "unrelated"));
+        String killer = pk ? "hcw_demo" : null;
+        assertEquals("right", events.receive("Mega\u00a0Hard", killer, 2, "right").replay);
+        assertNull(events.receive("Mega Hard", killer, 3, "duplicate"));
+      }
+    }
+  }
+
+  @Test public void aLatePerspectiveCannotReuseAnExpiredOrUnnamedBroadcast() {
+    var events = new ReplayAnnouncements<String>();
+    events.announce(KILL, 100, 0);
+    assertNotNull(events.receive("Mega Hard", null, 100, "victim"));
+    assertNull(events.receive("Mega Hard", "HCW Demo", 90_000, "late"));
+    events.clear();
+    events.announce(new DeathBroadcast.Death("Mega Hard", null, "1700"), 101, 90_001);
+    assertNull(events.receive("Mega Hard", "HCW Demo", 90_002, "unverified"));
+  }
+
+  static ReplayClip recording(boolean pk) {
+    var clip = pk ? ReplayFixture.pkClip(243) : ReplayFixture.multiPvpClip(243);
+    clip.localMotion = clip.rich = true;
+    if (pk) {
+      clip.names.remember(25, "Mega Hard");
+    } else {
+      clip.name = "Mega_Hard";
+      clip.killer = "hcw demo";
+      clip.combatants.put(25, clip.killer);
+      clip.names.remember(25, "HCW Demo");
+    }
+    clip.pov = new PovTrack();
+    int[] eye = PovFixedTest.eye().clone();
+    eye[3] = pk ? 4096 : 12288;
+    clip.pov.rows(PovTrack.CAM).add(new PovTrack.Row(0, eye));
+    clip.pov.rows(PovTrack.SOUND).add(new PovTrack.Row(8000, new int[]{pk ? 11 : 22, 0, 0, -1}));
+    return clip;
+  }
+
+  static byte[] packet(ReplayClip clip) throws Exception {
+    var names = ReplayNames.fighters(clip);
+    var details = new ReplayDetails(clip, names);
+    byte[] base = ReplayCodec.encodeRich(clip, ReplayCodec.pvpFighters(clip),
+        ReplayCodec.LIMIT - names.bytes(), details);
+    byte[] named = details.wrap(names.share(base, ReplayCodec.LIMIT), true, ReplayCodec.LIMIT);
+    return RealViewPacket.encode(named, clip.pov, ReplayCodec.LIMIT);
+  }
+
+  static Death entry(ReplayClip clip, long at) throws Exception {
+    var packet = RealViewPacket.received(packet(clip));
+    return packet.entry(UUID.randomUUID(), ReplayArchiveClient.decodePublic(packet), at,
+        KillCamRuntime.now() + 60_000, true);
+  }
+
+  @Test public void matchesReciprocalPublicPerspectivesInEitherOrder() throws Exception {
+    var pk = entry(recording(true), 100_000);
+    var death = entry(recording(false), 100_900);
+    assertTrue(ReplayPair.matches(pk, death));
+    assertTrue(ReplayPair.matches(death, pk));
+    assertFalse(ReplayPair.matches(pk, pk));
+    assertFalse(ReplayPair.matches(death, death));
+    assertFalse(ReplayPair.matches(pk, entry(recording(false), 190_001)));
+    death.broadcastOpponent = "Other";
+    assertFalse(ReplayPair.matches(pk, death));
+  }
+
+  @Test public void rejectsWrongIdentitiesVersionsAndMissingCameras() throws Exception {
+    var pk = entry(recording(true), 100_000);
+    var death = recording(false);
+    death.name = "Another";
+    assertFalse(ReplayPair.matches(pk, entry(death, 100_001)));
+    death = recording(false);
+    death.revision++;
+    assertFalse(ReplayPair.matches(pk, entry(death, 100_001)));
+    death = recording(false);
+    death.pov = null;
+    assertFalse(ReplayPair.matches(pk, entry(death, 100_001)));
+    death = recording(false);
+    death.killer = null;
+    var unknown = entry(death, 100_001);
+    assertFalse(ReplayPair.matches(pk, unknown));
+    unknown.broadcastOpponent = "hcw_demo";
+    assertTrue(ReplayPair.matches(pk, unknown));
+    var other = recording(true);
+    other.name = "Another";
+    assertFalse(ReplayPair.matches(entry(other, 100_002), unknown));
+  }
+
+  @Test public void privateAndUnseenRecordingsAreNeverSelectableAsCompanions() throws Exception {
+    var pk = entry(recording(true), 100_000);
+    var clip = recording(false);
+    byte[] data = ReplayCodec.encodePrivate(clip);
+    var local = new Death(UUID.randomUUID(), clip, data, 100_001, Long.MAX_VALUE, true, true);
+    local.localPov = clip.pov.encode(data);
+    assertFalse(ReplayPair.matches(pk, local));
+    var hidden = entry(clip, 100_001);
+    hidden.visible = false;
+    assertFalse(ReplayPair.matches(pk, hidden));
+  }
+
+  @Test public void onlyFreshMatchingNoticesCanFillAMissingIdentityAndAConflictStaysBlocked() throws Exception {
+    var pk = entry(recording(true), 100_000);
+    var unknown = recording(false);
+    unknown.killer = null;
+    var packet = RealViewPacket.received(packet(unknown));
+    var clip = ReplayArchiveClient.decodePublic(packet);
+    var recent = new RecentDeaths();
+    var id = UUID.randomUUID();
+    var older = packet.entry(id, clip, 1000, 40_000, true);
+    older.confirmOpponent("HCW Demo");
+    recent.remember(older);
+    var copy = packet.entry(id, clip, 100_000, 40_000, true);
+    recent.applyNotice(copy, 10_000);
+    assertFalse(ReplayPair.matches(pk, copy));
+    var live = packet.entry(id, clip, 100_000, 40_000, true);
+    live.confirmOpponent("HCW Demo");
+    recent.remember(live);
+    recent.applyNotice(copy, 10_000);
+    assertTrue(ReplayPair.matches(pk, copy));
+    copy.confirmOpponent("Someone else");
+    recent.applyNotice(copy, 10_000);
+    assertFalse(ReplayPair.matches(pk, copy));
+    live.confirmOpponent(null);
+    assertFalse(ReplayPair.matches(pk, live));
+  }
+
+  @Test public void matchingNamesCannotJoinDistantEventsOrDifferentFloors() {
+    var pk = recording(true);
+    var death = recording(false);
+    var tile = pk.origin;
+    assertTrue(ReplayPair.sameScene(pk, death));
+    death.origin = new ReplayClip.Location(0, tile.plane, tile.x + 25, tile.y, null);
+    assertFalse(ReplayPair.sameScene(pk, death));
+    death.origin = new ReplayClip.Location(0, tile.plane + 1, tile.x, tile.y, null);
+    assertFalse(ReplayPair.sameScene(pk, death));
+  }
+
+  @Test public void requireTheSameRotatedRoomAfterShiftingToTheOtherPlayersChunk() {
+    var pk = recording(true);
+    var death = recording(false);
+    int[] a = new int[25], b = new int[25];
+    for (int i = 0; i < a.length; i++) {
+      int u = 400 + i / 5, v = 700 + i % 5;
+      a[i] = u << 14 | v << 3 | (i % 4) << 1;
+    }
+    for (int i = 0; i < b.length; i++) b[i] = i / 5 < 4 && i % 5 > 0 ? a[i + 4] : -1;
+    pk.origin = new ReplayClip.Location(0, 1, 3207, 3200, a);
+    death.origin = new ReplayClip.Location(0, 1, 3208, 3199, b);
+    assertTrue(ReplayPair.sameScene(pk, death));
+    assertTrue(ReplayPair.sameScene(death, pk));
+    for (int conflict : new int[]{2, 1 << 14, 1 << 24}) {
+      b[12] ^= conflict;
+      assertFalse(ReplayPair.sameScene(pk, death));
+      b[12] ^= conflict;
+    }
+    death.origin = new ReplayClip.Location(0, 1, 3207, 3200, null);
+    assertFalse(ReplayPair.sameScene(pk, death));
+    assertFalse(ReplayPair.sameScene(death, pk));
+    death.origin = new ReplayClip.Location(0, 1, 3207, 3200, new int[0]);
+    assertFalse(ReplayPair.sameScene(pk, death));
+    java.util.Arrays.fill(a, -1);
+    death.origin = pk.origin;
+    assertFalse(ReplayPair.sameScene(pk, death));
+  }
+}

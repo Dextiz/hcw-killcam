@@ -47,6 +47,102 @@ public class LocalDeathTest {
     return r;
   }
 
+  private static KillCamRuntime.Sample observed(int t,int hp,boolean death) {
+    var s=cave(t);
+    s.state.hp=hp;
+    s.death=death;
+    return s;
+  }
+  private static ReplayRecorder savedAtZero(){
+    var r=rolling();
+    assertTrue(r.sample(DEATH,observed(DEATH,0,true)));
+    r.sample(DEATH+3999,observed(DEATH+3999,0,false));
+    var complete=r.finish(DEATH+4000);
+    assertNotNull(complete);
+    assertEquals(0,complete.availableFrom);
+    return r;
+  }
+
+  @Test public void delayedActorChatAndLoadingAfterThePostRollAreOneLife() {
+    for (int delay:new int[]{4224,5200,7200,11900}) {
+      for (boolean duringLoad:new boolean[]{false,true}) {
+        var r=savedAtZero();
+        int now=DEATH+delay;
+        r.sample(now-159,observed(now-159,0,false));
+        if (duringLoad) {
+          r.loading(now-12);
+          assertFalse(r.localDeath(now,300,null));
+        } else {
+          assertFalse(r.sample(now,observed(now,0,true)));
+          r.loading(now+100);
+        }
+        r.sample(now+348,respawn(now+348));
+        var late=respawn(now+395);late.death=true;
+        assertFalse(r.sample(now+395,late));
+        assertFalse(r.localDeath(now+416,300,"Dextiz"));
+        assertFalse(r.recordingEvent());
+        assertNull(r.finish(now+5000));
+      }
+    }
+  }
+
+  @Test public void aRealHpRecoveryFollowedByAnotherFatalHitStillRecords() {
+    var r=savedAtZero();
+    int now=DEATH+4100;
+    r.sample(now,observed(now,80,false));
+    r.sample(now+600,observed(now+600,5,false));
+    assertTrue(r.sample(now+1200,observed(now+1200,0,true)));
+    var second=r.finish(now+5200);
+    assertNotNull(second);
+    assertEquals(8800,second.availableFrom);
+    assertNull(r.finish(now+9000));
+  }
+
+  @Test public void genuineActorDeathWithoutZeroAndManualCommandRemainPossible() {
+    var r=savedAtZero();
+    int now=DEATH+5100;
+    r.sample(now,observed(now,80,false));
+    var command=observed(now+50,80,false);command.test=true;
+    assertTrue(r.sample(now+50,command));
+    assertNotNull(r.finish(now+4050));
+    r.sample(now+6000,observed(now+6000,12,false));
+    assertTrue(r.sample(now+6750,observed(now+6750,12,true)));
+    assertNotNull(r.finish(now+10750));
+    r.reset();
+    assertTrue(r.sample(now+11000,observed(now+11000,0,true)));
+  }
+
+  @Test public void aMapLoadOnlySignalIsDeduplicatedAcrossItsOwnSave() {
+    var r=rolling();
+    r.loading(DEATH+1);assertTrue(r.localDeath(DEATH+5,300,"Dextiz"));
+    r.sample(DEATH+400,respawn(DEATH+400));
+    assertNotNull(r.finish(DEATH+4000));
+    r.sample(DEATH+4050,respawn(DEATH+4050));
+    assertFalse(r.localDeath(DEATH+4224,300,"Dextiz"));
+    assertNull(r.finish(DEATH+9000));
+  }
+
+  @Test public void aLateChatWithPositiveHpCanNeverReplaceTheFightButAnotherFallCan() {
+    var r=savedAtZero();
+    r.sample(DEATH+4200,observed(DEATH+4200,99,false));
+    var oldChat=observed(DEATH+7900,99,true);
+    oldChat.devChatDeath=true;
+    assertFalse(r.sample(DEATH+7900,oldChat));
+    assertFalse(r.recordingEvent());
+    assertTrue(r.sample(DEATH+8020,observed(DEATH+8020,0,true)));
+    assertNotNull(r.finish(DEATH+12020));
+  }
+
+  @Test public void previousDeathCannotBlockDifferentWorldOrPlayer() {
+    for (boolean changeWorld:new boolean[]{false,true}){
+      var r=savedAtZero();
+      var other=observed(DEATH+4224,0,true);
+      if(changeWorld)other.world++;else other.name="Other";
+      assertTrue(r.sample(DEATH+4224,other));
+      assertNotNull(r.finish(DEATH+8224));
+    }
+  }
+
   private static void verify(ReplayClip clip) throws Exception {
     assertTrue(clip.devDeath);
     var copy = ReplayCodec.decode(ReplayCodec.encodePrivate(clip));
@@ -132,7 +228,7 @@ public class LocalDeathTest {
     var root = Filepath.Unchecked.getRooted(folder.newFolder().toPath());
     var favorites = new FavoriteReplays(()->root);
     var saved = new LinkedBlockingQueue<FavoriteReplays.Entry>();
-    try (var engine = new ReplayEngine(new ReplayEngine.Listener() {
+    try (var engine = new ReplayEngine(new PackedFrames.Listener() {
       public void loadAssets(ReplayEngine.Assets assets,CacheRequest r,ReplayClip c) {}
       public void open(int id,ReplayClip clip,boolean cached) {}
       public void end() {}

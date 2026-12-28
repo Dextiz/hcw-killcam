@@ -3,8 +3,8 @@ package se.sandr.killcam;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import lombok.AllArgsConstructor;
 
-/** Correlates incoming replays with the viewer's own game broadcasts on the replay worker. */
 final class ReplayAnnouncements<T> {
   private static final long REPLAY_WAIT = TimeUnit.SECONDS.toMillis(15);
   private static final long ANNOUNCEMENT_WAIT = TimeUnit.SECONDS.toMillis(90);
@@ -17,9 +17,14 @@ final class ReplayAnnouncements<T> {
     String key = RecentDeaths.playerKey(player);
     Announcement announcement = announcements.get(key);
     if (announcement != null) {
-      if (announcement.used || claimedKiller != null && !announcement.death.killedBy(claimedKiller)) return null;
-      announcement.used = true;
-      return new Match<>(announcement.death, replay);
+      if (claimedKiller != null) {
+        if (announcement.pkUsed || !announcement.death.killedBy(claimedKiller)) return null;
+        announcement.pkUsed = true;
+      } else {
+        if (announcement.deathUsed) return null;
+        announcement.deathUsed = true;
+      }
+      return new Match<>(announcement.death, replay, null);
     }
     String candidate = waitingKey(key, claimedKiller);
     if (!waiting.containsKey(candidate)) put(waiting, candidate, new Waiting<>(now + REPLAY_WAIT, replay));
@@ -34,8 +39,10 @@ final class ReplayAnnouncements<T> {
     Waiting<T> deathClip = waiting.remove(key);
     Waiting<T> pkClip = death.killer == null ? null : waiting.remove(waitingKey(key, death.killer));
     Waiting<T> match = pkClip == null ? deathClip : pkClip;
-    put(announcements, key, new Announcement(death, messageTime, now + ANNOUNCEMENT_WAIT, match != null));
-    return match == null ? null : new Match<>(death, match.replay);
+    put(announcements, key, new Announcement(death, messageTime, now + ANNOUNCEMENT_WAIT,
+        deathClip != null, pkClip != null));
+    return match == null ? null : new Match<>(death, match.replay,
+        pkClip != null && deathClip != null ? deathClip.replay : null);
   }
 
   private static String waitingKey(String victim, String killer) {
@@ -58,37 +65,26 @@ final class ReplayAnnouncements<T> {
     map.put(player, value);
   }
 
+  @AllArgsConstructor
   private static final class Announcement {
     final DeathBroadcast.Death death;
     final int messageTime;
     final long expiresAt;
-    boolean used;
+    boolean deathUsed, pkUsed;
 
-    Announcement(DeathBroadcast.Death death, int messageTime, long expiresAt, boolean used) {
-      this.death = death;
-      this.messageTime = messageTime;
-      this.expiresAt = expiresAt;
-      this.used = used;
-    }
   }
 
+  @AllArgsConstructor
   static final class Match<T> {
     final DeathBroadcast.Death death;
-    final T replay;
+    final T replay, also;
 
-    Match(DeathBroadcast.Death death, T replay) {
-      this.death = death;
-      this.replay = replay;
-    }
   }
 
+  @AllArgsConstructor
   private static final class Waiting<T> {
     final long expiresAt;
     final T replay;
 
-    Waiting(long expiresAt, T replay) {
-      this.expiresAt = expiresAt;
-      this.replay = replay;
-    }
   }
 }

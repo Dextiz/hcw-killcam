@@ -18,7 +18,6 @@ public class DeathConfirmationTest {
         if (loss.needsMarker(1600)) loss.marked(1600);
         long anchor = first == DEATH ? 1000 : 1600;
         assertEquals(anchor, loss.ready(1600));
-        // A temporary worker queue rejection must not move the anchor.
         loss.signal("Test\u00a0Hero", 655, DEATH, 1800);
         assertFalse(loss.needsMarker(1800));
         assertEquals(anchor, loss.ready(1900));

@@ -10,7 +10,6 @@ import se.sandr.killcam.RecentDeaths.Delivery;
 import static java.awt.BorderLayout.*;
 
 final class DevHistory {
-  // Dev builds have no relay. Keep examples separate from history, favorites and the upload queue.
   static void addUploadPreview(ReplayHistoryPanel history, Runnable playDemo) {
     JToggleButton toggle = new JToggleButton("Upload preview · 1.2 dev", true);
     toggle.setMaximumSize(new Dimension(Integer.MAX_VALUE, toggle.getPreferredSize().height));
