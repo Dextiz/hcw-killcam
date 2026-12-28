@@ -61,10 +61,13 @@ final class ReplayScene {
   private final ReplayKeyframes keyframes = new ReplayKeyframes();
   private final ReplayArenaPlayback arenaPlayback;
   private final boolean denseCrowd;
+  private final boolean legacyDemoKeys;
   private final Map<Integer, Integer> firstCrowdPose = new HashMap<>();
 
   ReplayScene(ReplayClip clip) {
     this.clip = clip;
+    legacyDemoKeys = clip.test && !clip.rich
+        && (ReplayDemo.GAUNTLET.id().equals(clip.playedId) || ReplayDemo.DOOM.id().equals(clip.playedId));
     denseCrowd = clip.crowd.frames.stream().anyMatch(frame -> frame.members.length > 2 * ReplayCrowd.STANDARD_PER_TYPE);
     arenaPlayback = new ReplayArenaPlayback(clip);
     player = new ReplayMotion(clip, false);
@@ -613,6 +616,12 @@ final class ReplayScene {
     return false;
   }
 
+  private boolean isPrimaryNpc(Member member, NpcData npc) {
+    if (npc == null) return false;
+    if (!legacyDemoKeys) return member.key == npc.crowdKey;
+    return member.model == npc.id && member.actor.x == npc.actor.x && member.actor.y == npc.actor.y;
+  }
+
   private void drawCrowd(ReplayRaster raster, ReplayGround land, int time,
       Location location, int index, NpcData observedNpc, ReplayArena.Frame arenaFrame, Member paired, int pairedLevel) {
     ReplayCrowd.Frame frame = clip.crowd.frames.get(index);
@@ -620,7 +629,7 @@ final class ReplayScene {
       Member member = frame.members[i];
       if (arenaFrame != null && ReplayArena.tornado(member.model)) continue;
       if (arenaPlayback.olmMesh(arenaFrame, member.model, meshes) != null) continue;
-      if (observedNpc != null && member.key == observedNpc.crowdKey) continue;
+      if (isPrimaryNpc(member, observedNpc)) continue;
       ReplayCrowdMotion.Sample motion = crowdMotion.frames[index][i];
       float x = motion.x(time) - location.x + ReplayGround.RADIUS + .5f;
       float y = motion.y(time) - location.y + ReplayGround.RADIUS + .5f;

@@ -10,6 +10,40 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class ReplayMenuTest {
+  @Test public void bundledBossHasOneExamineEntry() throws Exception {
+    for (ReplayDemo demo : new ReplayDemo[]{ReplayDemo.GAUNTLET, ReplayDemo.DOOM}) {
+      assertEquals(demo.name(), 1, npcEntries(demo.load(243), 7300));
+    }
+  }
+
+  @Test public void distinctNpcsWithTheSameModelAndTileRemainInspectable() {
+    ReplayClip clip = ReplayFixture.clip(243);
+    for (var frame : clip.frames) {
+      var npc = frame.state.npc;
+      if (npc == null) continue;
+      npc.crowdKey = 7;
+      clip.crowd.addVisibleFrame(frame.time, java.util.List.of(new ReplayCrowd.Member(8, npc.id, npc.actor)));
+    }
+    assertEquals(2, npcEntries(clip, 7300));
+  }
+
+  private static long npcEntries(ReplayClip clip, int time) {
+    var scene = new ReplayScene(clip);
+    scene.assets();
+    int model = clip.frames.get(clip.frameAt(time)).state.npc.id;
+    scene.npcOptions = Map.of(model, new ReplayMenu.Npc("Target", 100));
+    var raster = new ReplayRaster();
+    scene.renderPixels(raster, 1, time, new ReplayPlayback(clip, 0));
+    var targets = raster.targets;
+    for (int i = 0; i < targets.width * targets.height; i++) {
+      if (targets.pixels[i] == 0) continue;
+      var menu = targets.menu(i % targets.width, i / targets.width, targets.width, targets.height, clip.name, 126, null);
+      long matches = menu.rows.stream().filter(row -> row.target.equals(" Target")).count();
+      if (matches > 0) return matches;
+    }
+    return 0;
+  }
+
   @Test public void showsOneExaminePerActorInHitOrderAndNeverInventsPlayerLevels() {
     ReplayTargets targets = new ReplayTargets();
     targets.npcs = Map.of(14707, new ReplayMenu.Npc("Doom of Mokhaiotl",558));
