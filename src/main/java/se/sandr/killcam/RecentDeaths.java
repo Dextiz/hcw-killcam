@@ -5,7 +5,7 @@ import java.util.function.Predicate;
 
 final class RecentDeaths {
   static final long RETENTION_MS = 3_600_000, MAX_CLIP_DELAY_MS = 90_000;
-  enum Delivery { LOCAL, PRIVATE, SENDING, SENT, FAILED }
+  enum Delivery { LOCAL, PRIVATE, SENDING, SENT, FAILED, UNCONFIRMED }
 
   static String playerKey(String name) {
     return name.replace('\u00a0', ' ').replace('_', ' ').strip().toLowerCase(Locale.ROOT);
@@ -47,7 +47,7 @@ final class RecentDeaths {
       filterTotal = !pk && stats != null && stats.total > 0 ? stats.total : clip.archiveTotalLevel;
       ownTotal = save && clip.isOwnRecording() ? clip.archiveTotalLevel : -1;
       ownerName = ownTotal < 0 ? "" : clip.name;
-      delivery = fromRelay ? null : ownTotal < 0 ? Delivery.LOCAL : Delivery.PRIVATE;
+      delivery = fromRelay ? null : clip.unconfirmed ? Delivery.UNCONFIRMED : ownTotal < 0 ? Delivery.LOCAL : Delivery.PRIVATE;
       localPlanes = fromRelay ? null : SavedInstances.encode(clip, base);
       pkKiller = pk ? playerKey(clip.name) : null;
       opponent = clip.sharedNames.get(0);

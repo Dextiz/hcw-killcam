@@ -305,16 +305,24 @@ final class ReplayRecorder {
     return false;
   }
 
+  ReplayClip takePending(String reason) {
+    var result = pending;
+    pending = null;
+    if (result != null) {
+      result.unconfirmed = true;
+      org.slf4j.LoggerFactory.getLogger(ReplayRecorder.class).info(
+          "Replay not uploaded: {} loss unconfirmed ({})", result.kind == ReplayDetails.HCW ? "HCW" : "Ironman", reason);
+    }
+    return result;
+  }
+
   ReplayClip finish(long now) {
     previous(now);
     if (pending != null && (confirmedAt == pendingSignal || now - pendingSignal > CONFIRM_WINDOW)) {
+      if (confirmedAt != pendingSignal) return takePending("60 s timeout");
       var result = pending;
       pending = null;
-      if (confirmedAt == pendingSignal) return release(result, pendingSignal);
-      if (result.kind != ReplayDetails.HCW) {
-        result.unconfirmed = true;
-        return result;
-      }
+      return release(result, pendingSignal);
     }
     if (clip == null || now < marker.time + AFTER) return null;
     if (ranking != null && clip.stats != null) clip.stats = clip.stats.withRanking(ranking.getNow(null));
@@ -322,10 +330,8 @@ final class ReplayRecorder {
     var result = clip;
     clearWindow();
     if (result.test || result.pkVictim != null || confirmedAt == signal) return release(result, result.recordedAt);
-    if (now - signal <= CONFIRM_WINDOW) {
-      pending = result;
-      pendingSignal = signal;
-    }
-    return null;
+    pending = result;
+    pendingSignal = signal;
+    return now - signal > CONFIRM_WINDOW ? takePending("60 s timeout") : null;
   }
 }

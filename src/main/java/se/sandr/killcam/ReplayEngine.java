@@ -98,7 +98,7 @@ final class ReplayEngine implements AutoCloseable {
       scene = new ReplayScene(clip);
       raster = new RasterBuffers(clip.pov, listener.replayWidth() >= 0);
       sceneId++;
-      primaryEntry = clip.hasRealView() && clip.kind == ReplayDetails.HCW ? entry : null;
+      primaryEntry = !clip.unconfirmed && clip.hasRealView() && clip.kind == ReplayDetails.HCW ? entry : null;
       spareAssetBytes = 0;
       load(scene, ASSET_BUDGET);
     }
@@ -722,7 +722,6 @@ final class ReplayEngine implements AutoCloseable {
         }
         lastObservation = Long.MIN_VALUE;
       }
-      queue(Kind.BOUNDARY, () -> {});
       worker.execute(() -> {
         pending.clear();
         inbox.clear();
@@ -745,6 +744,7 @@ final class ReplayEngine implements AutoCloseable {
         }
         if (logout) listener.historyChanged();
       });
+      queue(Kind.BOUNDARY, () -> {});
     }
 
     private boolean queue(Kind kind, Runnable action) {
@@ -752,6 +752,8 @@ final class ReplayEngine implements AutoCloseable {
       return capture.submit(kind, () -> {
         if (!current()) return;
         if (recording != this) {
+          if (recording != null && recording.store == store)
+            complete(recorder.takePending("session or mode changed"), now());
           recorder.reset();
           pkRecorders.clear();
           recording = this;
@@ -791,7 +793,10 @@ final class ReplayEngine implements AutoCloseable {
       boolean accepted = queue(kind, () -> {
         boolean marked = false;
         try {
-          if (sample.death && recorder.recordingEvent()) finish(now);
+          if (sample.death) {
+            if (recorder.recordingEvent()) finish(now);
+            complete(recorder.takePending("new death signal"), now);
+          }
           marked = append(sample.at(now), pkVictim, combat);
         } finally {
           if (acknowledgement != null) acknowledgement.accept(marked);
@@ -861,22 +866,22 @@ final class ReplayEngine implements AutoCloseable {
 
       @Override public void run() {
         if (!current()) return;
-        boolean persist = store != null && (clip.isOwnDeath()
+        boolean persist = store != null && (clip.isOwnDeath() || clip.unconfirmed && clip.kind == ReplayDetails.HCW
             || !sending && relay != null && clip.isOwnRecording());
         encode(persist);
         synchronized (finalizationGate) {
           if (!current()) return;
           if (row != null) {
-            if (persist && sharing()) row.delivery = Delivery.SENDING;
+            if (!clip.unconfirmed && persist && sharing()) row.delivery = Delivery.SENDING;
             if (clip.unconfirmed || ReplayCodec.eligibleForRelay(clip)) remember(row);
-          }
-          if (clip.unconfirmed) {
-            if (row != null) listener.notice("Hardcore loss unconfirmed. Replay kept locally only.");
-            return;
           }
         }
         if (persist && current()) save();
         if (!current()) return;
+        if (clip.unconfirmed) {
+          if (row != null) listener.notice("Hardcore loss unconfirmed. Replay kept locally only.");
+          return;
+        }
         if (sharing()) new Transmission(null, row).encode(clip);
         synchronized (finalizationGate) {
           if (!current()) return;
@@ -894,7 +899,7 @@ final class ReplayEngine implements AutoCloseable {
           var bytes = ReplayCodec.encodePrivate(clip);
           row = new Death(UUID.randomUUID(), clip, bytes, System.currentTimeMillis(), when + RETENTION_MS, true, persist);
           LOG.debug("HCW replay captured in {} event bytes", bytes.length);
-          camera = clip.pov != null && clip.isOwnRecording();
+          camera = clip.pov != null && (clip.isOwnRecording() || persist && clip.unconfirmed);
           if (camera) {
             try {
               byte[] extra = clip.pov.encode(bytes);

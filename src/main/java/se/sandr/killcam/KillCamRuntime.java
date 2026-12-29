@@ -1182,6 +1182,11 @@ final class KillCamRuntime {
   private void applyCaptureAcks() {
     Runnable ack;
     while ((ack = captureAcks.poll()) != null) ack.run();
+    if (loss.marker >= 0 && loss.ready(now()) >= 0 && client.getGameState() == LOADING && loss.world == client.getWorld()) {
+      Player player = client.getLocalPlayer();
+      String name = player == null ? null : player.getName();
+      if (name == null || name.isBlank() || loss.matches(name, loss.world)) confirmLoss(engine, loss);
+    }
   }
 
   void acceptedHcwSample(long t, Sample s) {
@@ -1514,11 +1519,12 @@ final class KillCamRuntime {
     Player player = client.getLocalPlayer();
     String name = player == null ? null : player.getName();
     ReplayMode mode = replayMode;
-    if (player != null && state == LOGGED_IN && mode == SHARE
-        && onHcw())
+    boolean own = name == null || name.isBlank() || playerKey(name).equals(playerKey(death.player));
+    if (state == LOGGED_IN && mode == SHARE && onHcw() && name != null && !name.isBlank()
+        && (!own || loss.ack == DeathLife.Ack.CONFIRMED && loss.matches(name, client.getWorld())))
       worker.forwardAnnouncement(event);
     worker.onBroadcast(death, event.getTimestamp(), mode == SHARE ? name : null);
-    if (name == null || name.isBlank() || playerKey(name).equals(playerKey(death.player))) {
+    if (own) {
       observeLoss(player, DeathConfirmation.Signal.ANNOUNCEMENT, death.player, true);
     } else if (mode != LOCAL && death.killedBy(name)
         && onHcw()) {

@@ -100,7 +100,7 @@ final class ReplayCodec {
     var local = retained.local(events);
     if (!clip.rich) return local;
     byte[] result = details.encode(local.length <= budget ? local : events, null, LOCAL_LIMIT, true);
-    if (clip.unconfirmed && clip.kind != ReplayDetails.HCW) result[1] |= (byte)128;
+    if (clip.unconfirmed) result[1] |= (byte)128;
     return result;
   }
 

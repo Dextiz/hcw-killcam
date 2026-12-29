@@ -99,6 +99,9 @@ public class ReplayPairTest {
       assertEquals(ReplayUpload.Action.SEND, upload.next(relay, 3));
       clip.unconfirmed = true;
       assertThrows(java.io.IOException.class, () -> packet(clip));
+      var reopened = ReplayCodec.decode(ReplayCodec.encodePrivate(clip));
+      assertTrue(reopened.unconfirmed);
+      assertFalse(ReplayCodec.eligibleForRelay(reopened));
     }
   }
 

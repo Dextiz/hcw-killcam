@@ -88,7 +88,7 @@ final class ReplayDetails {
 
   int reserve() {
     int bytes = mandatoryBytes() + snapshot.length;
-    return kind == HCW && bytes == 0 && levels.length == 0 ? 0 : 4 + bytes;
+    return kind == HCW && !source.unconfirmed && bytes == 0 && levels.length == 0 ? 0 : 4 + bytes;
   }
 
   private int mandatoryBytes() { return profile.length + targets.length + overflow.length + bars.length; }

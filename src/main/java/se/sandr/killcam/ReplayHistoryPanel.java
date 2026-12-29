@@ -14,6 +14,7 @@ import static java.awt.BorderLayout.*;
 import static se.sandr.killcam.SharingNotice.text;
 import se.sandr.killcam.FavoriteReplays.Entry;
 import se.sandr.killcam.RecentDeaths.Death;
+import static se.sandr.killcam.RecentDeaths.Delivery.UNCONFIRMED;
 import se.sandr.killcam.ReplayArchiveClient.Order;
 import se.sandr.killcam.ReplayFiles.Identity;
 
@@ -245,7 +246,7 @@ final class ReplayHistoryPanel extends PluginPanel {
       if (!e.fromRelay || engine.inbox.allowed(e.kind, e.total, e.player)) all.put(e.id, e);
     }
     if (!stars.isSelected()) for (Death d : engine.visibleDeaths())
-      if (recent.isSelected() || !d.fromRelay) all.putIfAbsent(d.id, d);
+      if (recent.isSelected() ? d.delivery != UNCONFIRMED : !d.fromRelay) all.putIfAbsent(d.id, d);
     var list = new ArrayList<Identity>();
     if (recent.isSelected()) for (var e : archive.values()) {
       if (e.expiresAt() <= now || !engine.inbox.allowed(e.kind, e.total, e.player)) continue;
@@ -303,7 +304,9 @@ final class ReplayHistoryPanel extends PluginPanel {
     String timestamp = String.format(Locale.ENGLISH, "%1$td %1$tb %1$tR", item.receivedAt);
     String clock = timestamp.substring(7), detail = timestamp;
     var meta = archive.get(item.id);
-    if (e != null && !e.fromRelay) detail = clock + " · " + e.delivery.name().toLowerCase(Locale.ROOT);
+    if (e != null ? e.delivery == UNCONFIRMED : item instanceof Death && ((Death)item).delivery == UNCONFIRMED)
+      detail = "Unconfirmed";
+    else if (e != null && !e.fromRelay) detail = clock + " · " + e.delivery.name().toLowerCase(Locale.ROOT);
     else if (recent.isSelected() && meta != null) {
       if (sort.getSelectedItem() == Order.TOTAL) detail = meta.total > 0 ? "Total " + meta.total : "Total unknown";
       if (sort.getSelectedItem() == Order.BANK) detail = meta.bank >= 0 ? LocalBankValue.amount(meta.bank) + " gp" : "Bank unknown";
