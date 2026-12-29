@@ -51,19 +51,19 @@ final class ReplayHd {
     private static boolean between(int v, int a, int b) { return min(a,b) <= v && v <= max(a,b); }
   }
 
-  private static Entry[] read(Class<?> plugin, String name) throws IOException {
+  private static Entry[] read(Gson gson, Class<?> plugin, String name) throws IOException {
     try (var in = plugin.getResourceAsStream(SCENE + name + ".json")) {
       if (in == null) throw new IOException();
-      return new Gson().fromJson(new InputStreamReader(in, java.nio.charset.StandardCharsets.UTF_8), Entry[].class);
+      return gson.fromJson(new InputStreamReader(in, java.nio.charset.StandardCharsets.UTF_8), Entry[].class);
     }
   }
 
-  static void prepare(PluginManager manager, ConfigManager config, World w, long budget) {
+  static void prepare(PluginManager manager, ConfigManager config, Gson gson, World w, long budget) {
     if (manager == null || w.bytes + 53000 > budget) return;
     try {
       for (var p : manager.getPlugins()) {
         if (!p.getClass().getName().equals("rs117.hd.HdPlugin") || !manager.isPluginActive(p)) continue;
-        load(p.getClass(), k -> config.getConfiguration("hd", k), w, budget);
+        load(gson, p.getClass(), k -> config.getConfiguration("hd", k), w, budget);
         w.enabled = () -> manager.isPluginActive(p);
         return;
       }
@@ -72,9 +72,10 @@ final class ReplayHd {
     }
   }
 
-  static void load(Class<?> plugin, Function<String,String> config, World w, long budget) throws IOException {
+  static void load(Gson gson, Class<?> plugin, Function<String,String> config, World w, long budget) throws IOException {
     budget = min(budget, w.bytes + (2L << 20));
-    Entry[] areas = read(plugin, "areas"), lights = read(plugin, "environments"), materials = read(plugin, "materials");
+    Entry[] areas = read(gson, plugin, "areas"), lights = read(gson, plugin, "environments");
+    Entry[] materials = read(gson, plugin, "materials");
     materials(plugin, config, w, budget - 53000L*w.ground.length, materials);
     boolean ground = !"false".equals(config.apply("groundTextures"));
     Map<String, String> terrain = new HashMap<>();
@@ -84,9 +85,9 @@ final class ReplayHd {
       Map<String,String> sources = new HashMap<>();
       for (Entry e : materials)
         sources.put(e.name, e.parent == null ? e.name : sources.getOrDefault(e.parent, e.parent));
-      for (Entry e : read(plugin, "ground_materials")) if (e.materials != null && e.materials.length > 0)
+      for (Entry e : read(gson, plugin, "ground_materials")) if (e.materials != null && e.materials.length > 0)
         terrain.put(e.name, sources.getOrDefault(e.materials[0], e.materials[0]));
-      tiles = read(plugin, "tile_overrides");
+      tiles = read(gson, plugin, "tile_overrides");
     }
     for (var land : w.ground) {
       if (land.center == null || w.bytes + 53000 > budget) continue;
