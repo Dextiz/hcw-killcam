@@ -97,8 +97,6 @@ final class ReplayNames {
     return empty() || events.length + bytes() > LOCAL_LIMIT ? events : wrap(events, PRIVATE);
   }
 
-  static ReplayNames fighters(ReplayClip source) { return fighters(source, pvpFighters(source)); }
-
   static ReplayNames fighters(ReplayClip source, Map<String, Integer> slots) {
     var selected = new ReplayNames();
     if (!slots.isEmpty()) source.combatants.forEach((key, fighter) -> {
@@ -112,23 +110,12 @@ final class ReplayNames {
     clip.crowd.players(key -> to.remember(key, get(key)));
   }
 
-  byte[] share(byte[] payload, int limit) throws IOException {
-    return share(decode(payload), payload, limit);
-  }
-
   byte[] share(ReplayClip projected, byte[] payload, int limit) throws IOException {
     check(projected.publicTrack && validRelayPayload(projected) && baseTrack(payload[0]), "Expected filtered public track");
     var used = new ReplayNames();
     copyVisible(projected, used);
     check(payload.length + used.bytes() <= limit, "Name table exceeds replay budget");
     return used.wrap(payload, SHARED);
-  }
-
-  static byte[] withoutNames(byte[] payload) {
-    if (payload[0] != SHARED) return payload;
-    int start = 2;
-    for (int i = 0; i < (payload[1] & 255); i++) start += 3 + (payload[start + 2] & 255);
-    return Arrays.copyOfRange(payload, start, payload.length);
   }
 
   private static ReplayNames readTable(ByteBuffer in) throws IOException {

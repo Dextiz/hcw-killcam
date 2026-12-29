@@ -84,7 +84,6 @@ final class ReplayRelay implements AutoCloseable {
 
   synchronized void resetSubscription() {
     archive.reset(sources);
-    subscriptionStarted = true;
     if (publisher != null) publisher.clear();
     cancelCheck();
     cancelPoll();
@@ -125,27 +124,22 @@ final class ReplayRelay implements AutoCloseable {
   private final String session = UUID.randomUUID().toString();
   private Call listening, sending, checking;
   private long cursor = -1, retryAt, retryDelay = 1500;
-  private boolean closed, reportedFailure, connected, subscriptionStarted;
+  private boolean closed, reportedFailure, connected;
   private volatile Capabilities capabilities;
   private final Deque<Upload> uploads = new ArrayDeque<>();
 
   static final class Capabilities {
-    final boolean pk, pvp, rich, items, names, details, precision, playerBars, realView, scene;
+    final boolean pk, details, precision, playerBars, realView, scene;
     final int limit;
-    private final HttpUrl standaloneEndpoint;
 
     private static boolean advertised(Response response, String header) {
       return "1".equals(response.header(header));
     }
 
-    private Capabilities(Response response, HttpUrl standaloneEndpoint) {
-      this.standaloneEndpoint = standaloneEndpoint;
+    Capabilities(Response response) {
       pk = advertised(response, PK);
-      pvp = pk || advertised(response, PVP);
-      rich = advertised(response, RICH);
-      items = rich && advertised(response, ITEMS);
-      names = items && ReplayNames.WEEK.equals(response.header(ReplayNames.HEADER));
-      details = names && "7".equals(response.header(ReplayDetails.HEADER));
+      details = advertised(response, RICH) && advertised(response, ITEMS)
+          && ReplayNames.WEEK.equals(response.header(ReplayNames.HEADER)) && "7".equals(response.header(ReplayDetails.HEADER));
       precision = details && advertised(response, ReplayPrecision.HEADER);
       playerBars = precision && advertised(response, ReplayPrecision.BARS_HEADER);
       limit = details && Integer.toString(ReplayCodec.LIMIT).equals(response.header(BATTLE_HEADER))
@@ -157,11 +151,12 @@ final class ReplayRelay implements AutoCloseable {
 
     int wireLimit() { return scene ? MAX_PACKET : limit; }
 
-    boolean stillSupported(Capabilities current, int length) {
-      return current != null && length <= current.wireLimit() && (limit != ReplayCodec.LIMIT || current.limit == limit)
-          && (!scene || current.scene) && (!pk || current.pk) && (!pvp || current.pvp) && (!rich || current.rich)
-          && (!items || current.items) && (!names || current.names) && (!details || current.details)
-          && (!precision || current.precision) && (!playerBars || current.playerBars) && (!realView || current.realView);
+    // The relay produces the variants required by older viewers.
+    boolean uploads() { return playerBars && pk && limit == ReplayCodec.LIMIT; }
+
+    boolean accepts(byte[] packet) {
+      return uploads() && packet.length <= wireLimit() && (!expanded(packet) || scene)
+          && (!hasCamera(packet) || realView);
     }
   }
 
@@ -170,7 +165,6 @@ final class ReplayRelay implements AutoCloseable {
     final byte[] bytes;
     final int totalLevel;
     final UUID id;
-    final Capabilities negotiated;
     final IntConsumer result;
   }
 
@@ -215,7 +209,6 @@ final class ReplayRelay implements AutoCloseable {
     if (closed || listening != null || packets >= MAX_PACKETS || pendingBytes >= MAX_PACKETS * ReplayCodec.LIMIT
         || now < retryAt
         || sources == 0 && !notices && publisher == null && capabilities != null) return;
-    subscriptionStarted = true;
     var reader = subscription(session, cursor);
     if (notices) reader.header(HcwNotice.HEADER, "1");
     else if (publisher != null) reader.header(HcwNotice.HEADER, HcwNotice.OFFER);
@@ -239,7 +232,7 @@ final class ReplayRelay implements AutoCloseable {
     long next = Long.parseLong(header);
     if (next < 0) throw new IOException("Invalid relay cursor");
     boolean announcement = HcwNotice.TYPE.equalsIgnoreCase(value.header("Content-Type"));
-    var caps = new Capabilities(value, null);
+    var caps = new Capabilities(value);
     byte[] bytes = null;
     if (status == 200) {
       ResponseBody body = value.body();
@@ -308,12 +301,9 @@ final class ReplayRelay implements AutoCloseable {
     return uploads.removeIf(upload -> upload.result == receipt);
   }
 
-  synchronized boolean publish(byte[] bytes, int totalLevel, UUID id, Capabilities negotiated, IntConsumer result) {
-    if (closed || uploads.size() >= MAX_UPLOADS
-        || (expanded(bytes)
-            ? negotiated == null || !negotiated.scene || bytes.length > MAX_PACKET
-            : bytes.length > (negotiated == null ? LEGACY_RELAY_LIMIT : negotiated.limit))) return false;
-    uploads.addLast(new Upload(bytes, totalLevel, id, negotiated, result));
+  synchronized boolean publish(byte[] bytes, int totalLevel, UUID id, IntConsumer result) {
+    if (closed || uploads.size() >= MAX_UPLOADS || capabilities == null || !capabilities.accepts(bytes)) return false;
+    uploads.addLast(new Upload(bytes, totalLevel, id, result));
     sendNext();
     return true;
   }
@@ -321,10 +311,7 @@ final class ReplayRelay implements AutoCloseable {
   private void sendNext() {
     while (sending == null && !uploads.isEmpty()) {
       Upload upload = uploads.removeFirst();
-      Capabilities latest = capabilities;
-      if (!subscriptionStarted && upload.negotiated != null && endpoint.equals(upload.negotiated.standaloneEndpoint))
-        latest = upload.negotiated;
-      if (upload.negotiated != null && !upload.negotiated.stillSupported(latest, upload.bytes.length))
+      if (capabilities == null || !capabilities.accepts(upload.bytes))
         upload.result.accept(0);
       else dispatch(upload);
     }
@@ -369,7 +356,7 @@ final class ReplayRelay implements AutoCloseable {
     response(call, response -> {
       if (response.code() != 204 || !query.url().equals(response.request().url())
           || Long.parseLong(response.header(CURSOR, "-1")) < 0) return null;
-      return new Capabilities(response, null);
+      return new Capabilities(response);
     }).whenComplete((offer, failure) -> {
       synchronized (ReplayRelay.this) {
         if (checking != call) return;

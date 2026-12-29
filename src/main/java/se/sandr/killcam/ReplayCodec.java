@@ -38,106 +38,13 @@ final class ReplayCodec {
         && clip.revision > 0;
   }
 
-  static byte[] encodeForRelay(ReplayClip clip, boolean includePvp, int payloadLimit) throws IOException {
-    check(clip.kind == ReplayDetails.HCW && eligibleForRelay(clip), "only confirmed HCW deaths can be shared");
-    check(payloadLimit > 0 && payloadLimit <= LIMIT, "invalid relay budget");
-    check(clip.availableFrom == 0, "partial replay requires version 15");
-    Map<String, Integer> fighters = includePvp ? pvpFighters(clip) : Map.of();
-    return clip.project(false, fighters, null).fit(min(payloadLimit, STANDARD_LIMIT));
-  }
-
-  static byte[] encodeForRelay(ReplayClip clip, boolean pvp, int budget, boolean rich) throws IOException {
-    return encodeForRelay(clip, pvp, budget, rich, null);
-  }
-
-  static byte[] encodeForRelay(ReplayClip clip, boolean pvp, int budget, boolean rich, ReplayDetails details)
-      throws IOException {
-    if (!rich || !clip.rich) return encodeForRelay(rich ? clip : previousWindow(clip), pvp, budget);
-    return encodeRich(clip, pvp ? pvpFighters(clip) : Map.of(), budget, details);
-  }
-
-  static byte[] encodeRich(ReplayClip clip, Map<String, Integer> fighters, int budget, ReplayDetails details)
-      throws IOException {
-    check(clip.rich && eligibleForRelay(clip) && !clip.publicTrack && budget > 0 && budget <= LIMIT, "invalid rich upload");
-    return clip.project(true, fighters, details).fit(budget);
-  }
-
-  static byte[] fullPublic(ReplayClip clip, Map<String, Integer> fighters, ReplayNames names) throws IOException {
+  static byte[] publicTrack(ReplayClip clip, Map<String, Integer> fighters, boolean scene) throws IOException {
     check(clip.isOwnRecording(), "expected own recording");
-    var info = new ReplayDetails(clip, names);
-    var events = clip.project(true, fighters, info).fit(LOCAL_LIMIT - names.bytes());
-    return info.encode(events, names, LOCAL_LIMIT, true);
-  }
-
-  static byte[] projectFiltered(ReplayClip shared, int budget, boolean pvp, boolean rich, ReplayDetails details)
-      throws IOException {
-    check(shared.publicTrack && validRelayPayload(shared) && budget > 0 && budget <= LIMIT,
-        "invalid filtered upload");
-    ReplayClip view = details == null ? previousWindow(shared) : shared;
-    if (!rich) return encodeForRelay(view, pvp, budget);
-    Map<String, Integer> fighters = new HashMap<>();
-    if (pvp) {
-      var eligible = pvpFighters(view);
-      view.combatants.forEach((slot, fighter) -> {
-        if (eligible.containsKey(fighter)) fighters.put(fighter, slot);
-      });
-    }
-    return view.project(true, fighters, details).fit(budget);
-  }
-
-  static void trimLegacyShots(ReplayClip clip) {
-    var shots = clip.crowd.shots;
-    if (shots.size() > LEGACY_SHOTS) shots.subList(LEGACY_SHOTS, shots.size()).clear();
-  }
-
-  static byte[] adaptUpload(byte[] payload, int budget, boolean rich, boolean pvp, boolean pk) throws IOException {
-    ReplayClip clip = decode(payload);
-    check(validRelayPayload(clip) && budget > 0 && budget <= LIMIT, "invalid upload");
-    check(pk || clip.pkVictim == null, "relay does not support PK replays");
-    check(rich || clip.availableFrom == 0, "partial replay requires version 15");
-    boolean compatible = (rich || !clip.rich) && (pvp || clip.crowd.empty());
-    if (compatible && payload.length <= budget) return payload;
-    return clip.project(rich && clip.rich, pvp, null).fit(budget);
-  }
-
-  static byte[] reduceUpload(byte[] payload, int budget) throws IOException {
-    ReplayClip clip = decode(payload);
-    check(validRelayPayload(clip) && budget > 0 && budget < payload.length, "invalid reduced upload");
-    if (clip.items != null) {
-      byte[] events = withoutItems(payload);
-      if (events.length <= budget) return events;
-    }
-    return clip.project(clip.rich, !clip.crowd.empty(), null).fit(budget);
-  }
-
-  static ReplayClip previousWindow(ReplayClip clip) {
-    return clip.tenFour ? new ReplayClip(clip).legacyWindow(clip) : clip;
-  }
-
-  static byte[] previousTrack(byte[] narrow) throws IOException {
-    var named = ReplayDetails.inner(narrow);
-    var inner = ReplayNames.withoutNames(named);
-    if ((withoutItems(inner)[0] & TEN_FOUR) == 0) return named;
-    ReplayClip from = decode(inner);
-    check(validRelayPayload(from), "not a public track");
-    ReplayClip view = previousWindow(from);
-    try {
-      return encode(view, STANDARD_LIMIT);
-    } catch (IOException overBudget) {
-      return view.project(view.rich, true, null).fit(STANDARD_LIMIT);
-    }
-  }
-
-  static boolean needsBattle(ReplayClip clip, int bytes) {
-    return bytes > STANDARD_LIMIT || !rosterFits(clip, true);
-  }
-
-  static byte[] standardCopy(ReplayClip clip, int limit) throws IOException {
-    check(limit > 0 && limit <= STANDARD_LIMIT, "invalid standard budget");
-    check(clip.rich && validRelayPayload(clip), "not a public battle");
+    int limit = scene ? LOCAL_LIMIT : LIMIT;
+    var names = ReplayNames.fighters(clip, fighters);
     var info = new ReplayDetails(clip);
-    info.omitPrecision();
-    return clip.project(true, true, info).fit(limit);
+    byte[] events = clip.project(fighters, info, limit - names.bytes());
+    return info.encode(events, names, limit, scene);
   }
 
   static Map<String, Integer> pvpFighters(ReplayClip clip) {
@@ -162,40 +69,32 @@ final class ReplayCodec {
 
   static boolean validRelayPayload(ReplayClip clip) {
     if (!clip.names.empty() || !eligibleForRelay(clip) || clip.rich && !clip.publicTrack) return false;
-    return rosterFits(clip, false);
-  }
-
-  // Local battle selection considers occupancy. A shared track additionally
-  // requires disjoint player and NPC keys, even when actors change over time.
-  private static boolean rosterFits(ReplayClip clip, boolean standard) {
+    // Public player and NPC slots must stay disjoint across the entire clip.
     int firstNpc = Integer.MAX_VALUE, lastPlayer = -1;
-    int limit = standard ? STANDARD_PER_TYPE : NPC_LIMIT;
-    if (!standard && clip.rich) for (var frame : clip.frames) {
+    if (clip.rich) for (var frame : clip.frames) {
       var primary = frame.state.npc;
       if (primary != null && primary.crowdKey >= 0) firstNpc = min(firstNpc, primary.crowdKey);
     }
     for (var frame : clip.crowd.frames) {
-      var primary = standard || clip.rich ? clip.stateAt(frame.time).npc : null;
+      var primary = clip.rich ? clip.stateAt(frame.time).npc : null;
       int npcs = primary == null ? 0 : 1;
       for (var member : frame.members) {
         if (member.model < 0) lastPlayer = max(lastPlayer, member.key);
         else {
-          if (++npcs > limit || !standard && (!clip.rich || primary != null && primary.crowdKey == member.key)) return false;
+          if (++npcs > NPC_LIMIT || !clip.rich || primary != null && primary.crowdKey == member.key) return false;
           firstNpc = min(firstNpc, member.key);
         }
       }
     }
-    if (standard) return lastPlayer < STANDARD_PER_TYPE;
     if (!clip.rich) return clip.crowd.empty() || lastPlayer >= 0 && lastPlayer < STANDARD_PER_TYPE;
     return lastPlayer < PLAYER_LIMIT && firstNpc >= (lastPlayer < STANDARD_PER_TYPE ? STANDARD_PER_TYPE : PLAYER_LIMIT);
   }
 
-  static byte[] encode(ReplayClip clip) throws IOException { return encode(clip, LOCAL_LIMIT); }
-
   static byte[] encodePrivate(ReplayClip clip) throws IOException {
-    if (clip.publicTrack || clip.fromRelay) return encode(clip);
+    if (clip.publicTrack || clip.fromRelay) return new Wire().encode(clip, LOCAL_LIMIT, null, false);
     var retained = new ReplayNames();
-    ReplayDetails details = clip.rich ? new ReplayDetails(clip, clip.sharedNames) : null;
+    ReplayDetails details = clip.rich ? new ReplayDetails(clip) : null;
+    if (details != null) details.targets(clip);
     int budget = details == null ? LOCAL_LIMIT : LOCAL_LIMIT - details.reserve();
     byte[] events = new Wire().encode(clip, budget, retained, false);
     var local = retained.local(events);
@@ -203,10 +102,6 @@ final class ReplayCodec {
     byte[] result = details.encode(local.length <= budget ? local : events, null, LOCAL_LIMIT, true);
     if (clip.unconfirmed && clip.kind != ReplayDetails.HCW) result[1] |= (byte)128;
     return result;
-  }
-
-  private static byte[] encode(ReplayClip clip, int budget) throws IOException {
-    return new Wire().encode(clip, budget, null, false);
   }
 
   private static int version(ReplayClip clip) {
@@ -218,12 +113,6 @@ final class ReplayCodec {
     if (!clip.crowd.empty()) return CROWD;
     if (clip.duration == LENGTH) return clip.normalWorld || !clip.sceneChanges.isEmpty() ? SCENES : LONG;
     return clip.bank != null ? BANK : clip.overheads.isEmpty() ? BASE : OVERHEADS;
-  }
-
-  static byte[] withoutItems(byte[] wire) {
-    if (wire[0] != WITH_ITEMS) return wire;
-    int offset = 3 + Short.toUnsignedInt(ByteBuffer.wrap(wire).getShort(1));
-    return Arrays.copyOfRange(wire, offset, wire.length);
   }
 
   // Bind a saved sidecar to the exact replay bytes, excluding its own header.

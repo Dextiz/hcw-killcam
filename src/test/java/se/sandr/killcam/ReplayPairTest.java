@@ -65,11 +65,7 @@ public class ReplayPairTest {
   }
 
   static byte[] packet(ReplayClip clip) throws Exception {
-    var names = ReplayNames.fighters(clip);
-    var details = new ReplayDetails(clip, names);
-    byte[] base = ReplayCodec.encodeRich(clip, ReplayCodec.pvpFighters(clip),
-        ReplayCodec.LIMIT - names.bytes(), details);
-    byte[] named = details.wrap(names.share(base, ReplayCodec.LIMIT), true, ReplayCodec.LIMIT);
+    byte[] named = ReplayCodec.publicTrack(clip, ReplayCodec.pvpFighters(clip), false);
     return RealViewPacket.encode(named, clip.pov, ReplayCodec.LIMIT);
   }
 
@@ -77,6 +73,33 @@ public class ReplayPairTest {
     var packet = RealViewPacket.received(packet(clip));
     return packet.entry(UUID.randomUUID(), ReplayArchiveClient.decodePublic(packet), at,
         KillCamRuntime.now() + 60_000, true);
+  }
+
+  @Test public void sharedTracksPreserveDeathTypeAndRequireNegotiatedSupport() throws Exception {
+    var url = okhttp3.HttpUrl.get("https://example.invalid/");
+    var request = ReplayRelay.request(url, 7).header("HCW-PK", "1").build();
+    var offer = new okhttp3.Response.Builder().request(request).protocol(okhttp3.Protocol.HTTP_1_1)
+        .code(204).message("").headers(request.headers());
+    var relay = new ReplayRelay.Capabilities(offer.build());
+    var old = new ReplayRelay.Capabilities(offer.removeHeader(ReplayPrecision.BARS_HEADER).build());
+    for (int kind : new int[]{ReplayDetails.HCW, ReplayDetails.HCIM, ReplayDetails.HCGIM}) {
+      var clip = recording(false);
+      clip.kind = kind;
+      clip.normalWorld = kind != ReplayDetails.HCW;
+      clip.names.remember(88, "Bystander");
+      var shared = RealViewPacket.received(packet(clip)).publicClip();
+      assertEquals(kind, shared.kind);
+      assertEquals(clip.normalWorld, shared.normalWorld);
+      assertTrue(shared.names.empty());
+      assertFalse(shared.isOwnRecording());
+      var upload = ReplayUpload.prepare(clip, 1, 1, null, UUID.randomUUID());
+      upload.begin(0);
+      assertEquals(ReplayUpload.Action.WAIT, upload.next(null, 1));
+      assertEquals(ReplayUpload.Action.REJECTED, upload.next(old, 2));
+      assertEquals(ReplayUpload.Action.SEND, upload.next(relay, 3));
+      clip.unconfirmed = true;
+      assertThrows(java.io.IOException.class, () -> packet(clip));
+    }
   }
 
   @Test public void matchesReciprocalPublicPerspectivesInEitherOrder() throws Exception {

@@ -25,9 +25,6 @@ final class ReplayRaster {
   int width, height, time;
   float focal;
   private float ox, oy, oz, sy, cy, sp, cp, distance;
-  private ReplayHd light;
-  private ReplayRaster sun;
-  private float offX, offY, texel;
   private Vertex[] vertices = new Vertex[0];
   private final Vertex left = new Vertex(), right = new Vertex(), center = new Vertex();
   private static final int PAGE = 4096, FACE_BYTES = 3 * 24 + 4;
@@ -47,7 +44,6 @@ final class ReplayRaster {
   }
 
   void finish() {
-    illuminate();
     if (count == 0) return;
     Arrays.sort(order, 0, count);
     int n = count;
@@ -79,51 +75,6 @@ final class ReplayRaster {
     targets = new ReplayTargets(capacity);
   }
 
-  ReplayRaster(int side) {
-    width = height = side;
-    depth = new float[side*side];
-    rgb = null;
-    resolution = null;
-    pendingClockCommands = null;
-  }
-
-  void light(ReplayScene.World world, ReplayGround land, float x, float y) {
-    light = world.enabled != null && world.enabled.getAsBoolean() ? land.light : null;
-    Arrays.fill(rgb, 0, width * height, light == null ? 0x242b2a : light.sky);
-    sun = light == null ? null : world.shadow;
-    if (sun == null) return;
-    Arrays.fill(sun.depth, Float.NEGATIVE_INFINITY);
-    float h = land.height(x,y);
-    texel = 2048f/sun.width;
-    offX = sun.width/2 + (ox + light.dx*oz)/texel - round((x*128 + light.dx*h)/texel);
-    offY = sun.width/2 - (oy + light.dy*oz)/texel + round((y*128 + light.dy*h)/texel);
-  }
-
-  void illuminate() {
-    if (light == null) return;
-    // Reconstruct visible points from inverse depth before drawing any interface.
-    for (int y = 0, i = 0; y < height; y++) for (int x = 0; x < width; x++, i++) {
-      if (depth[i] == 0 || rgb[i] >>> 24 == 1) continue;
-      int k = 16;
-      if (sun != null) {
-        float d = 1/depth[i], unit = d/focal;
-        float vx = (x + .5f - width*.5f)*unit, vy = (height*.5f - y - .5f)*unit;
-        float away = vy*sp + (d-distance)*cp, z = vy*cp - (d-distance)*sp;
-        float sx = offX + (vx*cy-away*sy+light.dx*z)/texel - .5f;
-        float row = offY - (vx*sy+away*cy+light.dy*z)/texel - .5f;
-        int u = (int) sx, v = (int) row, n = sun.width;
-        if (sx >= 0 && row >= 0 && u < n-1 && v < n-1) {
-          int j = v*n+u;
-          float[] map = sun.depth;
-          float bias = z+2*texel;
-          k = round(mix(mix(map[j]>bias?0:16, map[j+1]>bias?0:16, sx-u),
-              mix(map[j+n]>bias?0:16, map[j+n+1]>bias?0:16, sx-u), row-v));
-        }
-      }
-      rgb[i] = light.shade(rgb[i], k);
-    }
-  }
-
   void size(int w, int h, int logical, boolean resizable) {
     int requested = resolution == null ? w : resolution.width(w, h, logical, rgb.length, resizable);
     width = max(1, min(requested, (int) sqrt((double) rgb.length * w / h)));
@@ -146,7 +97,6 @@ final class ReplayRaster {
   }
 
   static final class Vertex {
-    Vertex shadow;
     float x, y, z, u, v, d, tu, tv;
     int tint, splats, bar;
 
@@ -199,19 +149,6 @@ final class ReplayRaster {
     private int side;
     private float du, dv;
     private Pattern smaller;
-    Pattern hd, flow;
-    float flowU, flowV, strength;
-    boolean unlit;
-
-    void replace(int[] pixels, boolean unlit, float[] scroll) {
-      hd = new Pattern(fallback);
-      hd.load(pixels, 0, 0);
-      for (Pattern p = hd; p != null; p = p.smaller) {
-        p.unlit = unlit;
-        p.du = scroll == null ? du : scroll[0]*2.56f;
-        p.dv = scroll == null ? dv : scroll[1]*2.56f;
-      }
-    }
 
     void load(int[] pixels, int direction, int speed) {
       this.pixels = pixels;
@@ -293,12 +230,6 @@ final class ReplayRaster {
       float u = mix(a[j], b[j], t), v = mix(a[j + 2], b[j + 2], t);
       float px = x + u*c + v*s, py = y + v*c - u*s, pz = z - mix(a[j+1], b[j+1], t);
       Vertex p = project(vertices[i], px, py, pz);
-      if (sun != null) {
-        if (p.shadow == null) p.shadow = new Vertex();
-        p.shadow.x = offX + (px-ox + (pz-oz)*light.dx)/texel;
-        p.shadow.y = offY - (py-oy + (pz-oz)*light.dy)/texel;
-        p.shadow.z = pz-oz;
-      }
     }
     short[] idx = mesh.indices;
     int mapped = 0;
@@ -317,7 +248,6 @@ final class ReplayRaster {
         map(m, p, q, v);
         texture = m.texture;
       }
-      if (sun != null && p.tint >>> 24 == 255) sun.fill(p.shadow, q.shadow, v.shadow, -1, 0, null);
       triangle(p, q, v, 0, pick, texture);
     }
   }
@@ -382,12 +312,6 @@ final class ReplayRaster {
     }
     boolean smooth = ca != cb || cb != cc;
     float scale = 256 / area, s = 0, t = 0, ds = 0, dt = 0, es = 0, et = 0, scrollX = 0, scrollY = 0;
-    Pattern current = light != null && texture != null && texture.flow != null ? texture : null;
-    if (texture != null) {
-      if (light != null && texture.hd != null) texture = texture.hd;
-      else if (texture.fallback < 0) texture = null;
-    }
-    boolean emissive = light != null && texture != null && texture.unlit;
     if (texture != null) {
       float span = abs((b.tu-a.tu)*(c.tv-a.tv) - (b.tv-a.tv)*(c.tu-a.tu));
       while (texture.smaller != null && span * texture.side * texture.side > -2*area)
@@ -406,8 +330,7 @@ final class ReplayRaster {
       for (int i = y * width + x0, end = y * width + x1; i <= end; i++, u += ey, v -= dy) {
         if (u > 0 || v > 0 || u + v < area) continue;
         float z = a.z + u * dz + v * ez;
-        if (z <= depth[i] * (rgb == null ? 1 : 1.000004f)) continue;
-        if (rgb == null) { depth[i] = z; continue; }
+        if (z <= depth[i] * 1.000004f) continue;
         int shade = ca;
         if (smooth) {
           int wb = (int) (u * scale), wc = (int) (v * scale), wa = 256 - wb - wc;
@@ -416,18 +339,9 @@ final class ReplayRaster {
         }
         if (texture != null) {
           float d = 1 / z, tx = (s + ds*u + es*v)*d + scrollX, ty = (t + dt*u + et*v)*d + scrollY;
-          if (current != null) {
-            int drift = current.flow.pixel(tx-time*current.flowU, ty-time*current.flowV);
-            tx += (drift >> 16 & 255)*current.strength;
-            ty += (drift >> 8 & 255)*current.strength;
-          }
           int pixel = texture.pixel(tx, ty);
           if (pixel == 0) continue;
-          if (texture.fallback < 0) {
-            int gain = 128 + (pixel >> 8 & 255);
-            shade = min(255, (shade>>16&255)*gain>>8)<<16 | min(255, (shade>>8&255)*gain>>8)<<8
-                | min(255, (shade&255)*gain>>8);
-          } else shade = emissive ? pixel | 1<<24 : blend(0, pixel, shade & 255);
+          shade = blend(0, pixel, shade & 255);
         }
         rgb[i] = alpha == 255 ? shade : blend(rgb[i], shade, alpha);
         if (alpha == 255) depth[i] = z;

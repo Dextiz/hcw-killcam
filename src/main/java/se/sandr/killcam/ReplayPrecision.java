@@ -168,23 +168,4 @@ final class ReplayPrecision {
     return wire.length >= 7 && ReplayDetails.envelope(wire)
         && ((wire[1] & 7) == MOTION || (wire[1] & 7) == BARS || (wire[1] & 7) == BARS_AND_MOTION);
   }
-
-  static boolean hasBars(byte[] wire) { return present(wire) && (wire[1] & 7) != MOTION; }
-
-  static byte[] withoutBars(byte[] wire) {
-    return hasBars(wire) ? stripBlock(wire, (wire[1] & 7) == BARS ? wire[4] : MOTION) : wire;
-  }
-
-  private static byte[] stripBlock(byte[] wire, int kind) {
-    int remove = PREFIX + (ByteBuffer.wrap(wire).getShort(5) & 65535);
-    int size = ReplayDetails.detailsLength(wire);
-    if (remove > size || size + 4 >= wire.length) throw new IllegalArgumentException("Invalid motion prefix");
-    if (remove == size && kind == ReplayDetails.HCW && (wire[1] & ~7) == 0)
-      return ReplayDetails.inner(wire);
-    var result = new byte[wire.length - remove];
-    ByteBuffer.wrap(result).put(wire[0]).put((byte)((wire[1] & ~7) | kind)).putShort((short)(size - remove))
-        .put(wire, 4 + remove, wire.length - 4 - remove);
-    return result;
-  }
-
 }

@@ -51,22 +51,38 @@ final class ReplayClip {
 
   ReplayClip() {}
 
-  // Copy only the fields common to every delivery protocol.
-  ReplayClip(ReplayClip source) {
-    name = source.name;
-    pkVictim = source.pkVictim;
-    revision = source.revision;
-    origin = source.origin;
+  byte[] project(Map<String, Integer> fighters, ReplayDetails details, int budget) throws IOException {
+    return new ReplayClip().new Projection(this, fighters, details).fit(budget);
   }
 
-  // A transfer owns every mutable roster and identifier table in the result.
-  private class Transfer {
+  private final class Projection {
     final ReplayClip source;
+    final ReplayDetails details;
+    final Map<String, Integer> fighters;
+    final Map<Integer, Integer> npcs = new HashMap<>();
+    final List<Member> visible = new ArrayList<>();
+    final BitSet shown = new BitSet(), players = new BitSet();
     final int[] index;
+    final int npcStart;
+    int stride = 1, cap, level;
 
-    Transfer(ReplayClip source) {
+    Projection(ReplayClip source, Map<String, Integer> fighters, ReplayDetails details) {
       this.source = source;
+      this.fighters = fighters;
+      this.details = details;
       index = new int[source.looks.size()];
+      npcStart = fighters.size() > STANDARD_PER_TYPE ? PLAYER_LIMIT : STANDARD_PER_TYPE;
+      name = source.name;
+      pkVictim = source.pkVictim;
+      revision = source.revision;
+      origin = source.origin;
+      tenFour = source.tenFour;
+      bank = pkVictim == null ? source.bank : null;
+      sceneChanges.addAll(source.sceneChanges);
+      overheads.addAll(source.overheads);
+      rich = localMotion = publicTrack = true;
+      availableFrom = source.availableFrom;
+      items = source.items;
     }
 
     private int look(int id) {
@@ -77,92 +93,27 @@ final class ReplayClip {
       return index[id] - 1;
     }
 
-    void append(Frame frame, int time, State state) {
-      int id = look(frame.look);
-      frames.add(time == frame.time && id == frame.look && state == frame.state
-          ? frame : new Frame(time, id, state));
-    }
-
     Member mapped(Member member, int key) {
       int model = member.model < 0 ? ~look(~member.model) : member.model;
       return key == member.key && model == member.model ? member : new Member(key, model, member.actor);
     }
-  }
-
-  Projection project(boolean rich, Map<String, Integer> allowed, ReplayDetails details) {
-    return new ReplayClip(this).new Projection(this, rich, true, Objects.requireNonNull(allowed), details);
-  }
-
-  Projection project(boolean rich, boolean pvp, ReplayDetails details) throws IOException {
-    check(!this.rich || publicTrack, "Expected public replay");
-    return new ReplayClip(this).new Projection(this, rich, pvp, null, details);
-  }
-
-  final class Projection extends Transfer {
-    final ReplayDetails details;
-    final ReplayNames named;
-    final Map<String, Integer> fighters;
-    final boolean filter, legacy, share, retry, pvp;
-    final Map<Integer, Integer> npcs = new HashMap<>();
-    final List<Member> visible = new ArrayList<>();
-    final BitSet shown = new BitSet(), players = new BitSet(), targets = new BitSet();
-    int stride, cap, level, npcStart;
-
-    private Projection(ReplayClip source, boolean rich, boolean pvp,
-        Map<String, Integer> allowed, ReplayDetails details) {
-      super(source);
-      this.pvp = pvp;
-      this.details = details;
-      filter = allowed != null;
-      fighters = filter ? allowed : Map.of();
-      legacy = filter && !rich;
-      share = filter && rich;
-      retry = !filter && details == null;
-      named = !filter && details != null ? source.sharedNames : null;
-      tenFour = source.tenFour;
-      bank = source.pkVictim == null ? source.bank : null;
-      sceneChanges.addAll(source.sceneChanges);
-      overheads.addAll(source.overheads);
-      ReplayClip.this.rich = localMotion = publicTrack = rich;
-      if (!legacy) availableFrom = source.availableFrom;
-      if (!legacy && !retry) items = source.items;
-    }
 
     byte[] fit(int budget) throws IOException {
-      byte[] data = attempts(budget);
-      check(data != null, "replay exceeds the relay budget");
-      return data;
-    }
-
-    byte[] attempts(int budget) throws IOException {
       Wire packet = new Wire();
-      boolean battle = budget > STANDARD_LIMIT;
-      int full = battle ? PLAYER_LIMIT : STANDARD_PER_TYPE;
-      npcStart = fighters.size() > STANDARD_PER_TYPE ? full : STANDARD_PER_TYPE;
-      int[] limits = {full, full, full, full, full / 2, full / 5, battle ? 2 : 1, 0, 0};
-      cap = min(STANDARD_PER_TYPE, fighters.size());
-      stride = 1;
-      for (level = 0; stride <= MAX_FRAMES; level++) {
-        if (retry) cap = !pvp ? 0 : stride == 1 ? STANDARD_PER_TYPE : rich && stride <= 8 ? 1 : 0;
-        else if (named != null) cap = stride <= 4 ? full : stride <= 8 ? 5 : stride <= 16 ? 1 : 0;
-        else if (!legacy) {
-          if (level == limits.length) break;
-          cap = limits[level];
-        }
+      int[] limits = {PLAYER_LIMIT, PLAYER_LIMIT, PLAYER_LIMIT, PLAYER_LIMIT, PLAYER_LIMIT/2, PLAYER_LIMIT/5, 2, 0, 0};
+      for (level = 0; level < limits.length; level++) {
+        cap = limits[level];
         byte[] result = attempt(packet, budget);
         if (result != null) return result;
-        if (legacy && cap > 0) cap--;
-        else if (legacy && stride >= source.frames.size()) break;
-        else if (!share || level > 0 && stride < 64) stride *= 2;
+        if (level > 0) stride = min(64, stride * 2);
       }
-      return null;
+      throw new IOException("Replay exceeds the relay budget");
     }
 
     private byte[] attempt(Wire packet, int budget) throws IOException {
       npcs.clear();
       Arrays.fill(index, 0);
       players.clear();
-      targets.clear();
       frames.clear();
       arena.frames.clear();
       crowd.frames.clear();
@@ -175,39 +126,34 @@ final class ReplayClip {
         var state = row.state;
         var npc = state.npc;
         if (npc != null && npc.crowdKey >= 0) {
-          if (named != null) targets.set(npc.crowdKey);
-          if (share) {
-            state = state.copy();
-            state.npc = npc.copy();
-            state.npc.crowdKey = npcKey(npc.crowdKey);
-          }
+          state = state.copy();
+          state.npc = npc.copy();
+          state.npc.crowdKey = npcKey(npc.crowdKey);
         }
-        append(row, row.time, state);
+        int id = look(row.look);
+        frames.add(id == row.look && state == row.state ? row : new Frame(row.time, id, state));
       }
-      if (share && level < 7) for (var frame : source.arena.frames) {
+      if (level < 7) for (var frame : source.arena.frames) {
         var scene = frame.snapshot;
         arena.observe(frame.time, level == 0 ? scene : new ReplayArena.Snapshot(
             scene.floor, scene.tornadoes, level < 2 ? scene.impacts : List.of()));
       }
-      if (named != null && stride == 1) arena.frames.addAll(source.arena.frames);
       if (cap > 0) copyCrowd();
-      if (share && details != null) killer = combatants.get(0);
+      killer = combatants.get(0);
       retargetHits((time, key) -> {
-        int slot = source.publicTrack ? key : playerSlot(key);
+        int slot = playerSlot(key);
         return slot >= 0 && players.get(slot) ? slot : -1;
       });
       copyShots();
-      if (share && !validRelayPayload(ReplayClip.this)) return null;
-      if (details != null) details.targets(ReplayClip.this);
-      int room = budget - (details == null ? 0 : details.reserve()) - (named == null ? 0 : named.bytes());
+      if (!validRelayPayload(ReplayClip.this)) return null;
+      details.targets(ReplayClip.this);
+      int room = budget - details.reserve();
       if (room <= 0) return null;
-      byte[] events;
       try {
-        events = packet.encode(ReplayClip.this, room, null, details != null);
+        return packet.encode(ReplayClip.this, room, null, true);
       } catch (IOException overBudget) {
         return null;
       }
-      return named == null ? events : details.encode(events, named, budget, false);
     }
 
     private int npcKey(int key) { return npcs.computeIfAbsent(key, ignored -> npcStart + npcs.size()); }
@@ -226,7 +172,6 @@ final class ReplayClip {
     }
 
     private int playerSlot(int key) {
-      if (!filter) return key < cap ? key : -1;
       String fighter = source.combatants.get(key);
       int slot = fighter == null ? -1 : fighters.getOrDefault(fighter, -1);
       return slot < cap ? slot : -1;
@@ -234,16 +179,14 @@ final class ReplayClip {
 
     private void copyCrowd() {
       var input = source.crowd.frames;
-      boolean includeNpc = rich && !retry;
-      int every = includeNpc ? min(stride, 4) : 1;
+      int every = min(stride, 4);
       int[] keys = new int[ACTOR_LIMIT], previous = new int[cap], bars = new int[cap];
-      var primaryTrack = filter ? source : ReplayClip.this;
       for (int i = 0; i < input.size(); i++) {
         var frame = input.get(i);
         int time = frame.time;
         boolean keep = i % every == 0 || i + 1 == input.size() || time == source.eventTime()
             || frame.members.length == 0 || source.sceneAt(time) != source.sceneAt(input.get(i - 1).time);
-        var primary = includeNpc ? primaryTrack.stateAt(time).npc : null;
+        var primary = source.stateAt(time).npc;
         int count = primary == null ? 0 : 1;
         visible.clear();
         shown.clear();
@@ -251,16 +194,14 @@ final class ReplayClip {
         for (var member : frame.members) {
           int key = member.key;
           if (member.model >= 0) {
-            if (!includeNpc || count >= cap || primary != null && primary.crowdKey == key) continue;
+            if (count >= cap || primary != null && primary.crowdKey == key) continue;
             count++;
           } else {
             key = playerSlot(key);
             if (key < 0 || shown.get(key)) continue;
             shown.set(key);
-            if (details != null) {
-              bars[key] = member.actor.playerBar;
-              keep |= member.actor.barDelay > 0;
-            }
+            bars[key] = member.actor.playerBar;
+            keep |= member.actor.barDelay > 0;
           }
           keys[visible.size()] = key;
           visible.add(member);
@@ -274,9 +215,8 @@ final class ReplayClip {
         for (int j = 0; j < visible.size(); j++) {
           Member member = visible.get(j);
           int key = keys[j];
-          if (member.model >= 0 && filter) key = npcKey(key);
-          if (member.model < 0 && share && details != null) combatants.putIfAbsent(key, source.combatants.get(member.key));
-          if (named != null) targets.set(key);
+          if (member.model >= 0) key = npcKey(key);
+          else combatants.putIfAbsent(key, source.combatants.get(member.key));
           visible.set(j, mapped(member, key));
         }
         crowd.addVisibleFrame(time, visible);
@@ -284,76 +224,22 @@ final class ReplayClip {
     }
 
     private void copyShots() {
-      if (retry) {
-        if (rich && stride < 1024) crowd.shots.addAll(source.crowd.shots);
-        return;
-      }
-      if (legacy && crowd.frames.isEmpty() || share && level >= 8
-          || named != null && stride > 16) return;
-      int limit = details == null || (filter ? level == 7 : stride > 4) ? LEGACY_SHOTS : MAX_SHOTS;
+      if (level >= 8) return;
+      int limit = level == 7 ? LEGACY_SHOTS : MAX_SHOTS;
       for (var shot : source.crowd.shots) {
         if (crowd.shots.size() >= limit) break;
         int target = shot.target;
-        if (filter) {
-          if (share && shot.npcShot) {
-            if (target >= 0) target = npcs.getOrDefault(target, Shot.TILE);
-          } else {
-            if (shot.combatant == null) continue;
-            Integer fighter = fighters.get(RecentDeaths.playerKey(shot.combatant));
-            if (fighter == null || fighter >= cap) continue;
-            if (legacy) {
-              crowd.shots.add(shot.tileShot());
-              continue;
-            }
-            if (target >= 0) target = fighter;
-          }
-        } else if (target >= 0 && !targets.get(target)) target = Shot.TILE;
+        if (shot.npcShot) {
+          if (target >= 0) target = npcs.getOrDefault(target, Shot.TILE);
+        } else {
+          if (shot.combatant == null) continue;
+          Integer fighter = fighters.get(RecentDeaths.playerKey(shot.combatant));
+          if (fighter == null || fighter >= cap) continue;
+          if (target >= 0) target = fighter;
+        }
         crowd.shots.add(target == shot.target ? shot : shot.tracking(target));
       }
     }
-  }
-
-  // Keep the pose just before a legacy window, unless an actual observation
-  // exists at zero. Multiple hits recorded at the cut remain distinct.
-  ReplayClip legacyWindow(ReplayClip from) {
-    int cut = BEFORE - LEGACY_BEFORE;
-    kind = from.kind;
-    test = from.test;
-    unconfirmed = from.unconfirmed;
-    fromRelay = from.fromRelay;
-    normalWorld = from.normalWorld;
-    publicTrack = from.publicTrack;
-    rich = from.rich;
-    localMotion = from.localMotion;
-    availableFrom = max(0, from.availableFrom - cut);
-    items = from.items;
-    bank = from.bank;
-    killer = from.killer;
-    archiveTotalLevel = from.archiveTotalLevel;
-    combatants.putAll(from.combatants);
-    var rows = new Transfer(from);
-    for (var map : from.sceneChanges)
-      sceneChanges.add(new Location(map.time - cut, map.plane, map.x, map.y, map.chunks));
-    for (Frame frame : from.frames.since(cut)) {
-      State state = frame.state;
-      if (frame.time < cut || state.hitPlayer >= 0) {
-        state = snapshot(state, state.hp, state.visible, frame.time < cut);
-        state.hit = null;
-        state.hitPlayer = -1;
-      }
-      rows.append(frame, max(0, frame.time - cut), state);
-    }
-    for (var f : from.overheads.since(cut))
-      overheads.add(new Overheads(max(0, f.time - cut), f.icons));
-    for (var f : from.arena.frames) arena.observe(max(0, f.time - cut), f.snapshot);
-    for (var f : from.crowd.frames.since(cut)) {
-      Member[] members = f.members.clone();
-      for (int j = 0; j < members.length; j++) members[j] = rows.mapped(members[j], members[j].key);
-      crowd.frames.add(new ReplayCrowd.Frame(max(0, f.time - cut), members));
-    }
-    for (var shot : from.crowd.shots)
-      if (shot.time >= cut) crowd.shots.add(shot.at(shot.time - cut));
-    return this;
   }
 
   int outfit(Look look, int limit) {
@@ -418,12 +304,6 @@ final class ReplayClip {
     int at(int time) { return lastAt(this, time, timestamp); }
     T last() { return isEmpty() ? null : get(size() - 1); }
     int lastTime() { return isEmpty() ? -1 : timestamp.applyAsInt(last()); }
-    List<T> since(int time) {
-      int first = at(time - 1);
-      if (first < 0 || first + 1 < size() && timestamp.applyAsInt(get(first + 1)) == time) first++;
-      return subList(first, size());
-    }
-
     void update(T event) {
       if (!isEmpty() && lastTime() == timestamp.applyAsInt(event)) set(size() - 1, event);
       else add(event);

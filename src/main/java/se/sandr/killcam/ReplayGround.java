@@ -14,8 +14,6 @@ import se.sandr.killcam.cache.region.Region;
 final class ReplayGround {
   static final int RADIUS = 29, SIDE = 59, GRID = 60, MAP_SIZE = SIDE * 4;
   private int mapProps;
-  int[] center;
-  ReplayHd light;
   private static final int SIZE = GRID * GRID;
 
   @RequiredArgsConstructor
@@ -29,7 +27,7 @@ final class ReplayGround {
     final int[] heights = new int[SIZE], overlay = new int[SIZE];
     final byte[] shape = new byte[SIZE];
     final int[] tint = new int[SIZE];
-    final Pattern[] textures = new Pattern[SIZE], under = new Pattern[SIZE];
+    final Pattern[] textures = new Pattern[SIZE];
     boolean painted;
 
     Layer() { Arrays.fill(overlay, 1); }
@@ -103,7 +101,6 @@ final class ReplayGround {
   private final Map<Integer, Area> cache = new LinkedHashMap<>();
   private final Map<Integer, Integer> colors = new HashMap<>();
   private final Map<Integer, Pattern> patterns = new HashMap<>();
-  final Map<Integer, Pattern> surfaces = new HashMap<>();
   private final Map<Integer, List<Integer>> jobs = new LinkedHashMap<>();
   private Iterator<Map.Entry<Integer, List<Integer>>> pending;
   private Map.Entry<Integer, List<Integer>> job;
@@ -243,7 +240,6 @@ final class ReplayGround {
 
   private void build(Client client, Area area, int cell, SceneArt art) {
     int[] source = map.tiles[cell];
-    if (plane == surface && cell == RADIUS * (GRID+1)) center = source;
     int u = source[0] & 63, v = source[1] & 63, z = source[2], rotation = source[3];
     int x = cell / GRID, y = cell % GRID;
     Region data = area.terrain;
@@ -256,12 +252,9 @@ final class ReplayGround {
         && z < 3 && (data.getTileSetting(1, u, v) & 2) != 0) bridges.set(cell);
     if (plane > surface && !bridges.get(cell)) return;
 
-    int id = data.getUnderlayId(z, u, v), base = color(client, id, art);
+    int base = color(client, data.getUnderlayId(z, u, v), art);
     int key = -data.getOverlayId(z, u, v), top = color(client, key, art);
-    Pattern texture = patterns.get(key);
-    if (base != 0) layer.under[cell] = surfaces.computeIfAbsent(id, k -> new Pattern(-1));
-    if (texture != null) layer.textures[cell] = texture;
-    else if (top != 0) layer.textures[cell] = surfaces.computeIfAbsent(key, k -> new Pattern(-1));
+    layer.textures[cell] = patterns.get(key);
     int shape = data.getOverlayPath(z, u, v), turn = data.getOverlayRotation(z, u, v) + rotation & 3;
     layer.tint[cell] = base;
     if (top != 0 || base != 0) {
@@ -338,7 +331,7 @@ final class ReplayGround {
   private final Vertex[] corners = {null, null, null, null, new Vertex(), new Vertex()};
   private final Vertex middle = new Vertex();
 
-  private void tile(ReplayRaster r, int pick, int shape, int color, Pattern texture, Pattern base, Vertex sw, Vertex se, Vertex ne, Vertex nw) {
+  private void tile(ReplayRaster r, int pick, int shape, int color, Pattern texture, Vertex sw, Vertex se, Vertex ne, Vertex nw) {
     var v = corners;
     int path = shape >> 2;
     v[shape & 3] = sw;
@@ -363,7 +356,7 @@ final class ReplayGround {
     int[] faces = SHAPES[path];
     for (int i = 0; i < faces.length; i += 4)
       r.triangle(v[faces[i+1]], v[faces[i+2]], v[faces[i+3]], faces[i] == 0 ? 0 : color, pick,
-          faces[i] == 0 || color == 0 ? base : texture);
+          faces[i] == 0 || color == 0 ? null : texture);
   }
 
   private static int lit(int color, int rise) {
@@ -426,9 +419,9 @@ final class ReplayGround {
               ne = strip[next + y], nw = strip[prev + y];
           int slope = z[index - 1] - z[cell + 1];
           Pattern texture = overhead ? null : layer.textures[cell];
-          int shade = lit(texture == null || texture.fallback < 0 ? layer.overlay[cell] : 0xffacacac, slope);
+          int shade = lit(texture == null ? layer.overlay[cell] : 0xffacacac, slope);
           int pick = layer == floor(cell) ? ~((x-1)*SIDE + y-1) : 0;
-          tile(r, pick, layer.shape[cell], shade, texture, overhead ? null : layer.under[cell], sw, se, ne, nw);
+          tile(r, pick, layer.shape[cell], shade, texture, sw, se, ne, nw);
         }
       }
     }

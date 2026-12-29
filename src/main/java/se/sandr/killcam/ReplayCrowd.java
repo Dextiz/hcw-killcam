@@ -92,7 +92,6 @@ final class ReplayCrowd {
       return new Shot(time, effect, delay, duration, fromX, fromY, toX, toY, name, npc, target);
     }
 
-    Shot tileShot() { return copy(time, null, false, TILE); }
     Shot at(int time) { return copy(time, combatant, npcShot, target); }
     Shot tracking(int key) { return copy(time, combatant, npcShot, key); }
   }

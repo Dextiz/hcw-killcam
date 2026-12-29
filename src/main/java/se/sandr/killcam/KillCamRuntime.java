@@ -55,10 +55,8 @@ final class KillCamRuntime {
   @Inject private ClientThread game;
   @Inject private KillCamConfig config;
   @Inject private ConfigManager settings;
-  @Inject private net.runelite.client.plugins.PluginManager plugins;
   @Inject private EventBus events;
   @Inject private OkHttpClient http;
-  @Inject private com.google.gson.Gson gson;
   @Inject private AudioPlayer audioPlayer;
   @Inject private SpriteManager sprites;
   @Inject private ItemManager items;
@@ -261,8 +259,7 @@ final class KillCamRuntime {
       game.invokeLater(() -> {
         if (!current() || !assets.active()) return true;
         try {
-          return job.advance() && assets.ready(job.world, () ->
-              ReplayHd.prepare(plugins, settings, gson, job.world, assets.budget));
+          return job.advance() && assets.ready(job.world);
         }
         catch (OutOfMemoryError error) { return assets.exhausted(); }
       });

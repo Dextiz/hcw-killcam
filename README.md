@@ -78,9 +78,9 @@ The plugin keeps a short rolling record of gameplay events. It uses RuneLite's l
 - A scene can include visible ground items across **59 × 59 tiles** and **9 × 9 chunks per plane** with rotations, heights and bridges across four planes.
 - Health bars, hitsplats, projectiles and effects use recorded positions and timing where available. Overheads and interface graphics scale separately from the 3D scene.
 - With **Animation Smoothing** enabled, the viewer interpolates compatible poses between recorded changes. Toggling it also works while paused. The replay clock and damage timings stay the same.
-- With [117 HD](https://runelite.net/plugin-hub/show/117hd) enabled at replay open, the viewer can use available materials, flow maps and area lighting from the installed plugin. It renders its own shadows. Reopen a clip after changing HD settings. 117 HD's in-game shaders, dynamic lights and post-processing are outside the replay renderer.
+- Replay graphics use RuneLite's game cache. The viewer renders the scene independently of your in-game GPU or 117 HD settings.
 
-Playback depends on the game revision, data captured, available assets and memory. Some map decorations and interfaces are simplified. Older relays may provide a smaller 3D recording without the camera or extended scene. The plugin cannot recover events missing from a recording.
+Playback depends on the game revision, data captured, available assets and memory. Some map decorations and interfaces are simplified. Older recordings may open in 3D without the camera or extended scene. Uploading requires a relay that supports the 80,000-byte format with player health bars. The hosted relay also serves compatible versions to older viewers. The plugin cannot recover events missing from a recording.
 
 ## Sharing and privacy
 

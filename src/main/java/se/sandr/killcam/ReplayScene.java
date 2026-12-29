@@ -61,8 +61,6 @@ final class ReplayScene {
     final ReplayGround[] ground;
     final Map<Pose, Mesh> models = new HashMap<>();
     final Map<Integer, Pattern> textures = new HashMap<>();
-    java.util.function.BooleanSupplier enabled;
-    ReplayRaster shadow;
     final Map<Integer, BufferedImage> icons = new HashMap<>();
     final Map<Integer, String> names = new HashMap<>(), items = new HashMap<>();
     final Map<Integer, Integer> levels = new HashMap<>();
@@ -158,7 +156,7 @@ final class ReplayScene {
       r.reset(cx, cy, land.height(cx, cy) + 95, camera.yaw, camera.pitch, camera.distance);
     }
     try {
-      r.light(world, land, x, y);
+      Arrays.fill(r.rgb, 0, r.width * r.height, 0x242b2a);
       scenery();
       if (f.state.visible) {
         hits.clear();

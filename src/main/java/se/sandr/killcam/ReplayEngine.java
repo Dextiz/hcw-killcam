@@ -1491,10 +1491,8 @@ final class ReplayEngine implements AutoCloseable {
       return !closed && !buffers.released && (optional ? isAlternate(target) : scene == target);
     }
 
-    boolean ready(ReplayScene.World world, Runnable prepare) {
+    boolean ready(ReplayScene.World world) {
       return !active() || submit(() -> {
-        if (!active()) return;
-        prepare.run();
         if (!active()) return;
         target.world = world;
         if (optional) finishAlternate(target);
