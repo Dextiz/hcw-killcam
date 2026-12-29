@@ -1,151 +1,95 @@
 package se.sandr.killcam;
 
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.LinkedHashMap;
+import static se.sandr.killcam.ReplayArena.*;
+import static se.sandr.killcam.ReplayGround.RADIUS;
+import java.util.*;
 import java.util.List;
-import java.util.Map;
-import net.runelite.api.Actor;
-import net.runelite.api.ActorSpotAnim;
-import net.runelite.api.Client;
-import net.runelite.api.GameObject;
-import net.runelite.api.GraphicsObject;
-import net.runelite.api.GroundObject;
-import net.runelite.api.NPC;
-import net.runelite.api.Perspective;
-import net.runelite.api.Player;
-import net.runelite.api.Scene;
-import net.runelite.api.TileObject;
-import net.runelite.api.WorldView;
+import net.runelite.api.*;
 import net.runelite.api.coords.LocalPoint;
 import net.runelite.api.coords.WorldPoint;
-import se.sandr.killcam.ReplayArena.Floor;
-import se.sandr.killcam.ReplayArena.Impact;
-import se.sandr.killcam.ReplayArena.Snapshot;
-import se.sandr.killcam.ReplayArena.Tornado;
 
-final class ReplayArenaCapture {
-  private static final int RANGE = ReplayGround.RADIUS;
-  private Scene scene;
-  private WorldPoint center;
-  private boolean floorDirty = true;
-  private final ReplayObjectsCapture objects = new ReplayObjectsCapture();
-  private List<Floor> floor = List.of();
+final class ReplayArenaCapture extends ReplayObjectsCapture {
+  ReplayArenaCapture() { super(true); }
+  private final List<Tornado> tornadoes = new ArrayList<>();
+  private final List<Impact> impacts = new ArrayList<>();
+  private final long[] priority = new long[MAX_IMPACTS];
   private Snapshot current = Snapshot.EMPTY;
+  private int cycle;
 
   Snapshot current() { return current; }
 
-  void reset() {
-    scene = null;
-    center = null;
-    floorDirty = true;
-    floor = List.of();
+  @Override void reset() {
+    super.reset();
     current = Snapshot.EMPTY;
-    objects.reset();
+    tornadoes.clear();
+    impacts.clear();
   }
 
-  void sceneObjectChanged(TileObject object) {
-    if (ReplayArena.dangerFloor(object.getId())) floorDirty = true;
-    else objects.changed(object);
-  }
+  void sceneObjectChanged(TileObject object) { changed(object); }
 
   boolean sample(Client client, Player player, NPC opponent) {
-    WorldView view = player.getWorldView();
-    LocalPoint point = player.getLocalLocation();
+    var view = player.getWorldView();
+    var point = player.getLocalLocation();
     if (view == null || point == null || view.getScene() == null) return false;
     int plane = player.getWorldLocation().getPlane();
-    WorldPoint position = WorldPoint.fromLocal(view, point.getX(), point.getY(), plane);
-    if (scene != view.getScene() || !position.equals(center) || floorDirty) {
-      scene = view.getScene();
-      center = position;
-      floor = readFloor(view, point, plane);
-      floorDirty = false;
-    }
-
-    List<Tornado> tornadoes = new ArrayList<>();
+    var position = WorldPoint.fromLocal(view, point.getX(), point.getY(), plane);
+    var props = sample(client, view, point, plane, position);
+    tornadoes.clear();
     for (NPC npc : view.npcs()) {
-      if (!ReplayArena.tornado(npc.getId()) || npc.getWorldLocation().distanceTo(position) > RANGE) continue;
-      LocalPoint local = npc.getLocalLocation();
+      int id = npc.getId();
+      if (!tornado(id) || npc.getWorldLocation().distanceTo(position) > RADIUS) continue;
+      var local = npc.getLocalLocation();
       if (local == null) continue;
       int seq = npc.getAnimation();
       int frame = seq >= 0 ? npc.getAnimationFrame() : npc.getPoseAnimationFrame();
-      if (seq < 0) seq = npc.getPoseAnimation();
-      tornadoes.add(new Tornado(npc.getIndex(), npc.getId(), worldX(view, local), worldY(view, local),
-          npc.getCurrentOrientation() & 2047, seq, Math.max(0, frame)));
-      if (tornadoes.size() == ReplayArena.MAX_TORNADOES) break;
+      tornadoes.add(new Tornado(npc.getIndex(), id, originX + local.getX(), originY + local.getY(),
+          npc.getCurrentOrientation() & 2047, seq < 0 ? npc.getPoseAnimation() : seq, Math.max(0, frame)));
+      if (tornadoes.size() == MAX_TORNADOES) break;
     }
-    tornadoes.sort(java.util.Comparator.comparingInt(tornado -> tornado.index));
+    if (tornadoes.size() > 1) tornadoes.sort(Comparator.comparingInt(t -> t.index));
 
-    List<Impact> impacts = new ArrayList<>();
-    int cycle = client.getGameCycle();
-    readActorEffects(view, player, cycle, impacts);
+    impacts.clear();
+    cycle = client.getGameCycle();
+    effects(player, point);
     if (opponent != null && opponent.getWorldView() == view && opponent.getWorldLocation().getPlane() == plane)
-      readActorEffects(view, opponent, cycle, impacts);
-    if (view.getGraphicsObjects() != null) {
-      for (GraphicsObject effect : view.getGraphicsObjects()) {
-        if (impacts.size() >= ReplayArena.MAX_IMPACTS) break;
-        if (effect.finished() || effect.getLevel() != plane || effect.getStartCycle() > cycle
-            || effect.getId() < 0 || effect.getAnimationFrame() < 0) continue;
-        LocalPoint local = effect.getLocation();
-        if (local == null || Math.abs(local.getSceneX() - point.getSceneX()) > RANGE
-            || Math.abs(local.getSceneY() - point.getSceneY()) > RANGE) continue;
-        int height = Perspective.getTileHeight(client, local, plane) - effect.getZ();
-        impacts.add(new Impact(effect.getId(), worldX(view, local), worldY(view, local), height,
-            effect.getAnimationFrame()));
-      }
+      effects(opponent, opponent.getLocalLocation());
+    int reserved = impacts.size();
+    var graphics = view.getGraphicsObjects();
+    if (graphics != null) for (GraphicsObject effect : graphics) {
+      if (reserved == MAX_IMPACTS) break;
+      if (effect.finished() || effect.getLevel() != plane || effect.getStartCycle() > cycle) continue;
+      int id = effect.getId(), frame = effect.getAnimationFrame();
+      if (id < 0 || frame < 0) continue;
+      var local = effect.getLocation();
+      if (local == null || Math.abs(local.getSceneX() - point.getSceneX()) > RADIUS
+          || Math.abs(local.getSceneY() - point.getSceneY()) > RADIUS) continue;
+      int dx = local.getX() - point.getX(), dy = local.getY() - point.getY();
+      long rank = (long) (dx*dx + dy*dy) << 32 | (long) local.getX() << 16 | local.getY();
+      int i = impacts.size();
+      while (i > reserved && priority[i-1] > rank) i--;
+      if (i == MAX_IMPACTS) continue;
+      if (impacts.size() == MAX_IMPACTS) impacts.remove(MAX_IMPACTS-1);
+      System.arraycopy(priority, i, priority, i+1, impacts.size()-i);
+      priority[i] = rank;
+      impact(i, local, id, Perspective.getTileHeight(client, local, plane) - effect.getZ(), frame);
     }
-
-    Snapshot sampled = new Snapshot(floor, List.copyOf(tornadoes), List.copyOf(impacts),
-        objects.sample(client, view, point, plane, position));
-    if (sampled.equals(current)) return false;
-    current = sampled;
+    if (floor.equals(current.floor) && props.equals(current.props)
+        && tornadoes.equals(current.tornadoes) && impacts.equals(current.impacts)) return false;
+    current = new Snapshot(floor, List.copyOf(tornadoes), List.copyOf(impacts), props);
     return true;
   }
 
-  private static void readActorEffects(WorldView view, Actor actor, int cycle, List<Impact> effects) {
-    LocalPoint point = actor.getLocalLocation();
-    if (point == null || actor.getSpotAnims() == null) return;
-    for (ActorSpotAnim anim : actor.getSpotAnims()) {
-      if (effects.size() >= ReplayArena.MAX_IMPACTS) break;
-      if (anim.getId() >= 0 && anim.getFrame() >= 0 && anim.getStartCycle() <= cycle) {
-        effects.add(new Impact(anim.getId(), worldX(view, point), worldY(view, point),
-            anim.getHeight(), anim.getFrame()));
-      }
+  private void effects(Actor actor, LocalPoint position) {
+    var effects = position == null ? null : actor.getSpotAnims();
+    if (effects == null) return;
+    for (ActorSpotAnim anim : effects) {
+      if (impacts.size() >= MAX_IMPACTS) break;
+      int id = anim.getId(), frame = anim.getFrame();
+      if (id >= 0 && frame >= 0 && anim.getStartCycle() <= cycle) impact(impacts.size(), position, id, anim.getHeight(), frame);
     }
   }
 
-  static List<Floor> readFloor(WorldView view, LocalPoint position, int plane) {
-    Map<Integer, Floor> floor = new LinkedHashMap<>();
-    int x = position.getSceneX(), y = position.getSceneY();
-    CaptureTiles.visit(CaptureTiles.level(view, plane), x - RANGE, y - RANGE,
-        x + RANGE, y + RANGE, ReplayGround.SIDE, null, (tx, ty, tile) -> {
-          if (tile == null) return;
-          GroundObject ground = tile.getGroundObject();
-          if (ground != null) putFloor(floor, ground, ground.getConfig());
-          GameObject[] objects = tile.getGameObjects();
-          if (objects != null) for (GameObject object : objects)
-            if (object != null) putFloor(floor, object, object.getConfig());
-        });
-    if (floor.size() <= ReplayArena.MAX_FLOORS) return List.copyOf(floor.values());
-    int wx = view.getBaseX() + x, wy = view.getBaseY() + y;
-    var closest = new ArrayList<>(floor.values());
-    closest.sort(Comparator.comparingInt(f -> (f.x - wx) * (f.x - wx) + (f.y - wy) * (f.y - wy)));
-    return List.copyOf(closest.subList(0, ReplayArena.MAX_FLOORS));
-  }
-
-  private static void putFloor(Map<Integer, Floor> floor, TileObject object, int config) {
-    if (!ReplayArena.dangerFloor(object.getId())) return;
-    WorldPoint position = object.getWorldLocation();
-    if (position == null) return;
-    int x = position.getX(), y = position.getY();
-    floor.put(x << 14 | y, new Floor(x, y, object.getId(), config & 31, (config >> 6 & 3) * 512));
-  }
-
-  private static int worldX(WorldView view, LocalPoint point) {
-    return view.getBaseX() * Perspective.LOCAL_TILE_SIZE + point.getX();
-  }
-
-  private static int worldY(WorldView view, LocalPoint point) {
-    return view.getBaseY() * Perspective.LOCAL_TILE_SIZE + point.getY();
+  private void impact(int i, LocalPoint point, int id, int height, int frame) {
+    impacts.add(i, new Impact(id, originX + point.getX(), originY + point.getY(), height, frame));
   }
 }

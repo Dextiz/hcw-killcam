@@ -58,8 +58,7 @@ public class ReplayPairTest {
       clip.names.remember(25, "HCW Demo");
     }
     clip.pov = new PovTrack();
-    int[] eye = PovFixedTest.eye().clone();
-    eye[3] = pk ? 4096 : 12288;
+    int[] eye = {0, -2000, 2000, pk ? 4096 : 12288, 2048, 512, 4, 4, 512, 334, 765, 503};
     clip.pov.rows(PovTrack.CAM).add(new PovTrack.Row(0, eye));
     clip.pov.rows(PovTrack.SOUND).add(new PovTrack.Row(8000, new int[]{pk ? 11 : 22, 0, 0, -1}));
     return clip;

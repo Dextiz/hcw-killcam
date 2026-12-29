@@ -26,13 +26,10 @@ package se.sandr.killcam.cache.definitions;
 
 
 
-public class ItemDefinition
-{
-	public int resizeX = 128, resizeY = 128, resizeZ = 128;
-	public short[] colorFind, colorReplace, textureFind, textureReplace;
-	public int ambient, contrast;
-	public int[] countCo, countObj;
-	public int maleModel0 = -1, maleModel1 = -1, maleModel2 = -1;
-	public int femaleModel0 = -1, femaleModel1 = -1, femaleModel2 = -1;
-	public int maleOffset, femaleOffset;
+public class ItemDefinition extends ModelMaterial {
+  public int resizeX = 128, resizeY = 128, resizeZ = 128;
+  public int[] countCo, countObj;
+  public int maleModel0 = -1, maleModel1 = -1, maleModel2 = -1;
+  public int femaleModel0 = -1, femaleModel1 = -1, femaleModel2 = -1;
+  public int maleOffset, femaleOffset;
 }

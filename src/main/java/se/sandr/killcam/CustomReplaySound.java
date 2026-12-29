@@ -1,32 +1,20 @@
 package se.sandr.killcam;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicLong;
-import lombok.RequiredArgsConstructor;
 import net.runelite.client.audio.AudioPlayer;
 import net.runelite.client.util.Filepath;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
-@RequiredArgsConstructor
+@lombok.extern.slf4j.Slf4j
+@lombok.RequiredArgsConstructor
 final class CustomReplaySound implements AutoCloseable {
-  private static final Logger LOG = LoggerFactory.getLogger(CustomReplaySound.class);
   private static final int MAX_FILE_BYTES = 2 * 1024 * 1024;
   private final KillCamRuntime.PluginDirectory pluginDirectory;
   private final AudioPlayer player;
-  private final ExecutorService audio = Executors.newSingleThreadExecutor(task -> {
-    Thread thread = new Thread(task, "hcw-replay-sound");
-    thread.setDaemon(true);
-    return thread;
-  });
+  private final ExecutorService audio = Executors.newSingleThreadExecutor(ReplayEngine.daemon("hcw-replay-sound"));
   private final AtomicLong playback = new AtomicLong();
   private volatile boolean closed;
 
@@ -44,7 +32,7 @@ final class CustomReplaySound implements AutoCloseable {
   private String save(Filepath selected) throws IOException {
     if (closed) throw new IOException("Replay sound is closed.");
     byte[] data;
-    try (InputStream input = selected.openInputStream()) {
+    try (var input = selected.openInputStream()) {
       data = input.readNBytes(MAX_FILE_BYTES + 1);
     }
     if (data.length > MAX_FILE_BYTES || !hasSupportedHeader(data)) {
@@ -70,7 +58,7 @@ final class CustomReplaySound implements AutoCloseable {
     try {
       audio.execute(() -> play(file, id, volume));
     } catch (RejectedExecutionException stopped) {
-
+      // Concurrent shutdown already invalidated the playback request.
     }
   }
 
@@ -81,7 +69,7 @@ final class CustomReplaySound implements AutoCloseable {
         player.play(sound, (float) (20 * Math.log10(Math.min(volume, 100) / 100.0)));
       }
     } catch (Exception e) {
-      LOG.debug("Could not play the custom HCW replay sound", e);
+      log.debug("Could not play the custom HCW replay sound", e);
     }
   }
 
@@ -91,11 +79,10 @@ final class CustomReplaySound implements AutoCloseable {
 
   private static boolean hasSupportedHeader(byte[] data) {
     if (data.length < 24) return false;
-    String container = new String(data, 0, 4, StandardCharsets.US_ASCII);
-    String format = new String(data, 8, 4, StandardCharsets.US_ASCII);
-    return ".snd".equals(container)
-        || ("RIFF".equals(container) && "WAVE".equals(format))
-        || ("FORM".equals(container) && ("AIFF".equals(format) || "AIFC".equals(format)));
+    String header = new String(data, 0, 12, StandardCharsets.US_ASCII);
+    return header.startsWith(".snd")
+        || header.startsWith("RIFF") && header.endsWith("WAVE")
+        || header.startsWith("FORM") && (header.endsWith("AIFF") || header.endsWith("AIFC"));
   }
 
   void stop() { playback.incrementAndGet(); }

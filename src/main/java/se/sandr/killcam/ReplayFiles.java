@@ -1,145 +1,142 @@
 package se.sandr.killcam;
 
-import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.attribute.FileTime;
+import java.io.*;
 import java.util.*;
-import java.util.concurrent.TimeUnit;
-import lombok.RequiredArgsConstructor;
 import net.runelite.client.util.Filepath;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import java.util.regex.Pattern;
+import static java.nio.file.StandardCopyOption.*;
+import static se.sandr.killcam.ReplayCodec.check;
+import se.sandr.killcam.FavoriteReplays.Entry;
+import se.sandr.killcam.RecentDeaths.Delivery;
 
+@lombok.RequiredArgsConstructor
 final class ReplayFiles {
-  private static final Logger LOG = LoggerFactory.getLogger(ReplayFiles.class);
-  private static final Pattern SAVED = Pattern.compile("([0-9]{1,19})_([0-9a-f-]{36})\\.(hcw|temporary)");
   private final KillCamRuntime.PluginDirectory root;
-  private final Map<Filepath, Snapshot> downloadHeaders = new HashMap<>();
-  private long checkedAt;
 
-  ReplayFiles(KillCamRuntime.PluginDirectory root) { this.root = root; }
-  Filepath saved() throws IOException { return root.get().joinSegment("saved-replays"); }
-  Filepath downloads() throws IOException { return root.get().joinSegment("downloaded-replays"); }
-
-  @RequiredArgsConstructor
-  static abstract class Identity {
+  static class Identity {
     final UUID id;
     final long receivedAt;
     final boolean pk;
+    final String displayName, player;
 
-    String basename() { return receivedAt + "_" + id; }
-    Filepath file(Filepath folder, String extension) { return folder.joinSegment(basename() + extension); }
-    boolean expired(long now) { return receivedAt <= now - ReplayNames.WEEK_MS; }
-  }
-
-  @RequiredArgsConstructor
-  private static final class Snapshot {
-    final DownloadedReplays.Entry entry;
-    final FileTime modified;
-    final long size;
-  }
-
-  List<FavoriteReplays.Entry> listSaved(long now) throws IOException {
-    var result = new ArrayList<FavoriteReplays.Entry>();
-    scanSaved(now, result);
-    return result;
-  }
-
-  boolean pruneSaved(long now) throws IOException { return scanSaved(now, null); }
-
-  private boolean scanSaved(long now, List<FavoriteReplays.Entry> result) throws IOException {
-    Filepath folder = saved();
-    String extension = result == null ? ".temporary" : ".hcw";
-    return scan(folder, (path, name) -> {
-      if (!name.endsWith(extension)) return false;
-      var match = SAVED.matcher(name);
-      if (!match.matches() || !path.isFile()) return false;
-      UUID id = UUID.fromString(match.group(2));
-      long at = Long.parseLong(match.group(1));
-      var entry = result == null ? new FavoriteReplays.Entry(id, at, null, false) : FavoriteReplays.readLabel(folder, id, at);
-      if (entry.expired(now) && (result == null ? name.equals(entry.basename() + extension) : !entry.starred)) {
-        removeSaved(folder, entry);
-        return true;
-      }
-      if (result != null) result.add(entry);
-      return false;
-    });
-  }
-
-  void removeSaved(Filepath folder, FavoriteReplays.Entry entry) throws IOException {
-    for (String extension : List.of(".pov", ".planes", ".hcw", ".meta", ".pk", ".temporary"))
-      entry.file(folder, extension).deleteIfExists();
-  }
-
-  synchronized List<DownloadedReplays.Entry> listDownloaded(long now) throws IOException {
-    if (now < checkedAt || now - checkedAt >= TimeUnit.MINUTES.toMillis(30)) {
-      downloadHeaders.clear();
-      checkedAt = now;
+    Identity(UUID id, long at, boolean pk, String name) {
+      this.id = id;
+      receivedAt = at;
+      this.pk = pk;
+      displayName = name;
+      player = RecentDeaths.playerKey(name);
     }
-    var result = new ArrayList<DownloadedReplays.Entry>();
-    var next = new HashMap<Filepath, Snapshot>();
-    scan(downloads(), (path, name) -> {
-      if (!name.endsWith(".hcc") || !path.isFile()) return false;
-      FileTime modified = path.getLastModifiedTime();
-      long size = path.size();
-      Snapshot cached = downloadHeaders.get(path);
-      var entry = cached != null && size == cached.size && modified.equals(cached.modified) ? cached.entry : null;
-      if (entry == null || !entry.available(now)) entry = DownloadedReplays.inspect(path, name, now);
-      if (entry != null) {
-        result.add(entry);
-        next.put(path, new Snapshot(entry, modified, size));
-      }
-      return false;
-    });
-    downloadHeaders.clear();
-    downloadHeaders.putAll(next);
-    return result;
-  }
 
-  synchronized void forget(Filepath path) { downloadHeaders.remove(path); }
-
-  static byte[] read(Filepath file, int limit) throws IOException {
-    try (var input = file.openInputStream()) {
-      return input.readNBytes(limit + 1);
+    boolean sameEvent(String name, boolean kill, long at) {
+      return pk == kill && player.equals(RecentDeaths.playerKey(name))
+          && Math.abs(receivedAt - at) <= RecentDeaths.MAX_CLIP_DELAY_MS;
     }
   }
 
-  void write(Filepath folder, String name, byte[] bytes) throws IOException {
-    Filepath destination = folder.joinSegment(name);
-    forget(destination);
-    Filepath staging = folder.createTempFile("replay-", ".tmp");
-    try {
-      staging.write(bytes);
-      try {
-        staging.moveTo(destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-      } catch (AtomicMoveNotSupportedException e) {
-        staging.moveTo(destination, StandardCopyOption.REPLACE_EXISTING);
-      }
-    } finally {
-      staging.deleteIfExists();
-    }
+  private Filepath folder() throws IOException {
+    var path = root.get().joinSegment("history-v1");
+    path.createDirectories();
+    return path;
   }
 
-  @FunctionalInterface interface Visit {
-    boolean file(Filepath path, String name) throws IOException;
+  private static Entry header(DataInputStream in, UUID id) throws IOException {
+    check(in.readInt() == 0x48434d31, "Unknown replay");
+    long at = in.readLong();
+    boolean pk = in.readBoolean();
+    String player = in.readUTF(), owner = in.readUTF(), state = in.readUTF();
+    check(at > 0 && at <= Long.MAX_VALUE - ReplayNames.WEEK_MS && ReplayNames.player(player) != null
+        && (owner.isEmpty() || ReplayNames.player(owner) != null), "Bad metadata");
+    return new Entry(id, at, pk, player, owner, state.isEmpty() ? null : Delivery.valueOf(state),
+        in.readInt(), in.readInt(), in.readInt());
   }
 
-  private static boolean scan(Filepath folder, Visit visit) throws IOException {
-    if (!folder.exists()) return false;
-    boolean changed = false;
-    try (var files = folder.walk(1)) {
-      for (var paths = files.iterator(); paths.hasNext(); ) {
-        Filepath path = paths.next();
+  private static DataInputStream input(Filepath file) throws IOException {
+    return new DataInputStream(new BufferedInputStream(file.openInputStream()));
+  }
+
+  synchronized List<Entry> list(long now) throws IOException {
+    var dir = folder();
+    var entries = new ArrayList<Entry>();
+    try (var stream = dir.walk(1)) {
+      for (var it = stream.iterator(); it.hasNext();) {
+        var file = it.next();
+        String name = file.getFileName();
+        if (!name.endsWith(".clip")) continue;
         try {
-          changed |= visit.file(path, path.getFileName());
-        } catch (IllegalArgumentException | IOException | UncheckedIOException e) {
-          LOG.debug("Skipping invalid or unavailable replay until the next scan", e);
+          UUID id = UUID.fromString(name.substring(0, name.length() - 5));
+          Entry e;
+          try (var in = input(file)) { e = header(in, id); }
+          e.star = dir.joinSegment(id + ".star").isFile();
+          var seen = dir.joinSegment(id + ".seen");
+          e.seen = seen.isFile();
+          if (e.fromRelay && !e.star && e.receivedAt + ReplayNames.WEEK_MS <= now) {
+            file.deleteIfExists();
+            seen.deleteIfExists();
+          } else entries.add(e);
+        } catch (IllegalArgumentException | IOException ignored) {
+          // A damaged record must not hide intact recordings.
         }
       }
     }
-    return changed;
+    return entries;
+  }
+
+  synchronized void mark(UUID id, String suffix, boolean on) throws IOException {
+    var dir = folder();
+    var marker = dir.joinSegment(id + suffix);
+    if (!on) marker.deleteIfExists();
+    else if (dir.joinSegment(id + ".clip").isFile()) marker.write(new byte[0]);
+  }
+
+  synchronized void write(Entry e, byte[]... parts) throws IOException {
+    var dir = folder();
+    var temp = dir.createTempFile("replay", ".tmp");
+    var file = dir.joinSegment(e.id + ".clip");
+    try {
+      try (var out = new DataOutputStream(new BufferedOutputStream(temp.openOutputStream()))) {
+        out.writeInt(0x48434d31);
+        out.writeLong(e.receivedAt);
+        out.writeBoolean(e.pk);
+        out.writeUTF(e.displayName);
+        out.writeUTF(e.ownerName);
+        out.writeUTF(e.fromRelay ? "" : e.delivery.name());
+        out.writeInt(e.kind);
+        out.writeInt(e.revision);
+        out.writeInt(e.total);
+        for (byte[] bytes : parts) {
+          out.writeInt(bytes == null ? 0 : bytes.length);
+          if (bytes != null) out.write(bytes);
+        }
+      }
+      try {
+        temp.moveTo(file, ATOMIC_MOVE, REPLACE_EXISTING);
+      } catch (java.nio.file.AtomicMoveNotSupportedException unavailable) {
+        temp.moveTo(file, REPLACE_EXISTING);
+      }
+    } finally {
+      temp.deleteIfExists();
+    }
+  }
+
+  private static byte[] read(DataInputStream in, int bound) throws IOException {
+    int length = in.readInt();
+    check(length >= 0 && length <= bound, "Invalid replay size");
+    if (length == 0) return null;
+    byte[] bytes = new byte[length];
+    in.readFully(bytes);
+    return bytes;
+  }
+
+  synchronized byte[][] load(Entry e) throws IOException {
+    try (var in = input(folder().joinSegment(e.id + ".clip"))) {
+      Entry h = header(in, e.id);
+      check(e.receivedAt == h.receivedAt && e.delivery == h.delivery && e.ownerName.equals(h.ownerName)
+          && e.revision == h.revision && e.total == h.total && e.pk == h.pk
+          && e.displayName.equals(h.displayName) && e.kind == h.kind, "Replay changed");
+      byte[] base = read(in, ReplayCodec.LOCAL_LIMIT);
+      check(base != null && base.length >= 2, "Missing replay");
+      return new byte[][]{base, read(in, PovTrack.MAX_FILE), read(in, SavedInstances.LIMIT)};
+    } catch (IllegalArgumentException invalid) {
+      throw new IOException(invalid);
+    }
   }
 }

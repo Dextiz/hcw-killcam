@@ -24,14 +24,19 @@
  */
 package se.sandr.killcam.cache.definitions;
 
-import lombok.Data;
+import se.sandr.killcam.cache.io.InputStream;
 
-@Data
-public class KitDefinition
-{
-	public short[] recolorToReplace;
-	public short[] recolorToFind;
-	public short[] retextureToFind;
-	public short[] retextureToReplace;
-	public int[] models;
+public final class KitDefinition extends ModelMaterial {
+  public int[] models;
+
+  public KitDefinition(byte[] bytes) {
+    var in = new InputStream(bytes);
+    for (int op; (op = in.readUnsignedByte()) != 0; ) {
+      if (op == 1) in.readUnsignedByte();
+      else if (op == 2 || op == 5) models = in.modelIds(in.readUnsignedByte(), op == 5, null);
+      else if (op == 40 || op == 41) readPairs(in, op);
+      else if (op >= 60 && op < 70) in.readUnsignedShort();
+      else if (op >= 70 && op < 80) in.readInt();
+    }
+  }
 }

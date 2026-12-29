@@ -2,26 +2,20 @@ package se.sandr.killcam;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
-import java.math.BigDecimal;
-import java.math.MathContext;
-import java.math.RoundingMode;
-import java.util.HashMap;
-import java.util.Map;
+import java.math.*;
+import java.util.*;
 import java.util.concurrent.TimeUnit;
+import java.util.function.IntToLongFunction;
 import javax.inject.Inject;
-import net.runelite.api.Item;
-import net.runelite.api.ItemComposition;
+import lombok.AllArgsConstructor;
 import net.runelite.api.ItemContainer;
 import net.runelite.api.gameval.ItemID;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.game.ItemManager;
 import net.runelite.client.util.QuantityFormatter;
-import okhttp3.Call;
-import okhttp3.OkHttpClient;
-import okhttp3.Request;
+import okhttp3.*;
 
 final class LocalBankValue {
-  private static final String UNKNOWN = "null";
   private static final MathContext DISPLAY_PRECISION = new MathContext(3, RoundingMode.DOWN);
   private static final String HCW_PRICES = "https://hcw.sandr.se/api/prices";
   private static final int MAX_RESPONSE = 2_000_000;
@@ -36,8 +30,7 @@ final class LocalBankValue {
   private long nextRefresh;
   private volatile Estimate estimate;
 
-  @Inject
-  LocalBankValue(ClientThread game, ItemManager items, Gson gson, OkHttpClient http) {
+  @Inject LocalBankValue(ClientThread game, ItemManager items, Gson gson, OkHttpClient http) {
     this.game = game;
     this.items = items;
     this.gson = gson;
@@ -46,32 +39,23 @@ final class LocalBankValue {
 
   void remember(String player, ItemContainer container, boolean hcw, boolean online) {
     Map<Integer, Long> snapshot = new HashMap<>();
-    for (Item item : container.getItems()) {
+    for (var item : container.getItems()) {
       if (item == null) continue;
-      int id = item.getId();
-      if (id <= 0 || item.getQuantity() <= 0 || id == ItemID.BANK_FILLER) continue;
+      int id = item.getId(), quantity = item.getQuantity();
+      if (id <= 0 || quantity <= 0 || id == ItemID.BANK_FILLER) continue;
       if (currencyValue(id) == 0) {
-        ItemComposition original = items.getItemComposition(id);
+        var original = items.getItemComposition(id);
         if (original.getPlaceholderTemplateId() != -1) continue;
         id = items.canonicalize(id);
         if (!items.getItemComposition(id).isTradeable()) continue;
       }
-      snapshot.merge(id, (long) item.getQuantity(), Long::sum);
+      snapshot.merge(id, (long) quantity, Long::sum);
     }
     owner = player;
     ownerOnHcw = hcw;
     bank = snapshot;
-    Map<Integer, Long> quotes = hcw && !prices.isEmpty() ? prices : null;
-    if (quotes == null) {
-      quotes = new HashMap<>();
-      for (int id : snapshot.keySet()) {
-        if (currencyValue(id) == 0) {
-          long price = items.getItemPrice(id);
-          if (price > 0) quotes.put(id, price);
-        }
-      }
-    }
-    estimate = estimate(player, bank, quotes);
+    estimate = hcw && !prices.isEmpty() ? estimate(player, bank, prices)
+        : new Estimate(player, bank, id -> Math.max(0, items.getItemPrice(id)));
     if (online) refreshIfNeeded();
   }
 
@@ -90,16 +74,17 @@ final class LocalBankValue {
   }
 
   static String label(Report report) {
-    if (report == null) return UNKNOWN;
+    if (report == null) return "-";
     return (report.partial ? "~" : "") + amount(report.gp);
   }
 
-  private static String amount(long gp) {
+  static String amount(long gp) {
     if (gp < 1_000_000) return QuantityFormatter.quantityToStackSize(gp);
     BigDecimal value = BigDecimal.valueOf(gp).round(DISPLAY_PRECISION).stripTrailingZeros();
-    if (gp < 1_000_000_000) return value.movePointLeft(6).toPlainString() + "M";
-    if (gp < 1_000_000_000_000L) return value.movePointLeft(9).toPlainString() + "B";
-    if (gp < 1_000_000_000_000_000L) return value.movePointLeft(12).toPlainString() + "T";
+    int digits = value.precision() - value.scale();
+    if (digits <= 9) return value.movePointLeft(6).toPlainString() + "M";
+    if (digits <= 12) return value.movePointLeft(9).toPlainString() + "B";
+    if (digits <= 15) return value.movePointLeft(12).toPlainString() + "T";
     return value.toString();
   }
 
@@ -159,45 +144,38 @@ final class LocalBankValue {
   }
 
   private static int currencyValue(int id) {
-    if (id == ItemID.COINS) return 1;
-    if (id == ItemID.PLATINUM) return 1000;
-    return 0;
+    return id == ItemID.COINS ? 1 : id == ItemID.PLATINUM ? 1000 : 0;
   }
 
   static Estimate estimate(String owner, Map<Integer, Long> bank, Map<Integer, Long> prices) {
-    long total = 0;
-    int unpriced = 0;
-    for (Map.Entry<Integer, Long> stack : bank.entrySet()) {
-      int id = stack.getKey();
-      long price = currencyValue(id);
-      if (price == 0) price = prices.getOrDefault(id, 0L);
-      if (price == 0) {
-        unpriced++;
-      } else {
-        long quantity = stack.getValue();
-        total = quantity > (Long.MAX_VALUE - total) / price ? Long.MAX_VALUE : total + quantity * price;
-      }
-    }
-    return new Estimate(owner, total, unpriced);
+    return new Estimate(owner, bank, id -> prices.getOrDefault(id, 0L));
   }
 
   static final class Estimate {
     final String owner;
     final Report report;
 
-    Estimate(String owner, long total, int unpriced) {
-      this.owner = owner.replace('\u00a0', ' ').strip();
-      report = total == 0 && unpriced > 0 ? null : new Report(total, unpriced > 0);
+    Estimate(String name, Map<Integer, Long> bank, IntToLongFunction market) {
+      owner = name.replace('\u00a0', ' ').strip();
+      long total = 0;
+      boolean partial = false;
+      for (var stack : bank.entrySet()) {
+        int id = stack.getKey();
+        long price = currencyValue(id);
+        if (price == 0) price = market.applyAsLong(id);
+        if (price == 0) partial = true;
+        else {
+          long count = stack.getValue();
+          total = count > (Long.MAX_VALUE - total) / price ? Long.MAX_VALUE : total + count * price;
+        }
+      }
+      report = total == 0 && partial ? null : new Report(total, partial);
     }
   }
 
+  @AllArgsConstructor
   static final class Report {
     final long gp;
     final boolean partial;
-
-    Report(long gp, boolean partial) {
-      this.gp = gp;
-      this.partial = partial;
-    }
   }
 }

@@ -16,23 +16,20 @@ final class ReplayPair {
     inAlternate = Partner.link(clip, primary);
   }
 
+  boolean visible() { return selected || split; }
+
   Partner partner(boolean alternate) {
     return !ready ? null : alternate ? inAlternate : inPrimary;
   }
 
+  @lombok.RequiredArgsConstructor(access = lombok.AccessLevel.PRIVATE)
   static final class Partner {
     final ReplayScene source;
     private final int key;
 
-    private Partner(ReplayScene source, int key) {
-      this.source = source;
-      this.key = key;
-    }
-
     private static Partner link(ReplayClip view, ReplayScene source) {
       var peer = source.clip;
-      boolean duel = view.demo == ReplayDemo.ENTRANA && peer.demo == ReplayDemo.ENTRANA;
-      if (!view.publicTrack || !peer.publicTrack || !duel && (!view.fromRelay || !peer.fromRelay)
+      if (!view.publicTrack || !peer.publicTrack || !view.fromRelay || !peer.fromRelay
           || (view.pkVictim == null) == (peer.pkVictim == null)) return null;
       int key = view.sharedNames.uniqueSlot(peer.name);
       if (key < 0) return null;
@@ -48,12 +45,13 @@ final class ReplayPair {
           || view.sceneAt(time) != 0 || peer.sceneAt(time) != 0) return null;
       var frame = peer.frames.get(peer.frameAt(time));
       var roster = view.crowd.frames.get(index);
-      if (!frame.state.visible || frame.time > time || time - frame.time > ReplayMotion.MAX_OBSERVED_GAP
-          || roster.time > time || time - roster.time > ReplayMotion.MAX_OBSERVED_GAP) return null;
+      if (!frame.state.visible || frame.time > time || time - frame.time > 620
+          || roster.time > time || time - roster.time > 620) return null;
       ReplayCrowd.Member found = null;
       for (var member : roster.members) {
         if (member.key != key || member.model >= 0) continue;
-        if (found != null || !ReplayTween.nearby(member.actor, frame.state.actor)) return null;
+        if (found != null || Math.abs(member.actor.x - frame.state.actor.x) > 2
+            || Math.abs(member.actor.y - frame.state.actor.y) > 2) return null;
         found = member;
       }
       return found;
@@ -91,8 +89,11 @@ final class ReplayPair {
   }
 
   static boolean matches(Death base, Death other) {
-    if (base == null || other == null || shared(base) != base || shared(other) != other
-        || !possible(base, other.id, other.receivedAt, other.player, other.pk)
+    return base != null && other != null && shared(base) == base && shared(other) == other && reciprocal(base, other);
+  }
+
+  static boolean reciprocal(Death base, Death other) {
+    if (!possible(base, other.id, other.receivedAt, other.player, other.pk)
         || base.revision != other.revision || base.marker != other.marker) return false;
     String killer = killer(base);
     return killer != null && !killer.equals(base.player) && killer.equals(killer(other));

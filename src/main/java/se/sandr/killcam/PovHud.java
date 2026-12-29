@@ -1,558 +1,454 @@
 package se.sandr.killcam;
 
+import static java.lang.Math.*;
+import static se.sandr.killcam.PovLayout.*;
 import static se.sandr.killcam.PovTrack.*;
-
 import java.awt.*;
+import java.awt.geom.Ellipse2D;
 import java.awt.image.BufferedImage;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.concurrent.ThreadLocalRandom;
-import net.runelite.api.Client;
 import net.runelite.api.gameval.InterfaceID;
-import net.runelite.api.gameval.SpriteID;
-import net.runelite.api.gameval.SpriteID.Staticons;
-import net.runelite.client.game.ItemManager;
-import net.runelite.client.game.SpriteManager;
+import static net.runelite.api.gameval.InterfaceID.*;
 
-final class PovHud {
-  private static final Color STONE = new Color(58, 49, 39, 239), FRAME = new Color(139, 122, 91);
-  private static final Color GOLD = new Color(255, 209, 94), SHADOW = new Color(12, 10, 7, 213);
-  private static final int[] ORBS = {
-    Staticons.HITPOINTS, Staticons.PRAYER, Staticons.AGILITY, Staticons.ATTACK
-  };
-  private static final Color[] INK = {
-    new Color(142, 25, 25), new Color(37, 99, 106), new Color(128, 101, 12), new Color(39, 112, 65)
-  };
-  private final PovCursor pointer;
-  private final PovOptions options;
-  private final Map<Long, BufferedImage> stacks = new LinkedHashMap<>();
-  private final Map<Integer, BufferedImage> art = new LinkedHashMap<>();
-  private final Map<Integer, String> labels = new LinkedHashMap<>();
-  private final ArrayList<Long> stackKeys;
-  private final ArrayList<Integer> artKeys;
+final class PovHud extends PovPaint {
+  private static final Color STONE = new Color(0x41392e), EDGE = new Color(0x89765a),
+      GLASS = new Color(35, 29, 22, 185), GOLD = new Color(0xffbe55);
+  private static final int[] TABS = PovLabels.ids("tab-sprites", 14),
+      ORBS = PovLabels.ids("orb-sprites", 8), ACTIVE = PovLabels.ids("active-sprites", 8);
+  private static final int[] GROUP = {COMBAT_INTERFACE, InterfaceID.STATS, -1,
+      InterfaceID.INVENTORY, WORNITEMS, PRAYERBOOK, MAGIC_SPELLBOOK};
+  private static final String[] STYLES = PovLabels.load("combat-styles", 59);
+  private static final String[] CHANNEL = PovLabels.load("channels", 7);
+  private static final Color[] DOT = {Color.RED, Color.YELLOW, Color.WHITE, Color.GREEN,
+      Color.CYAN, Color.MAGENTA, Color.ORANGE};
+  private static final Polygon ARROW = new Polygon(
+      new int[]{0, 0, 4, 7, 10, 7, 12}, new int[]{0, 16, 12, 19, 18, 11, 11}, 7);
+
+  private static final int[][] FRAME = PovLabels.positions("fixed-frame", 11);
+  private static final int[] BOOKS = {903,1580,1581,1708};
+  private static final Font TITLE = BOLD.deriveFont(36f);
+  private static final int DOWN = 316 | 1 << 16, WALK = PovCapture.verb("Walk here");
+  private final ReplayClip clip;
   private final PovTrack tape;
-  private final PovFixed fixedFrame;
-  private final boolean resizable;
-  private final PovAttack attack;
-  private final ReplayLevels levels;
-  private ReplayClip recording;
-  private final SkillTab skills = new SkillTab();
-  private boolean needStats;
-  private int loadedItems, loadedArt;
+  final PovOptions options;
+  private final ReplayProfileCard card;
+  private final Map<Integer, BufferedImage> art;
+  private final Map<Long, BufferedImage> stacks;
+  private int width, height;
 
-  static long key(int item, int qty) {
-    return ((long) item << 32) | (qty & 0xffffffffL);
-  }
-
-  PovHud(PovTrack tape, ReplayLevels levels, String player) {
-    this(
-        tape,
-        levels,
-        player,
-        new PovCursor(
-            tape.rows(POINTER).stream().anyMatch(row -> row.v.length == 3)
-                ? PovCursor.pick(ThreadLocalRandom.current())
-                : 0));
-  }
-
-  PovHud(PovTrack tape, ReplayLevels levels, String player, PovCursor pointer) {
-    this.tape = tape;
-    this.levels = levels;
-    this.pointer = pointer;
-    options = new PovOptions(tape, labels);
-    resizable = tape.rows(CAM).stream().anyMatch(r -> PovProjection.resizable(r.v));
-    fixedFrame =
-        resizable || tape.rows(CAM).stream().anyMatch(r -> PovProjection.fixed(r.v))
-            ? new PovFixed(tape, art, player, resizable)
-            : null;
-    for (int id : ORBS) art.put(id, null);
-    for (int ch : new int[] {BAG, GEAR})
-      for (Row r : tape.rows(ch))
-        for (int i = 0; i < r.v.length && stacks.size() < 192; i += 2)
-          if (r.v[i] > 0) stacks.put(key(r.v[i], r.v[i + 1]), null);
-    for (Row r : tape.rows(PANEL))
-      if (r.v.length > 0 && r.v[0] == InterfaceID.STATS) needStats = true;
-    for (Row r : tape.rows(TOOLTIP))
-      for (int i = 8; i < r.v.length; i += 3) if (r.v[i] != 0) stacks.put(key(r.v[i], 1), null);
-    if (tape.rows(PANEL).stream().anyMatch(r -> r.v.length > 0 && r.v[0] == InterfaceID.PRAYERBOOK))
-      art.put(SpriteID.Prayerglow.ACTIVATED, null);
-    attack =
-        tape.rows(PANEL).stream()
-                .anyMatch(r -> r.v.length == 6 && r.v[0] == InterfaceID.COMBAT_INTERFACE)
-            ? new PovAttack(art)
-            : null;
-    int iconBudget = art.size() + 320;
-    for (Row r : tape.rows(ICONS))
-      for (int i = 0; i < r.v.length && art.size() < iconBudget; i += 6)
-        if (r.v[i] > 0 && r.v[i] < 65536) art.put(r.v[i], null);
-    for (int id : ReplayItemPanel.SLOTS) art.put(id, null);
+  PovHud(ReplayProfileCard card) {
+    clip = card.clip;
+    this.card = card;
+    art = card.art;
+    int limit = art.size() + 384;
+    stacks = card.stacks;
+    tape = clip.pov;
+    options = new PovOptions(clip);
+    boolean fixed = tape.rows(CAM).stream().anyMatch(r -> PovProjection.fixed(r.v));
+    boolean resize = tape.rows(CAM).stream().anyMatch(r -> PovProjection.resizable(r.v));
+    if (fixed) {
+      card.reserve(4,1182);
+      for (int[] piece : FRAME) card.reserve(piece[0]);
+    }
+    if (resize) card.reserve(1177,1173,1174,1175,1176,1180,1181,542);
+    if (resize || tape.rows(CAM).stream().anyMatch(r -> PovProjection.fixed(r.v) && !PovProjection.expanded(r.v)))
+      card.reserve(1017,316,DOWN);
+    card.reserve(1018,3051,3053,3057,169,1071,1059,1196,1438,1439,2420,1026,1027,1030);
+    if (tape.total(MINIMAP) == 0 || tape.rows(MINIMAP).stream().anyMatch(r -> r.v.length == 2 && r.v[1] > 0)) {
+      for (int i = 0; i < DOT.length; i++) card.reserve(300 | i << 16);
+      if (tape.total(DEST) > 0) card.reserve(422);
+    }
+    if (tape.total(CLICKS) > 0)
+      for (int i = 0; i < 8; i++) card.reserve(299 | i << 16);
+    card.reserve(TABS);
+    card.reserve(ORBS);
+    card.reserve(ACTIVE);
+    for (Row row : tape.rows(VITAL)) card.reserve(book(row.v));
+    if (tape.rows(PANEL).stream().anyMatch(r -> r.v.length > 0 && r.v[0] == COMBAT_INTERFACE))
+      for (int id = 1141; id <= 1158; id++) card.reserve(id);
+    for (Row row : tape.rows(PANEL)) {
+      if (row.v.length == 0) continue;
+      if (row.v[0] == PRAYERBOOK) card.reserve(net.runelite.api.gameval.SpriteID.Prayerglow.ACTIVATED);
+    }
+    for (int ch : new int[]{STATUS, LAYOUT, ICONS})
+      for (Row row : tape.rows(ch))
+        for (int i = ch == LAYOUT ? ART : 0; i < row.v.length && art.size() < limit; i += ch == ICONS ? 6 : 1)
+          if (row.v[i] > 0) art.put(row.v[i], null);
+    for (Row row : tape.rows(TOOLTIP))
+      for (int i = 8; i < row.v.length && stacks.size() < 288; i += 3)
+        if (row.v[i] > 0) stacks.put(key(row.v[i], 1), null);
     PovNumbers.reserve(tape, art, stacks);
-    stackKeys = new ArrayList<>(stacks.keySet());
-    artKeys = new ArrayList<>(art.keySet());
   }
 
-  private ReplayLevels.State displayedLevels(int time) {
-    if (recording != null) return recording.displayLevels(time);
-    return levels == null ? null : levels.at(time);
+  private static int book(int[] v) {
+    return v.length == 16 && v[10] >= 0 && v[10] < BOOKS.length ? BOOKS[v[10]] : BOOKS[0];
   }
 
-  void roster(ReplayClip clip) {
-    recording = clip.pov == tape ? clip : null;
-    options.roster(clip);
+  private static double scale(int[] camera, int w, int h) {
+    return min((double) w / camera[10], (double) h / camera[11]);
   }
 
-  boolean load(SpriteManager sprites, ItemManager items, int maxId, Client client) {
-    pointer.load(items, maxId);
-    options.load(client, maxId);
-    for (int i = 0; i < 6 && loadedArt < artKeys.size(); i++) {
-      int id = artKeys.get(loadedArt++);
-      try {
-        BufferedImage image = sprites.getSprite(id & 65535, id >>> 16);
-        art.put(id, attack == null ? image : PovAttack.pad(client, id, image));
-      } catch (RuntimeException ignored) {
-      }
+  Rectangle viewport(int w, int h, int time) {
+    var c = tape.at(CAM, time);
+    if (c.length != 12) return new Rectangle(0, 0, w, h);
+    double s = scale(c, w, h);
+    return new Rectangle((int) round((w - c[10] * s) / 2 + s * c[6]),
+        (int) round((h - c[11] * s) / 2 + s * c[7]),
+        (int) round(c[8] * s), (int) round(c[9] * s));
+  }
+
+  boolean covers(int x, int y, int time) {
+    if (width <= 0 || height <= 0) return false;
+    Sample frame = tape.sample(time);
+    int[] c = frame.at(CAM), p = frame.at(PANEL), tip = frame.at(TOOLTIP);
+    if (c.length != 12) return false;
+    double s = scale(c, width, height);
+    int u = (int) floor((x - width * .5) / s + c[10] * .5);
+    int v = (int) floor((y - height * .5) / s + c[11] * .5);
+    return !inside(u, v, c, 6) || at(frame, c).covers(u, v)
+        || p.length == 6 && inside(u, v, p, 1)
+        || tip.length >= 8 && inside(u, v, tip, 3) || PovOptions.contains(frame.at(PovTrack.MENU), u, v);
+  }
+
+  void paint(Graphics2D parent, int w, int h, int time, BufferedImage terrain) {
+    width = w;
+    height = h;
+    if (w <= 0 || h <= 0) return;
+    Sample frame = tape.sample(time);
+    var c = frame.at(CAM);
+    if (c.length != 12) return;
+    frame.syncHealth(clip);
+    double s = scale(c, w, h);
+    Graphics2D g = (Graphics2D) parent.create();
+    try {
+      g.translate((w - c[10] * s) / 2, (h - c[11] * s) / 2);
+      scaleUi(g, s);
+      g.clipRect(0, 0, c[10], c[11]);
+      noTextAA(g);
+      g.setFont(SMALL);
+      PovLayout layout = at(frame, c);
+      frame(g, layout, c);
+      chat(g, layout);
+      map(g, layout, frame, terrain);
+      orbs(g, layout, frame);
+      panel(g, layout, frame);
+      PovNumbers.paint(frame, g, art, stacks);
+      PovBooks.tooltip(g, frame, stacks, clip.publicTrack || clip.fromRelay);
+      g.setFont(BOLD);
+      options.paintHover(g, frame);
+      var cursor = frame.at(POINTER);
+      options.paintMenu(g, frame, cursor);
+      pointer(g, frame, cursor, c, layout);
+    } finally {
+      g.dispose();
     }
-    for (int i = 0; i < 5 && loadedItems < stackKeys.size(); i++) {
-      long k = stackKeys.get(loadedItems++);
-      int id = (int) (k >>> 32), qty = (int) k;
-      if (id < 1 || id >= maxId) continue;
-      try {
-        stacks.put(k, items.getImage(id, qty, false));
-        labels.put(id, items.getItemComposition(id).getName());
-      } catch (RuntimeException ignored) {
-      }
-    }
-    if (needStats)
-      try {
-        needStats = !skills.load(sprites);
-      } catch (RuntimeException ignored) {
-        needStats = false;
-      }
-    return loaded();
   }
 
-  boolean loaded() {
-    return options.ready()
-        && !needStats
-        && loadedArt == artKeys.size()
-        && loadedItems == stackKeys.size();
+  private static void box(Graphics2D g, Rectangle b, Color fill) {
+    fill(g, fill, b.x, b.y, b.width, b.height);
+    outline(g, EDGE, b.x, b.y, b.width - 1, b.height - 1);
   }
 
-  static void text(Graphics2D g, String label, int x, int y, Color color) {
-    g.setColor(Color.BLACK);
-    g.drawString(label, x + 1, y + 1);
-    g.setColor(color);
-    g.drawString(label, x, y);
+  private boolean stretch(Graphics2D g, int id, Rectangle b) {
+    var image = art.get(id);
+    if (image == null) return false;
+    g.drawImage(image, b.x, b.y, b.width, b.height, null);
+    return true;
   }
 
-  static void box(Graphics2D g, int x, int y, int w, int h, Color fill) {
-    g.setColor(SHADOW);
-    g.fillRect(x - 2, y - 2, w + 4, h + 4);
-    g.setColor(fill);
-    g.fillRect(x, y, w, h);
-    g.setColor(FRAME);
-    g.drawRect(x - 1, y - 1, w + 1, h + 1);
-  }
-
-  static void quantity(Graphics2D g, int amount, int x, int y) {
-    if (amount <= 1) return;
-    Font before = g.getFont();
-    g.setFont(PovPaint.SMALL);
-    String label = PovPaint.amount(amount, 100_000);
-    Color color =
-        amount >= 10_000_000 ? new Color(0x00ff80) : amount >= 100_000 ? Color.WHITE : Color.YELLOW;
-    text(g, label, x, y + 11, color);
-    g.setFont(before);
-  }
-
-  private void drawPanel(Graphics2D g, Sample frame, boolean fixed) {
-    int[] p = frame.at(PANEL), vitals = frame.at(VITAL);
-    int t = frame.t;
-    if (p.length != 6 || p[0] == 0 || p[3] < 32 || p[4] < 32 || p[3] > 420 || p[4] > 520) return;
-    int tab = p[0], x = p[1], y = p[2], w = p[3], h = p[4];
-    if (!fixed) box(g, x, y, w, h, STONE);
-    if (tab == InterfaceID.STATS && levels != null) {
-      var state = displayedLevels(t);
-      if (state != null) {
-        synchronized (skills) {
-          if (fixed) g.drawImage(skills.draw(state), x - 3, y - 3, null);
-          else g.drawImage(skills.draw(state), x, y, w, h, null);
-        }
-      }
-    } else if (tab == InterfaceID.COMBAT_INTERFACE && attack != null) {
-      int[] gear = frame.at(GEAR);
-      int weapon = gear.length > 8 ? gear[8] : -1;
-      String name = weapon == 0 ? "Unarmed" : labels.getOrDefault(weapon, "Combat Options");
-      attack.paint(
-          g,
-          p,
-          frame.at(ICONS),
-          vitals,
-          name,
-          ReplayMenu.combat(displayedLevels(t)),
-          loadedArt);
-    } else if (tab == InterfaceID.INVENTORY || tab == InterfaceID.WORNITEMS) {
-      boolean gear = tab == InterfaceID.WORNITEMS;
-      int[] slots = frame.at(gear ? GEAR : BAG);
-      int left = x + (w - 196) / 2, top = y + (h - 262) / 2;
-      if (gear && fixed) fixedFrame.equipment(g, x, y);
-      else if (gear) {
-        g.setColor(SHADOW);
-        g.fillRect(left + 96, top + 26, 5, 156);
-        g.fillRect(left + 42, top + 102, 112, 5);
-        g.fillRect(left + 55, top + 63, 85, 5);
-        for (int i : new int[] {40, 152}) g.fillRect(left + i, top + 104, 5, 78);
-      }
-      int count = gear && fixed ? PovFixed.GEAR_X.length : slots.length / 2;
-      int[] drag = gear ? NONE : PovDrag.current(frame);
-      for (int i = 0; i < count; i++) {
-        if (drag.length != 0 && drag[0] == i) continue;
-        boolean known = 2 * i + 1 < slots.length;
-        int id = known ? slots[2 * i] : 0, qty = known ? slots[2 * i + 1] : 0;
-        int px = left + (gear ? ReplayItemPanel.X[i] : 35 + 42 * (i % 4));
-        int py = top + (gear ? ReplayItemPanel.Y[i] : 23 + 36 * (i / 4));
-        if (!gear && fixed) {
-          px = x + 34 + 42 * (i % 4);
-          py = y + 23 + 36 * (i / 4);
-        }
-        if (gear && fixed) {
-          px = x + PovFixed.GEAR_X[i];
-          py = y + PovFixed.GEAR_Y[i];
-          fixedFrame.gearSlot(g, px, py);
-        } else if (gear) box(g, px - 16, py - 16, 32, 32, new Color(81, 76, 67));
-        if (!gear && vitals.length == 16 && vitals[12] == i) {
-          g.setColor(Color.WHITE);
-          g.drawRect(px - 18, py - 16, 36, 32);
-        }
-        BufferedImage icon =
-            id > 0
-                ? stacks.get(key(id, qty))
-                : gear && known ? art.get(ReplayItemPanel.SLOTS[i]) : null;
-        PovPaint.center(g, icon, px, py);
-        if (id > 0 && qty > 1) quantity(g, qty, px - 18, py - 16);
-      }
+  private void frame(Graphics2D g, PovLayout layout, int[] c) {
+    boolean fixed = PovProjection.fixed(c);
+    if (fixed) {
+      fill(g, STONE, 516, 0, 249, 503);
+      fill(g, Color.BLACK, 516, 4, 249, 163);
+      g.drawImage(art.get(4), 0, 4, 4, c[9], null);
+      for (int[] piece : FRAME)
+        g.drawImage(art.get(piece[0]), piece[1], piece[2], null);
     } else {
-      int[] icons = frame.at(ICONS);
-      PovBooks.draw(g, art, tab, icons, vitals);
-      if (icons.length == 0)
-        text(
-            g,
-            tab == InterfaceID.PRAYERBOOK
-                ? "Prayer"
-                : tab == InterfaceID.MAGIC_SPELLBOOK ? "Magic" : "Combat",
-            x + 8,
-            y + 18,
-            GOLD);
+      if (layout.shows(BACKGROUND))
+        card.background(g, layout.bounds(BACKGROUND), layout.transparent(CLEAR_SIDE), !layout.classic());
+      for (int bar = UPPER; bar <= LOWER; bar++) if (layout.shows(bar)) {
+        Rectangle b = layout.bounds(bar);
+        if (!layout.classic()) tile(g, b, art.get(1180), false);
+        else {
+          stretch(g, bar == UPPER ? 1173 : 1174, b);
+          if (bar == UPPER) {
+            g.drawImage(art.get(1175), b.x + 2, b.y + b.height, null);
+            g.drawImage(art.get(1176), b.x + b.width - 29, b.y + b.height, null);
+          }
+        }
+      }
     }
   }
 
-  private void drawVitals(Graphics2D g, Sample frame, int cw) {
-    int[] vital = frame.at(VITAL), panel = frame.at(PANEL);
-    if (vital.length != 16) return;
-    int x = cw - 204, y = 12;
-    if (panel.length == 6 && panel[0] != 0 && panel[2] < 140) x = panel[1] - 62;
-    if (x < 12) x = 12;
+  private void chat(Graphics2D g, PovLayout layout) {
+    if (layout.shows(CHAT)) {
+      Rectangle b = layout.bounds(CHAT);
+      boolean clear = layout.transparent(CLEAR_CHAT);
+      if (clear || !stretch(g, 1017, b)) box(g, b, clear ? GLASS : new Color(0xc3b397));
+      if (b.width >= 48 && b.height >= 42) {
+        var paper = (Graphics2D) g.create(b.x, b.y, b.width, b.height);
+        try {
+          int x = b.width - 23, y = b.height - 22;
+          fill(paper, new Color(0x302a22), x, 7, 16, y - 8);
+          fill(paper, new Color(0x5d5447), x + 1, 23, 14, y - 40);
+          paper.drawImage(art.get(316), x, 7, null);
+          paper.drawImage(art.get(DOWN), x, y - 17, null);
+          line(paper, clear ? EDGE : new Color(0x807660), 8, y, b.width - 10, y);
+          paper.setFont(NORMAL);
+          String prompt = clip.name == null ? "" : clip.name + ": ";
+          text(paper, prompt, 10, y + 14, clear ? Color.WHITE : Color.BLACK, clear);
+          text(paper, "*", 10 + paper.getFontMetrics().stringWidth(prompt), y + 14,
+              clear ? Color.CYAN : Color.BLUE, clear);
+          if (x > 215 && y > 55) {
+            paper.translate((x + 8) / 2, (y + 8) / 2);
+            if (x >= 400 && y >= 76) paper.scale(2, 2);
+            paper.setFont(TITLE);
+            String title = "HC Kill Cam";
+            text(paper, title, -paper.getFontMetrics().stringWidth(title) / 2,
+                15, clear ? GOLD : new Color(0x72583c), clear);
+          }
+        } finally { paper.dispose(); }
+      }
+    }
+    if (layout.shows(CHANNELS)) {
+      Rectangle b = layout.bounds(CHANNELS);
+      var bar = (Graphics2D) g.create(b.x, b.y, b.width, b.height);
+      try {
+        bar.scale(b.width / 519., b.height / 23.);
+        fill(bar, STONE, 0, 0, 519, 23);
+        bar.drawImage(art.get(1018), 0, 0, null);
+        for (int i = 0; i < CHANNEL.length; i++) {
+          int x = 3 + i * 62;
+          bar.drawImage(art.get(i == 0 ? 3053 : 3051), x, 0, null);
+          centerText(bar, CHANNEL[i], x + 28, 15, Color.WHITE);
+        }
+        bar.drawImage(art.get(3057), 437, 0, null);
+        centerText(bar, "Report", 476, 15, Color.WHITE);
+      } finally { bar.dispose(); }
+    }
+  }
+
+  private void icon(Graphics2D g, PovLayout layout, int slot, int id) {
+    if (layout.shows(slot)) fit(g, art.get(id), layout.x(slot), layout.y(slot),
+        layout.w(slot), layout.h(slot), false, true);
+  }
+
+  private void orbs(Graphics2D g, PovLayout layout, Sample frame) {
+    icon(g, layout, XP, 1196);
+    icon(g, layout, WORLD, 1438);
+    icon(g, layout, WORLD, 1439);
+    icon(g, layout, WIKI, 2420);
+    int[] v = frame.at(VITAL), recorded = frame.at(STATUS);
+    if (v.length != 16) return;
     for (int i = 0; i < 4; i++) {
-      int current = PovStatus.value(vital, i), max = PovStatus.maximum(vital, i);
-      int top = y + i * 32;
-      g.setColor(PovStatus.active(vital, i) ? GOLD : FRAME);
-      g.fillRoundRect(x - 1, top - 1, 59, 30, 30, 30);
-      g.setColor(SHADOW);
-      g.fillRoundRect(x, top, 57, 28, 28, 28);
-      g.setColor(INK[i]);
-      g.fillArc(x + 29, top + 1, 26, 26, 90, Math.min(360, Math.max(0, 360 * current / max)));
-      PovPaint.center(g, art.get(ORBS[i]), x + 42, top + 14);
-      PovPaint.centerText(g, Integer.toString(current), x + 15, top + 19,
-          current * 4 <= max ? Color.RED : Color.GREEN);
-    }
-  }
-
-  private static int menuWidth(int[] m) { return Math.max(106, Math.min(480, m[2])); }
-
-  private static int menuHeight(int[] m) {
-    int height = 22 + (m.length - 5) / 3 * 15;
-    return m[3] >= 37 ? Math.min(m[3], height) : height;
-  }
-
-  boolean coversWorld(int x, int y, int w, int h, int t) {
-    int[] c = tape.at(CAM, t);
-    if (c.length != 12 || w <= 0 || h <= 0) return false;
-    var fit = new PovProjection.Fit(c, ReplayRaster.WIDTH, ReplayRaster.HEIGHT);
-    int u = (int)Math.floor(((x + .5) * ReplayRaster.WIDTH / w - fit.x) / fit.scale);
-    int v = (int)Math.floor(((y + .5) * ReplayRaster.HEIGHT / h - fit.y) / fit.scale);
-    int[] p = tape.at(PANEL, t);
-    return coversWorld(u, v, t) || p.length == 6 && p[0] != 0 && p[3] >= 32 && p[4] >= 32
-        && p[3] <= 420 && p[4] <= 520 && u >= p[1] && v >= p[2] && u < p[1] + p[3] && v < p[2] + p[4];
-  }
-
-  boolean coversWorld(int u, int v, int t) {
-    int[] c = tape.at(CAM, t);
-    if (c.length == 12 && (u < c[6] || v < c[7] || u >= c[6] + c[8] || v >= c[7] + c[9])) return true;
-    int[] m = tape.at(MENU, t);
-    return m.length >= 8 && u >= m[0] && v >= m[1] && u < m[0] + menuWidth(m) && v < m[1] + menuHeight(m);
-  }
-
-  private void drawMenu(Graphics2D g, Sample frame, ReplayTargets targets) {
-    PovBooks.tooltip(g, frame, stacks, recording != null && (recording.publicTrack || recording.fromRelay));
-    int[] m = frame.at(MENU);
-    if (m.length < 8) return;
-    int x = m[0], y = m[1], w = menuWidth(m), rows = (m.length - 5) / 3;
-    int height = menuHeight(m);
-    int[] detail = frame.at(OPTIONS);
-    if (detail.length != 1 + rows * 3) detail = NONE;
-    PovPaint.menuFrame(g, x, y, w, height, new Color(93, 83, 66), 17);
-    text(g, "Choose Option", x + 3, y + 14, new Color(151, 133, 103));
-    Shape clip = g.getClip();
-    PovPaint.menuRows(g, x, y, w, height, 17);
-    int[] mp = m[3] >= height + 15 ? NONE : cursor(tape, frame.t);
-    for (int i = 0; i < rows; i++) {
-      int v = m[5 + 3 * i], id = m[7 + 3 * i], base = y + 32 + 15 * i;
-      if (v <= 0 || v >= PovCapture.VERBS.length) continue;
-      boolean over =
-          mp.length == 3 && mp[0] >= x && mp[0] < x + w && mp[1] > base - 13 && mp[1] <= base + 2;
-      options.draw(
-          g,
-          x + 3,
-          base,
-          v,
-          over,
-          detail,
-          1 + i * 3,
-          detail.length > 0 ? detail[0] : 0,
-          id,
-          detail.length == 0 && targets != null ? targets.recordedMenu : null,
-          frame);
-    }
-    g.setClip(clip);
-  }
-
-  void mouseover(Graphics2D canvas, int width, int height, int t, int header) {
-    mouseover(canvas, width, height, tape.sample(t), header);
-  }
-
-  private void mouseover(Graphics2D canvas, int width, int height, Sample frame, int header) {
-    if (frame.at(HOVER).length == 0) return;
-    int[] cam = frame.at(CAM);
-    if (cam.length != 12 || cam[10] <= 0 || cam[11] <= 0) return;
-    var g = (Graphics2D) canvas.create();
-    try {
-      double sx = width / (double) cam[10], sy = height / (double) cam[11];
-      g.translate(0, Math.max(0, header - Math.floor(sy * cam[7])));
-      g.scale(sx, sy);
-      g.setRenderingHint(
-          RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_OFF);
-      options.paintHover(g, frame);
-    } finally {
-      g.dispose();
-    }
-  }
-
-  static int[] cursor(PovTrack tape, int t) {
-    int i = tape.index(POINTER, t);
-    if (i < 0) return NONE;
-    Row a = tape.rows(POINTER).get(i);
-    if (a.v.length == 0 || i + 1 >= tape.total(POINTER)) return a.v;
-    Row b = tape.rows(POINTER).get(i + 1);
-    if (b.v.length == 0 || b.t <= a.t || b.t - a.t > 85 || b.v[2] != a.v[2]) return a.v;
-    float f = (t - a.t) / (float) (b.t - a.t);
-    return new int[] {
-      Math.round(a.v[0] + (b.v[0] - a.v[0]) * f), Math.round(a.v[1] + (b.v[1] - a.v[1]) * f), a.v[2]
-    };
-  }
-
-  private void drawInput(Graphics2D g, Sample frame, int cw, int ch, boolean fixed, PovLayout layout) {
-    int t = frame.t;
-    Row a = frame.row(ACTION);
-    if (!fixed && a != null && t - a.t < 680 && a.v[0] > 0 && a.v[0] < PovCapture.VERBS.length) {
-      String label = PovCapture.VERBS[a.v[0]];
-      String target = labels.get(a.v[2]);
-      if (target != null) label += " " + target;
-      int width = g.getFontMetrics().stringWidth(label) + 18, x = (cw - width) / 2;
-      box(g, x, ch - 51, width, 23, SHADOW);
-      text(g, label, x + 9, ch - 35, GOLD);
-    }
-    Row c = frame.row(CLICKS);
-    if (c != null && t - c.t < 310) {
-      int x = c.v[0], y = c.v[1], button = c.v[2], r = 4 + (t - c.t) / 35;
-      boolean red =
-          button == 1 && a != null && a.v[1] == 0 && a.t >= c.t && a.t - c.t < 160 && a.v[0] != 1;
-      Color color = red ? Color.RED : button == 1 ? Color.YELLOW : Color.CYAN;
-      g.setStroke(new BasicStroke(2));
-      if (button == 1 && !(fixed && fixedFrame.click(g, button, red, t - c.t, x, y, layout,
-          PovProjection.fixedBottom(frame.at(CAM))))) {
+      if (!layout.shows(HP + i)) continue;
+      Rectangle b = layout.bounds(HP + i);
+      int cx = b.x + b.width - 17, cy = b.y + b.height / 2, value = max(0, min(999, PovStatus.value(v, i)));
+      int percent = min(100, value * 100 / PovStatus.maximum(v, i));
+      if (!stretch(g, 1071, b)) {
         g.setColor(Color.BLACK);
-        g.drawLine(x - r + 1, y - r + 1, x + r + 1, y + r + 1);
-        g.drawLine(x + r + 1, y - r + 1, x - r + 1, y + r + 1);
-        g.setColor(color);
-        g.drawLine(x - r, y - r, x + r, y + r);
-        g.drawLine(x + r, y - r, x - r, y + r);
-      } else if (button != 1) {
-        g.setColor(color);
+        g.fillRoundRect(b.x, cy - 14, b.width, 28, 22, 22);
+      }
+      int[] defaults = PovStatus.active(v, i) ? ACTIVE : ORBS;
+      for (int j = 2 * i; j < 2 * i + 2; j++) {
+        int id = recorded.length == 8 && recorded[j] > 0 ? recorded[j] : layout.orbIcon(j, defaults[j]);
+        var image = art.get(id);
+        fit(g, image == null ? art.get(defaults[j]) : image, cx, cy, 26, 26, true, true);
+        if ((j & 1) == 0 && percent < 100) {
+          Shape clip = g.getClip();
+          g.clipRect(cx - 13, cy - 13, 26, 26 - 26 * percent / 100);
+          center(g, art.get(1059), cx, cy);
+          g.setClip(clip);
+        }
+      }
+      centerText(g, "" + value, b.x + 15, cy + 10,
+          new Color(min(255, (100 - percent) * 51 / 10), min(255, percent * 51 / 10), 0));
+    }
+  }
+
+  private void map(Graphics2D g, PovLayout layout, Sample frame, BufferedImage terrain) {
+    var m = frame.at(MINIMAP);
+    double angle = (m.length == 2 ? m[0] : frame.at(CAM)[3]) * PI / 8192;
+    if (layout.shows(MAP)) {
+      Rectangle b = layout.bounds(MAP);
+      var layer = (Graphics2D) g.create(b.x, b.y, b.width, b.height);
+      try {
+        layer.clip(new Ellipse2D.Double(0, 0, b.width, b.height));
+        fill(layer, Color.BLACK, 0, 0, b.width, b.height);
+        layer.translate(b.width / 2, b.height / 2);
+        if (terrain != null && !clip.frames.isEmpty()) {
+          layer.rotate(angle);
+          markers(layer, frame, terrain, m.length == 2 ? m[1] / 256. : 4);
+        }
+      } finally { layer.dispose(); }
+    }
+    if (layout.shows(COMPASS)) {
+      Rectangle b = layout.bounds(COMPASS);
+      var dial = (Graphics2D) g.create(b.x, b.y, b.width, b.height);
+      try {
+        dial.clip(new Ellipse2D.Double(0, 0, b.width, b.height));
+        dial.translate(b.width / 2, b.height / 2);
+        dial.rotate(angle);
+        center(dial, art.get(169), 0, 0);
+      } finally { dial.dispose(); }
+    }
+    if (layout == FIXED || layout == EXPANDED) g.drawImage(art.get(1182), 545, 4, null);
+    else if (layout.shows(MAP_FRAME)) stretch(g, 1177, layout.bounds(MAP_FRAME));
+  }
+
+  private void markers(Graphics2D g, Sample frame, BufferedImage terrain, double zoom) {
+    var state = clip.stateAt(frame.t);
+    var self = state.actor;
+    int scene = clip.sceneAt(frame.t);
+    var base = clip.location(scene);
+    double x = ReplayScene.x(self), y = ReplayScene.y(self);
+    double left = base.x - ReplayGround.RADIUS - x, bottom = base.y - ReplayGround.RADIUS - y;
+    int side = (int) round(zoom * ReplayGround.SIDE);
+    g.drawImage(terrain, (int) round(left * zoom), (int) round(-bottom * zoom) - side, side, side, null);
+    for (var drop : clip.loot.drops) if (drop.visible(frame.t))
+      dot(g, 0, left + drop.tile / ReplayGround.SIDE + .5, bottom + drop.tile % ReplayGround.SIDE + .5, zoom);
+    int[] dots = frame.at(DOTS), dest = frame.at(DEST);
+    int at = clip.crowd.frameAt(frame.t);
+    if (at >= 0) {
+      var crowd = clip.crowd.frames.get(at);
+      if (clip.sceneAt(crowd.time) == scene)
+        for (var member : crowd.members) {
+          int role = member.model < 0 ? PovDots.sprite(dots, member.key) : 1;
+          dot(g, role, ReplayScene.x(member.actor) - x, ReplayScene.y(member.actor) - y, zoom);
+        }
+    }
+    if (state.npc != null)
+      dot(g, 1, ReplayScene.x(state.npc.actor) - x, ReplayScene.y(state.npc.actor) - y, zoom);
+    if (dest.length == 2) {
+      int u = (int) round(dest[0] * zoom / 128), v = (int) round(-dest[1] * zoom / 128);
+      if (art.get(422) != null) g.drawImage(art.get(422), u - 1, v - 15, null);
+      else fill(g, Color.RED, u, v, 4, 4);
+    }
+    fill(g, Color.WHITE, -1, -1, 3, 3);
+  }
+
+  private void dot(Graphics2D g, int role, double dx, double dy, double zoom) {
+    int x = (int) round(dx * zoom), y = (int) round(-dy * zoom);
+    var image = art.get(300 | role << 16);
+    if (image == null) fill(g, DOT[role], x - 1, y - 1, 3, 3);
+    else center(g, image, x, y);
+  }
+
+  private void panel(Graphics2D g, PovLayout layout, Sample frame) {
+    int[] p = frame.at(PANEL), v = frame.at(VITAL);
+    int tab = p.length == 6 ? p[0] : 0;
+    for (int i = 0; i < TABS.length; i++) {
+      if (!layout.shows(TAB + i)) continue;
+      Rectangle b = layout.bounds(TAB + i);
+      if (i < GROUP.length && GROUP[i] == tab) {
+        int id = !layout.classic() ? 1181 : i == 0 ? 1026 : i == 6 ? 1027 : 1030;
+        if (id == 1026 || id == 1027)
+          g.drawImage(art.get(id), b.x - (i == 0 ? 4 : 1), b.y, 38, b.height, null);
+        else if (!stretch(g, id, b)) box(g, b, new Color(0x8c321b));
+      }
+      int base = i == 6 ? book(v) : i == 10 && !layout.classic() ? 542 : TABS[i];
+      int icon = layout.tabIcon(i, base);
+      icon(g, layout, TAB + i, art.get(icon) == null ? base : icon);
+    }
+    if (tab == 0 || p[3] <= 0 || p[4] <= 0) return;
+    int x = p[1], y = p[2], w = p[3], h = p[4];
+    if (!layout.shows(BACKGROUND)) tile(g, new Rectangle(x, y, w, h), art.get(897), layout.transparent(CLEAR_SIDE));
+    if (tab == InterfaceID.STATS) {
+      var levels = clip.displayLevels(frame.t);
+      if (levels != null) g.drawImage(card.skills.draw(levels, art), x, y, w, h, null);
+      else centerText(g, "Levels not recorded", x + w / 2, y + h / 2, GOLD);
+    } else if (tab == InterfaceID.INVENTORY || tab == WORNITEMS) {
+      boolean worn = tab == WORNITEMS;
+      card.slots(g, x, y, worn, frame.at(worn ? GEAR : BAG), frame);
+    } else if (tab == COMBAT_INTERFACE) {
+      int[] gear = frame.at(GEAR), icons = frame.at(ICONS);
+      int mid = x + w/2;
+      for (int i = 0; i < icons.length; i += 6) if (icons[i] == 297) { mid += 10; break; }
+      if (gear.length == 22) {
+        String weapon = gear[8] == 0 ? "Unarmed" : options.item(gear[8]);
+        if (weapon != null) centerText(g, javax.swing.plaf.basic.BasicGraphicsUtils.getClippedString(
+            null, g.getFontMetrics(), weapon, w-38), mid, y+19, GOLD);
+      }
+      var stats = clip.displayLevels(frame.t);
+      if (stats != null) centerText(g, "Combat Lvl: " + net.runelite.api.Experience.getCombatLevel(
+          stats.base(0), stats.base(3), stats.base(6), stats.base(1), stats.base(15), stats.base(9), stats.base(12)),
+          mid, y+35, GOLD);
+      for (int i = 0; i < icons.length; i += 6) {
+        int code = icons[i], left = icons[i+1], top = icons[i+2], width = icons[i+3], height = icons[i+4];
+        int cx = left + width/2, cy = top + height/2;
+        if (code >= 1141 && code <= 1158) {
+          if (code != 1141 && code != 1150) continue;
+          for (int j = i+6; j < icons.length; j += 6) if (icons[j] == code+8 && icons[j+5] == icons[i+5]) {
+            int right = icons[j+1], bottom = icons[j+2];
+            if (right-left < 6 || right-left > 184 || bottom-top < 6 || bottom-top > 54) break;
+            for (int k = 0; k < 9; k++) {
+              int u = k%3, r = k/3;
+              tile(g, new Rectangle(u == 2 ? right : left+6*u, r == 2 ? bottom : top+6*r,
+                  u == 1 ? right-left-6 : 6, r == 1 ? bottom-top-6 : 6), art.get(code+k), false);
+            }
+            if (icons[i+5] == (CombatInterface.RETALIATE_BACK & 65535)) {
+              int tx = (right + left)/2 + 20;
+              centerText(g, "Auto Retaliate", tx, top+19, GOLD);
+              centerText(g, code == 1150 ? "(On)" : "(Off)", tx, top+32, GOLD);
+            }
+            break;
+          }
+        } else if (code == 297 || code >= 6796 && code <= 6803)
+          tile(g, new Rectangle(left, top, width, height), art.get(code), false);
+        else if (code > 0) {
+          fit(g, art.get(code), left, top, width, height, false, true);
+          int style = code - 233;
+          if (style >= 0 && style < STYLES.length) {
+            for (int j = 0; j < icons.length; j += 6)
+              if (icons[j] <= -2 && icons[j+5] == icons[i+5]+1) style = -1;
+            if (style >= 0) centerText(g, STYLES[style], cx, top+height+11, GOLD);
+          }
+        } else if (code == -1 && v.length == 16) {
+          fill(g, new Color(0x730606), left, top, width, height);
+          fill(g, new Color(0x397d3b), left, top, width * max(0, min(1000, v[5])) / 1000, height);
+          centerText(g, "Special Attack (" + v[5] / 10 + "%)", cx, cy+4, v[7] != 0 ? Color.YELLOW : Color.WHITE);
+        } else if (code <= -2 && code >= -1 - PovCapture.STYLES.length)
+          centerText(g, PovCapture.STYLES[-2-code], cx, cy+5, GOLD);
+      }
+    } else PovBooks.draw(g, art, tab, frame.at(ICONS), v);
+  }
+
+  private void pointer(Graphics2D g, Sample frame, int[] mouse, int[] c, PovLayout layout) {
+    Row event = frame.row(ACTION), click = frame.row(CLICKS);
+    if (event != null && frame.t - event.t < 500 && event.v.length == 6) {
+      int verb = event.v[0];
+      if (verb > 0 && verb < PovCapture.VERBS.length) {
+        String item = options.item(event.v[2]);
+        String action = PovCapture.VERBS[verb] + (item == null ? "" : " " + item);
+        int x = c[6] + 8, y = c[7] + c[9] - 9;
+        if (layout.shows(CHAT)) y = min(y, layout.y(CHAT) - 8);
+        else if (layout.shows(CHANNELS)) y = min(y, layout.y(CHANNELS) - 8);
+        y = max(y, c[7] + 18);
+        fill(g, GLASS, x - 4, y - 14, g.getFontMetrics().stringWidth(action) + 10, 19);
+        text(g, action, x, y, GOLD);
+      }
+    }
+    if (click != null && frame.t - click.t < 280 && click.v.length == 3) {
+      int x = click.v[0], y = click.v[1], button = click.v[2], r = 5 + (frame.t - click.t) / 25;
+      int age = frame.t - click.t;
+      boolean action = event != null && abs(event.t - click.t) < 120 && event.v.length == 6
+          && event.v[0] != WALK;
+      var cross = button == 1 && inside(x, y, c, 6) && !layout.covers(x, y)
+          ? art.get(299 | ((action ? 4 : 0) + min(3, age / 70)) << 16) : null;
+      if (cross != null) center(g, cross, x, y);
+      else {
+        g.setColor(button == 3 ? Color.CYAN : button == 1 ? GOLD : Color.WHITE);
         g.drawOval(x - r, y - r, r * 2, r * 2);
-        if (button == 4 || button == 5) text(g, button == 4 ? "+" : "-", x + 12, y - 8, Color.CYAN);
       }
+      if (button >= 4) text(g, button == 4 ? "+" : "-", x + 9, y - 5, Color.WHITE);
     }
-    int[] pos = cursor(tape, t);
-    if (pos.length < 3) return;
-    int[] bag = frame.at(BAG), panel = frame.at(PANEL);
-    if (panel.length == 6 && panel[0] == InterfaceID.INVENTORY) {
-      int[] drag = PovDrag.current(frame);
-      if (drag.length != 0) {
-        int x = pos[0] + drag[2], y = pos[1] + drag[3], qty = bag[2 * drag[0] + 1];
-        Composite old = g.getComposite();
-        g.setComposite(AlphaComposite.SrcOver.derive(.72f));
-        PovPaint.center(g, stacks.get(key(drag[1], qty)), x, y);
-        g.setComposite(old);
-        quantity(g, qty, x - 18, y - 16);
-      }
-    }
-    pointer.paint(g, pos[0], pos[1], pos[2] != 0);
-  }
-
-  boolean fixedAt(int t) {
-    return fixedFrame != null && PovProjection.fixed(tape.at(CAM, t));
-  }
-
-  PovLayout resizeAt(int t) { return resizeAt(tape.sample(t)); }
-
-  private PovLayout resizeAt(Sample frame) {
-    return resizable && PovProjection.resizable(frame.at(CAM)) ? fixedFrame.layout(frame) : null;
-  }
-
-  int assetVersion() {
-    return 4 * (loadedArt + loadedItems + options.progress())
-        + (needStats ? 0 : 2)
-        + (pointer.decorated() ? 1 : 0);
-  }
-
-  void composeFixed(BufferedImage output, BufferedImage world, ReplayTargets targets, int t) {
-    composeFixed(output, world, targets, t, null);
-  }
-
-  void composeFixed(BufferedImage output, BufferedImage world, ReplayTargets targets, int t,
-      PovMinimap.FixedClips clips) {
-    Graphics2D g = output.createGraphics();
-    try {
-      PovPaint.pixelHints(g, true);
-      if (world == null) {
-        g.setComposite(AlphaComposite.Clear);
-        g.fillRect(0, 0, output.getWidth(), output.getHeight());
-        g.setComposite(AlphaComposite.SrcOver);
-      }
-      int bottom = PovProjection.fixedBottom(tape.at(CAM, t));
-      g.setClip(4, 4, 512, bottom - 4);
-      if (world != null) g.drawImage(world, 0, 0, null);
-      if (targets != null) {
-        g.translate(-2, -2);
-        targets.loot.paint(
-            g,
-            targets.fixedWorld ? ReplayResolution.FIXED_W : ReplayRaster.WIDTH,
-            targets.fixedWorld ? bottom : ReplayRaster.HEIGHT,
-            targets.width,
-            targets.height);
-        g.translate(2, 2);
-      }
-      g.setClip(0, 0, PovProjection.FIXED_WIDTH, PovProjection.FIXED_HEIGHT);
-      paintNative(g, tape.sample(t), targets, null, clips);
-    } finally {
-      g.dispose();
-    }
-  }
-
-  private void paintNative(Graphics2D g, Sample frame, ReplayTargets targets, PovLayout layout,
-      PovMinimap.FixedClips clips) {
-    frame.syncHealth(recording);
-    int[] panel = frame.at(PANEL);
-    PovMinimap minimap = targets == null ? null : targets.minimap;
-    fixedFrame.paint(g, frame, minimap, layout, clips);
-    PovNumbers.paint(frame, g, art, stacks);
-    g.setFont(PovPaint.BOLD);
-    if (layout == null || panel.length == 6 && panel[0] != 0) {
-      Shape clip = g.getClip();
-      if (layout == null) g.clipRect(547, 205, 190, 261);
-      else g.clipRect(panel[1], panel[2], panel[3], panel[4]);
-      drawPanel(g, frame, true);
-      g.setClip(clip);
-    }
-    drawMenu(g, frame, targets);
-    int w = layout == null ? PovProjection.FIXED_WIDTH : layout.width();
-    int h = layout == null ? PovProjection.FIXED_HEIGHT : layout.height();
-    drawInput(g, frame, w, h, true, layout);
-  }
-
-  void paintResizable(
-      Graphics2D canvas, int width, int height, int t, ReplayTargets targets, PovLayout layout) {
-    paintResizable(canvas, width, height, tape.sample(t), targets, layout);
-  }
-
-  private void paintResizable(Graphics2D canvas, int width, int height, Sample frame,
-      ReplayTargets targets, PovLayout layout) {
-    Graphics2D g = (Graphics2D) canvas.create();
-    try {
-      g.scale(width / (double) layout.width(), height / (double) layout.height());
-      boolean integer = width % layout.width() == 0 && height % layout.height() == 0;
-      PovPaint.pixelHints(g, integer);
-      if (targets != null) {
-        g.translate(-2, -2);
-        targets.loot.paint(g, layout.width(), layout.height(), targets.width, targets.height);
-        g.translate(2, 2);
-      }
-      int[] c = frame.at(CAM);
-      if (c.length == 12 && (c[6] != 0 || c[7] != 0 || c[8] != c[10] || c[9] != c[11])) {
-        g.setColor(Color.BLACK);
-        g.fillRect(0, 0, c[6], c[11]);
-        g.fillRect(c[6] + c[8], 0, c[10] - c[6] - c[8], c[11]);
-        g.fillRect(0, 0, c[10], c[7]);
-        g.fillRect(0, c[7] + c[9], c[10], c[11] - c[7] - c[9]);
-      }
-      paintNative(g, frame, targets, layout, null);
-    } finally {
-      g.dispose();
-    }
-  }
-
-  void paint(Graphics2D canvas, int width, int height, int t) {
-    Sample frame = tape.sample(t);
-    int[] cam = frame.at(CAM);
-    if (cam.length != 12 || width < 1 || height < 1) return;
-    int cw = cam[10], ch = cam[11];
-    PovProjection.Fit fit = new PovProjection.Fit(cam, ReplayRaster.WIDTH, ReplayRaster.HEIGHT);
-    Graphics2D g = (Graphics2D) canvas.create(2, 2, width, height);
-    try {
-      if (fixedFrame != null && PovProjection.fixed(cam)) {
-        g.scale(width / (double) cw, height / (double) ch);
-        paintNative(g, frame, null, null, null);
-        options.paintHover(g, frame);
-        return;
-      }
-      PovLayout layout = resizeAt(frame);
-      if (layout != null) {
-        paintResizable(g, width, height, frame, null, layout);
-        mouseover(g, width, height, frame, 0);
-        return;
-      }
-      g.scale(width / (double) ReplayRaster.WIDTH, height / (double) ReplayRaster.HEIGHT);
-      g.translate(fit.x, fit.y);
-      g.scale(fit.scale, fit.scale);
-      g.setColor(new Color(23, 21, 19));
-      int mx = (int) Math.ceil(fit.x / fit.scale) + 1, my = (int) Math.ceil(fit.y / fit.scale) + 1;
-      int x = cam[6], y = cam[7], right = x + cam[8], bottom = y + cam[9];
-      g.fillRect(-mx, -my, mx + x, ch + 2 * my);
-      g.fillRect(right, -my, cw + mx - right, ch + 2 * my);
-      g.fillRect(x, -my, cam[8], y + my);
-      g.fillRect(x, bottom, cam[8], ch + my - bottom);
-      g.clipRect(0, 0, cw, ch);
-      PovPaint.pixelHints(g, true);
-      g.setFont(PovPaint.BOLD);
-      frame.syncHealth(recording);
-      drawPanel(g, frame, false);
-      drawVitals(g, frame, cw);
-      drawMenu(g, frame, null);
-      options.paintHover(g, frame);
-      drawInput(g, frame, cw, ch, false, null);
-    } finally {
-      g.dispose();
+    if (mouse.length == 3) {
+      g.translate(mouse[0], mouse[1]);
+      g.setColor(mouse[2] == 0 ? Color.WHITE : GOLD);
+      g.fill(ARROW);
+      g.setColor(Color.BLACK);
+      g.draw(ARROW);
     }
   }
 }

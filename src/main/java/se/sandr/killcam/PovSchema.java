@@ -1,20 +1,52 @@
 package se.sandr.killcam;
 
+import static se.sandr.killcam.PovLayout.*;
 import static se.sandr.killcam.PovProjectiles.*;
 import static se.sandr.killcam.PovTrack.*;
-
 import java.io.IOException;
 import java.util.List;
 import net.runelite.api.gameval.InterfaceID;
+import static se.sandr.killcam.ReplayItems.*;
 
 final class PovSchema {
   private PovSchema() {}
 
+  static int[] visible(int id, int[] row) { return project(id, row, false); }
+
+  // Local rows with hidden fields must never alias the public copy, even when the
+  // hidden fields were already zero. A relay needs only the verdict and never writes.
+  private static int[] project(int id, int[] v, boolean verify) {
+    if (v.length == 0) return v;
+    switch (id) {
+      case ACTION:
+        if (verify) return between(v[1], 0, 1) && (v[3] | v[4] | v[5]) == 0 ? v : null;
+        return new int[] {v[0], v[1] == 0 ? 0 : 1, v[2], 0, 0, 0};
+      case VITAL:
+        if (verify) return (v[8] | v[13] | v[14] | v[15]) == 0 ? v : null;
+        v = v.clone();
+        v[8] = v[13] = v[14] = v[15] = 0;
+        break;
+      case MENU:
+        if (verify) return v[4] == 0 && each(v, 6, 3, 0, 0) ? v : null;
+        v = v.clone();
+        v[4] = 0;
+        for (int i = 6; i < v.length; i += 3) v[i] = 0;
+        break;
+      case HOVER:
+      case OPTIONS:
+        if (!verify) v = v.clone();
+        for (int i = id == HOVER ? 3 : 1; i < v.length; i += 3) {
+          if (v[i] != PERSON) continue;
+          if (verify) return null;
+          v[i] = v[i + 1] = v[i + 2] = 0;
+        }
+    }
+    return v;
+  }
+
   static final int EMPTY = 0, PERSON = 1, MONSTER = 2, ITEM = 3, OBJECT = 4, SPELL = 5, PRAYER = 6;
 
-  private static boolean between(int value, int min, int max) {
-    return value >= min && value <= max;
-  }
+  static boolean between(int value, int min, int max) { return value >= min && value <= max; }
 
   private static boolean fields(int[] row, int offset, int[] limits) {
     for (int i = 0; i < limits.length; i += 2)
@@ -22,7 +54,7 @@ final class PovSchema {
     return true;
   }
 
-  private static boolean each(int[] row, int offset, int step, int min, int max) {
+  static boolean each(int[] row, int offset, int step, int min, int max) {
     for (int i = offset; i < row.length; i += step)
       if (!between(row[i], min, max)) return false;
     return true;
@@ -35,8 +67,8 @@ final class PovSchema {
       case PERSON: return id <= 65535 && level <= 126;
       case MONSTER: return id <= 65535;
       case OBJECT: return id <= 0xfffff && level == 0;
-      case ITEM: return between(id, 1, ReplayItems.MAX_ID) && level == 0;
-      case SPELL: return level == 0 && PovLabels.name(InterfaceID.MAGIC_SPELLBOOK, id, 0) != null;
+      case ITEM: return between(id, 1, MAX_ID) && level == 0;
+      case SPELL: return level == 0 && PovLabels.slot(InterfaceID.MAGIC_SPELLBOOK, id, 0) >= 0;
       case PRAYER:
         return level == 0 && between(id, InterfaceID.Prayerbook.PRAYER1 & 65535,
             InterfaceID.Prayerbook.PRAYER30 & 65535);
@@ -51,22 +83,16 @@ final class PovSchema {
     return true;
   }
 
-  private static final int[] HOVER_LIMITS = {1, PovLabels.VERBS.length - 1, 0, 510, 0, 126};
+  private static final int[] HOVER_LIMITS = {1, PovLabels.VERB_COUNT - 1, 0, 510, 0, 126};
   private static final int[] TIP_LIMITS = {0, 65535, 1, 65535, 0, 16384, 0, 16384,
       40, 360, 14, 320, 0, 126};
   private static final int[] RUNE_LIMITS = {0, 999999999, 1, 9999};
   private static final int[] SHOT_LIMITS = {1, 65535, 0, 65535, 0, 250, 1, 250,
       -RANGE, RANGE, -RANGE, RANGE, -4096, 4096, 0, 2047};
 
-  static boolean validHover(int[] v) {
-    return v.length == 6 && fields(v, 0, HOVER_LIMITS) && valid(v[3], v[4], v[5]);
-  }
-
-  static boolean tooltip(int[] tip) { return tooltip(tip, tip.length); }
-
   static boolean tooltip(int[] tip, int length) {
     if (length > tip.length || !between(length, 8, PovBooks.MAX) || (length - 8) % 3 != 0
-        || !fields(tip, 1, TIP_LIMITS) || PovLabels.name(tip[0], tip[1], tip[2]) == null)
+        || !fields(tip, 1, TIP_LIMITS) || PovLabels.slot(tip[0], tip[1], tip[2]) < 0)
       return false;
     for (int i = 8; i < length; i += 3)
       if (!PovLabels.rune(tip[i]) || !fields(tip, i + 1, RUNE_LIMITS)) return false;
@@ -83,27 +109,14 @@ final class PovSchema {
     return range >= 0 && range <= 255 && dx >= -255 && dx <= 255 && dy >= -255 && dy <= 255;
   }
 
-  private static final int[] DRAG_LIMITS = {0, 27, 1, ReplayItems.MAX_ID, -20, 20, -18, 18};
+  private static final int[] DRAG_LIMITS = {0, 27, 1, MAX_ID, -20, 20, -18, 18};
 
-  static boolean drag(int[] v) {
-    return v.length == 4 && fields(v, 0, DRAG_LIMITS);
-  }
-
-  static boolean dots(int[] entries) {
-    return each(entries, 0, 2, 0, 65535) && each(entries, 1, 2, 3, 6);
-  }
-
-  static boolean status(int[] v) {
-    return v.length == 8 && each(v, 0, 1, 0, 65535);
-  }
-
-  static boolean numbers(int[] v, boolean buffs) {
-    if (v.length > PovNumbers.MAX || v.length % PovNumbers.STEP != 0) return false;
+  private static boolean numbers(int[] v, boolean buffs) {
     for (int i = 0; i < v.length; i += PovNumbers.STEP) {
       int x = v[i + 1] >> 16, y = (short) v[i + 1], w = v[i + 2] >>> 16, h = v[i + 2] & 65535;
       if (v[i] > 0
           && v[i + 4] != 0
-          && (!buffs || v[i + 4] != PovNumbers.ITEM || v[i] > ReplayItems.MAX_ID)) return false;
+          && (!buffs || v[i + 4] != PovNumbers.ITEM || v[i] > MAX_ID)) return false;
       if (v[i] == 0
           || !between(v[i], -1_000_000_000, 65535)
           || !numericBox(x, y, w, h)
@@ -114,73 +127,34 @@ final class PovSchema {
     return true;
   }
 
+  // These checks also run in the standalone relay. Only the protocol constants are shared
+  // with the client layout. They are inlined, so no client UI classes are loaded here.
+  static boolean supportedLayout(int mode) { return mode == CLASSIC || mode == MODERN; }
+
+  static boolean layoutBox(int slot, int x, int y, int w, int h, boolean present) {
+    int maximum = slot >= MAP ? 640 : 16384, minimum = present ? 1 : 0;
+    return between(x, -16384, 16384) && between(y, -16384, 16384)
+        && between(w, minimum, maximum) && between(h, minimum, maximum);
+  }
+
+  static boolean validLayout(int[] state) {
+    if (state.length != SIZE || !supportedLayout(state[0]) || !between(state[1], 16, 16384)
+        || !between(state[2], 16, 16384) || (state[3] & ~3) != 0) return false;
+    for (int i = 0; i < BOXES; i++) {
+      int pos = state[HEADER + i * 2], size = state[HEADER + i * 2 + 1];
+      if (!layoutBox(i, pos >> 16, (short) pos, size >>> 16, size & 65535, false)) return false;
+    }
+    return each(state, ART, 1, 0, 65535);
+  }
+
   static boolean numericBox(int x, int y, int w, int h) {
     return between(x, -2048, 16384) && between(y, -128, 16384)
         && between(w, 1, 2048) && between(h, 1, 128);
   }
 
-  static boolean layoutBox(int slot, int x, int y, int w, int h, boolean present) {
-    int maximum = slot >= PovLayout.MAP ? 640 : 16384, minimum = present ? 1 : 0;
-    return between(x, -16384, 16384) && between(y, -16384, 16384)
-        && between(w, minimum, maximum) && between(h, minimum, maximum);
-  }
-
-  static boolean layout(int[] state) {
-    if (state.length != PovLayout.SIZE
-        || state[0] != PovLayout.CLASSIC && state[0] != PovLayout.MODERN
-        || state[1] < 16
-        || state[2] < 16
-        || state[1] > 16384
-        || state[2] > 16384
-        || (state[3] & ~3) != 0) return false;
-    for (int i = 0; i < PovLayout.BOXES; i++) {
-      int pos = PovLayout.HEADER + 2 * i, origin = state[pos], size = state[pos + 1];
-      if (!layoutBox(i, origin >> 16, (short) origin, size >>> 16, size & 65535, false))
-        return false;
-    }
-    for (int i = PovLayout.ART; i < state.length; i++)
-      if (state[i] < 0 || state[i] > 65535) return false;
-    return true;
-  }
-
-  private static final int[] CAMERA_LIMITS = {-131072, 131072, -131072, 131072,
-      -131072, 131072, 0, 16383, 0, 5000, 1, 65536, 0, 131072, 0, 131072,
-      16, 131072, 16, 131072, -131072, 16384, -131072, 16384};
-
-  private static void require(boolean valid, String field) throws IOException {
-    if (!valid) throw new IOException(field);
-  }
-
-  static void validate(int ch, int[] v) throws IOException {
-    if (v.length == 0) return;
-    switch (ch) {
-      case CAM:
-        require(each(v, 0, 1, -131072, 131072), "POV projection");
-        require(fields(v, 0, CAMERA_LIMITS) && v[6] + v[8] <= v[10]
-            && v[7] + v[9] <= v[11], "POV viewport");
-        break;
-      case MINIMAP:
-        require(between(v[0], 0, 16383) && (v[1] == 0 || between(v[1], 64, 8192)), "POV minimap");
-        break;
-      case LAYOUT: require(layout(v), "POV gameframe"); break;
-      case SOUND: require(sound(v[0], v[1], v[2], v[3]), "POV sound"); break;
-      case PROJECTILE: require(projectile(v), "POV projectile"); break;
-      case DRAG: require(drag(v), "POV inventory drag"); break;
-      case TOOLTIP: require(tooltip(v), "POV tooltip"); break;
-      case DOTS: require(dots(v), "POV dots"); break;
-      case HOVER: require(validHover(v), "POV hover"); break;
-      case OPTIONS: require(validMenu(v), "POV options"); break;
-      case BUFFS:
-      case DROPS: require(numbers(v, ch == BUFFS), "POV numeric overlay"); break;
-      case STATUS: require(status(v), "POV status"); break;
-      case BAG:
-      case GEAR:
-        require(each(v, 0, 2, 0, ReplayItems.MAX_ID) && each(v, 1, 2, 0, Integer.MAX_VALUE),
-            "POV stack");
-        break;
-      case VITAL: break;
-      default: require(each(v, 0, 1, -1000000, 1000000), "POV value");
-    }
+  static boolean viewport(int zoom, int x, int y, int w, int h, int cw, int ch) {
+    return between(zoom, 1, 65536) && x >= 0 && y >= 0 && between(cw, 16, 16384)
+        && between(ch, 16, 16384) && between(w, 16, cw - x) && between(h, 16, ch - y);
   }
 
   static final List<Integer> TABS = List.of(InterfaceID.INVENTORY, InterfaceID.WORNITEMS,
@@ -196,38 +170,54 @@ final class PovSchema {
   private static final int[] VITAL_TAIL = {0, 1, 0, 15, -1, 65535, -1, 27};
   private static final int[] MENU_LIMITS = {0, 16383, 0, 16383, 1, 2048, 1, 16384};
 
-  static void publicRow(int channel, int[] v) throws IOException {
-    if (v.length == 0) return;
-    switch (channel) {
+  static void check(int id, int[] v, boolean shared) throws IOException {
+    if (shared && (!shareable(id) || project(id, v, true) == null)) throw new IOException("Private Real View row");
+    if (v.length != 0 && !valid(id, v, shared))
+      throw new IOException(id == DROPS || id == BUFFS ? "POV numeric overlay" : "Invalid POV channel " + id);
+  }
+
+  private static boolean valid(int id, int[] v, boolean shared) {
+    switch (id) {
+      case CAM:
+        return each(v, 0, 1, -131072, 131072) && between(v[3], 0, 16383) && between(v[4], 0, 5000)
+            && viewport(v[5], v[6], v[7], v[8], v[9], v[10], v[11]);
+      case MINIMAP: return between(v[0], 0, 16383) && (v[1] == 0 || between(v[1], 64, 8192));
+      case LAYOUT: return validLayout(v);
+      case SOUND: return sound(v[0], v[1], v[2], v[3]);
+      case PROJECTILE: return projectile(v);
+      case DRAG: return fields(v, 0, DRAG_LIMITS);
+      case TOOLTIP: return tooltip(v, v.length);
+      case DOTS: return each(v, 0, 2, 0, 65535) && each(v, 1, 2, 3, 6);
+      case HOVER: return fields(v, 0, HOVER_LIMITS) && valid(v[3], v[4], v[5]);
+      case OPTIONS: return validMenu(v);
+      case BUFFS:
+      case DROPS: return numbers(v, id == BUFFS);
+      case STATUS: return each(v, 0, 1, 0, 65535);
+      case BAG:
+      case GEAR: return each(v, 0, 2, 0, MAX_ID) && each(v, 1, 2, 0, Integer.MAX_VALUE);
+      case VITAL:
+        if (!shared) return true;
+        for (int i = 0; i < 4; i++) if (!between(v[i], 0, 255)) return false;
+        return fields(v, 4, VITAL_HEAD) && fields(v, 9, VITAL_TAIL);
+    }
+    if (!shared) return each(v, 0, 1, -1000000, 1000000);
+    switch (id) {
       case POINTER:
       case CLICKS:
-        require(between(v[0], 0, 16383) && between(v[1], 0, 16383)
-            && between(v[2], channel == CLICKS ? 1 : 0, 5), "Real View pointer");
-        break;
+        return between(v[0], 0, 16383) && between(v[1], 0, 16383)
+            && between(v[2], id == CLICKS ? 1 : 0, 5);
       case ACTION:
-        require(between(v[0], 0, PovLabels.VERBS.length - 1)
-            && between(v[2], 0, ReplayItems.MAX_ID), "Real View action");
-        break;
-      case VITAL:
-        for (int i = 0; i < 4; i++) require(between(v[i], 0, 255), "Real View levels");
-        require(fields(v, 4, VITAL_HEAD) && fields(v, 9, VITAL_TAIL), "Real View status");
-        break;
-      case PANEL:
-        require((v[0] == 0 || tab(v[0])) && fields(v, 1, PANEL_LIMITS), "Real View panel");
-        break;
+        return between(v[0], 0, PovLabels.VERB_COUNT - 1) && between(v[2], 0, MAX_ID);
+      case PANEL: return (v[0] == 0 || tab(v[0])) && fields(v, 1, PANEL_LIMITS);
       case ICONS:
         for (int i = 0; i < v.length; i += 6)
-          require(v[i] != 0 && fields(v, i, ICON_LIMITS), "Real View icon");
-        break;
+          if (v[i] == 0 || !fields(v, i, ICON_LIMITS)) return false;
+        return true;
       case MENU:
-        require(fields(v, 0, MENU_LIMITS), "Real View menu");
-        require(each(v, 5, 3, 1, PovLabels.VERBS.length - 1)
-            && each(v, 7, 3, 0, ReplayItems.MAX_ID), "Real View command");
-        break;
-      case DEST:
-        require(each(v, 0, 1, -32768, 32768), "Real View destination");
-        break;
-      default:
+        return fields(v, 0, MENU_LIMITS) && each(v, 5, 3, 1, PovLabels.VERB_COUNT - 1)
+            && each(v, 7, 3, 0, MAX_ID);
+      case DEST: return each(v, 0, 1, -32768, 32768);
+      default: return false;
     }
   }
 }

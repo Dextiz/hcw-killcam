@@ -1,33 +1,23 @@
 package se.sandr.killcam;
 
-import java.io.IOException;
-import java.util.ArrayDeque;
+import java.util.*;
 import java.util.Deque;
-import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import net.runelite.api.events.ChatMessage;
-import okhttp3.Call;
-import okhttp3.Callback;
-import okhttp3.HttpUrl;
-import okhttp3.MediaType;
-import okhttp3.OkHttpClient;
-import okhttp3.Request;
-import okhttp3.RequestBody;
-import okhttp3.Response;
+import okhttp3.*;
 
 final class HcwNoticePublisher {
   private static final MediaType TYPE = MediaType.parse(HcwNotice.TYPE);
   private static final Pattern GRANT = Pattern.compile(HcwNotice.LEASE + "[a-f0-9]{32}");
   private final OkHttpClient http;
   private final HttpUrl endpoint;
-  private final Deque<HcwNotice> pending = new ArrayDeque<>();
-  private final Deque<HcwNotice> recent = new ArrayDeque<>();
+  private final Deque<HcwNotice> pending = new ArrayDeque<>(), recent = new ArrayDeque<>();
   private Call sending;
   private String lease;
   private long validUntil, retryAt;
 
   HcwNoticePublisher(OkHttpClient http, HttpUrl relay) {
-    this.http = http.newBuilder().callTimeout(4, TimeUnit.SECONDS).build();
+    this.http = ReplayNetwork.timed(http, 4);
     endpoint = relay.newBuilder().query(HcwNotice.QUERY).build();
   }
 
@@ -74,15 +64,9 @@ final class HcwNoticePublisher {
     if (pending.isEmpty()) return;
     Request request = new Request.Builder().url(endpoint).header(HcwNotice.HEADER, lease)
         .header("Cache-Control", "no-store").put(RequestBody.create(TYPE, pending.getFirst().bytes())).build();
-    sending = http.newCall(request);
-    sending.enqueue(new Callback() {
-      @Override public void onFailure(Call call, IOException failed) { complete(call, true); }
-      @Override public void onResponse(Call call, Response response) {
-        try (Response reply = response) {
-          complete(call, reply.code() == 408 || reply.code() == 429 || reply.code() >= 500);
-        }
-      }
-    });
+    Call call = sending = http.newCall(request);
+    ReplayNetwork.response(call, Response::code).whenComplete((code, error) ->
+        complete(call, error != null || code == 408 || code == 429 || code >= 500));
   }
 
   private synchronized void complete(Call call, boolean transientError) {

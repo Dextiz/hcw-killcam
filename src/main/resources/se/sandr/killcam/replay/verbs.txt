@@ -1,0 +1,110 @@
+
+Walk here
+Attack
+Cast
+Use
+Eat
+Drink
+Wield
+Wear
+Equip
+Remove
+Take
+Drop
+Examine
+Activate
+Deactivate
+Toggle
+Special Attack
+Cancel
+Open
+Climb
+Climb-up
+Climb-down
+Teleport
+Rub
+Break
+Switch
+Light
+Pray-at
+Chop down
+Talk-to
+Pick-up
+Check
+Destroy
+Bury
+Close
+Follow
+Trade with
+Cure
+Quick-prayers
+Turn on
+Turn off
+Duel
+Chop
+Load
+Empty
+Uncharge
+Clean
+Dismantle
+Operate
+Attack style
+Select
+Look inside
+Enter
+Exit
+Jump
+Search
+Cross
+Withdraw
+Release
+Fire
+Read
+Activate Quick-prayers
+Deactivate Quick-prayers
+Auto Cast
+Autocast
+Defensive Autocast
+Select Quick-prayers
+Quick-pass
+Pass
+Revert
+Configure
+Check-charges
+Check ammo
+Unload
+Fill
+Tie
+Untie
+Squeeze-through
+Pick
+Mine
+Fish
+Net
+Bait
+Lure
+Harpoon
+Cage
+Cook
+Steal-from
+Pickpocket
+Catch
+Collect
+Bank
+Trade
+Wear-set
+Investigate
+Smash
+Climb-over
+Jump-over
+Jump-down
+Push
+Pull
+Unlock
+Pay
+Travel
+Board
+Sail
+Drink-from
+Dig
+Dig-up

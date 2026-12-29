@@ -30,15 +30,13 @@ import lombok.Setter;
 
 @Getter
 @Setter
-public class ObjectDefinition {
+public class ObjectDefinition extends ModelMaterial {
   private int id;
   private int mapSceneId = -1, mapIconId = -1;
   private int[] objectModels, objectTypes;
   private int sizeX = 1, sizeY = 1;
   private int contouredGround = -1;
   private boolean shadow = true;
-  private short[] recolorToFind, recolorToReplace, retextureToFind, textureToReplace;
   private int modelSizeX = 128, modelSizeHeight = 128, modelSizeY = 128;
   private int offsetX, offsetHeight, offsetY;
-  private int ambient, contrast;
 }

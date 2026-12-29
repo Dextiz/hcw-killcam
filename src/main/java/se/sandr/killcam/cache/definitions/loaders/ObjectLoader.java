@@ -34,10 +34,15 @@ public class ObjectLoader {
     ObjectDefinition def = new ObjectDefinition();
     def.setId(id);
     InputStream in = new InputStream(bytes);
-    for (int op; (op = in.readUnsignedByte()) != 0; ) {
+    for (int op; (op = in.modelOpcode(100)) != 0; ) {
       switch (op) {
         case 1: case 5: case 6: case 7:
-          readModels(def, in, op);
+          int count = in.readUnsignedByte();
+          if (count > 0) {
+            int[] types = op == 1 || op == 6 ? new int[count] : null;
+            def.setObjectModels(in.modelIds(count, op >= 6, types));
+            def.setObjectTypes(types);
+          }
           break;
         case 14: def.setSizeX(in.readUnsignedByte()); break;
         case 15: def.setSizeY(in.readUnsignedByte()); break;
@@ -46,18 +51,7 @@ public class ObjectLoader {
         case 39: def.setContrast(in.readByte() * 25); break;
         case 68: def.setMapSceneId(in.readUnsignedShort()); break;
         case 82: def.setMapIconId(in.readUnsignedShort()); break;
-        case 40: case 41:
-          int count = in.readUnsignedByte();
-          short[] from = new short[count], to = new short[count];
-          in.readPairs(from, to);
-          if (op == 40) {
-            def.setRecolorToFind(from);
-            def.setRecolorToReplace(to);
-          } else {
-            def.setRetextureToFind(from);
-            def.setTextureToReplace(to);
-          }
-          break;
+        case 40: case 41: def.readPairs(in, op); break;
         case 64: def.setShadow(false); break;
         case 65: def.setModelSizeX(in.readUnsignedShort()); break;
         case 66: def.setModelSizeHeight(in.readUnsignedShort()); break;
@@ -66,57 +60,32 @@ public class ObjectLoader {
         case 71: def.setOffsetHeight(in.readShort()); break;
         case 72: def.setOffsetY(in.readShort()); break;
         case 81: def.setContouredGround(in.readUnsignedByte() * 256); break;
-        default: skipAttribute(in, op);
+        case 17: case 18: case 22: case 23: case 27: case 62:
+        case 73: case 74: case 89: case 90: case 94:
+          break;
+        case 19: case 28: case 69: case 75: case 91: case 95: case 96:
+          in.skip(1);
+          break;
+        case 24: case 42: case 61:
+          in.skip(2);
+          break;
+        case 77: case 92: case 97: case 98:
+          int width = op >= 97 ? 3 : 2;
+          in.skip(4);
+          if (op == 92 || op == 98) in.skip(width);
+          in.skip((in.readUnsignedByte() + 1) * width);
+          break;
+        // Sound records revision 220+ include retain byte.
+        case 78: in.skip(4); break;
+        case 79:
+          in.skip(6);
+          in.skip(in.readUnsignedByte() * 2);
+          break;
+        case 93: in.skip(6); break;
+        default: log.warn("Unrecognized opcode {}", op);
       }
     }
     return def;
   }
 
-  private static void readModels(ObjectDefinition def, InputStream in, int op) {
-    int count = in.readUnsignedByte();
-    if (count == 0) return;
-    int[] models = new int[count];
-    int[] types = op == 1 || op == 6 ? new int[count] : null;
-    for (int i = 0; i < count; i++) {
-      models[i] = op >= 6 ? in.readInt() : in.readUnsignedShort();
-      if (types != null) types[i] = in.readUnsignedByte();
-    }
-    def.setObjectModels(models);
-    def.setObjectTypes(types);
-  }
-
-  private static void skipAttribute(InputStream in, int op) {
-    switch (op) {
-      case 17: case 18: case 22: case 23: case 27: case 62:
-      case 73: case 74: case 89: case 90: case 94:
-        break;
-      case 19: case 28: case 69: case 75: case 91: case 95: case 96:
-        in.skip(1);
-        break;
-      case 24: case 42: case 61:
-        in.skip(2);
-        break;
-      case 2: case 30: case 31: case 32: case 33: case 34:
-        in.readString();
-        break;
-      case 77: case 92: case 97: case 98:
-        int width = op >= 97 ? 3 : 2;
-        in.skip(4);
-        if (op == 92 || op == 98) in.skip(width);
-        in.skip((in.readUnsignedByte() + 1) * width);
-        break;
-      // Sound records revision 220+ include retain byte.
-      case 78: in.skip(4); break;
-      case 79:
-        in.skip(6);
-        in.skip(in.readUnsignedByte() * 2);
-        break;
-      case 93: in.skip(6); break;
-      case 100: case 101: case 102:
-        in.skipOp(op - 100);
-        break;
-      case 249: in.skipParams(); break;
-      default: log.warn("Unrecognized opcode {}", op);
-    }
-  }
 }

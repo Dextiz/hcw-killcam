@@ -1,37 +1,30 @@
 package se.sandr.killcam;
 
-final class DeathConfirmation {
+final class DeathConfirmation extends DeathLife {
   enum Signal { DEATH, CHOICE, ANNOUNCEMENT }
 
   private static final long EARLY_MS = 5000;
   static final long ANNOUNCEMENT_MS = 15000;
-  private String player;
-  private int world;
-  private long death = -1, choice = -1, announcement = -1, marker = -1;
-  private DeathLife life = DeathLife.AWAIT_ZERO;
-  private final DeathAck ack = new DeathAck();
+  private long death = -1, choice = -1, announcement = -1;
 
-  void reset() {
-    player = null;
-    death = choice = announcement = marker = -1;
-    life = DeathLife.AWAIT_ZERO;
-    ack.reset();
+  @Override void reset() {
+    owner = null;
+    death = choice = announcement = -1;
+    clearMarker();
   }
 
   boolean active(long now) {
-    if (player == null) return false;
-    long expiry = marker >= 0 ? marker + ReplayRecorder.CONFIRM_WINDOW
-        : Math.max(death, Math.max(choice, announcement)) + EARLY_MS;
-    if (now > expiry) reset();
-    return player != null && life != DeathLife.CONFIRMED;
+    if (owner == null) return false;
+    if (marker >= 0 ? expired(now) : now > Math.max(death, Math.max(choice, announcement)) + EARLY_MS) reset();
+    return owner != null && ack != Ack.CONFIRMED;
   }
 
-  boolean matches(String name, int world) {
-    return player != null && this.world == world && name != null && player.equals(RecentDeaths.playerKey(name));
+  @Override boolean matches(String name, int world) {
+    return name != null && super.matches(RecentDeaths.playerKey(name), world);
   }
 
   boolean pending(int world, long now) {
-    return this.world == world && marker >= 0 && life != DeathLife.CONFIRMED && now - marker <= ReplayRecorder.CONFIRM_WINDOW;
+    return this.world == world && marker >= 0 && ack != Ack.CONFIRMED && !expired(now);
   }
 
   boolean duringLoad(int world, Signal signal, String announcedPlayer, long now) {
@@ -42,29 +35,13 @@ final class DeathConfirmation {
     return true;
   }
 
-  void health(String name, int world, int hp) {
-    if (marker < 0 || !matches(name, world)) return;
-    life = life.health(hp);
-  }
-
-  void signal(String name, int world, Signal signal, long now) {
-    signal(name, world, signal, now, true);
-  }
-
   void signal(String name, int world, Signal signal, long now, boolean canStartNextLife) {
-    boolean nextDeath = signal == Signal.DEATH && canStartNextLife && life == DeathLife.RECOVERED
-        && now - marker > ReplayClip.AFTER && (ack.failed() || evidence(now) < 0);
-    if (!matches(name, world) || nextDeath || marker >= 0 && now - marker > ReplayRecorder.CONFIRM_WINDOW) {
-      reset();
-      player = RecentDeaths.playerKey(name);
-      this.world = world;
-    }
-    if (life == DeathLife.CONFIRMED) return;
-    switch (signal) {
-      case DEATH: death = now; break;
-      case CHOICE: choice = now; break;
-      case ANNOUNCEMENT: announcement = now; break;
-    }
+    boolean nextDeath = signal == Signal.DEATH && canStartNextLife && newLife(now);
+    if (!matches(name, world) || nextDeath || expired(now)) begin(RecentDeaths.playerKey(name), world);
+    if (ack == Ack.CONFIRMED) return;
+    if (signal == Signal.DEATH) death = now;
+    else if (signal == Signal.CHOICE) choice = now;
+    else if (signal == Signal.ANNOUNCEMENT) announcement = now;
   }
 
   boolean needsMarker(long now) {
@@ -75,32 +52,8 @@ final class DeathConfirmation {
     return time >= 0 && now >= time && now - time <= EARLY_MS;
   }
 
-  void marked(long time) {
-    marked(time, false);
+  @Override boolean evidence(long now) {
+    long earliest = Math.max(0, marker - EARLY_MS);
+    return now >= marker && (choice >= earliest || announcement >= earliest && announcement <= marker + ANNOUNCEMENT_MS);
   }
-
-  void marked(long time, boolean observedZero) {
-    if (marker >= 0) return;
-    marker = time;
-    life = observedZero ? DeathLife.ZERO : DeathLife.AWAIT_ZERO;
-  }
-
-  void markerQueued(long time) { if (marker == time) ack.markerQueued(); }
-  void markerResult(long time, boolean ok) { if (marker == time) ack.markerResult(ok); }
-  void confirmQueued(long time) { if (marker == time) ack.confirmQueued(); }
-  void confirmResult(long time, boolean ok) {
-    if (marker == time && ack.confirmResult(ok)) confirmed();
-  }
-
-  long ready(long now) { return ack.ready() ? evidence(now) : -1; }
-
-  private long evidence(long now) {
-    if (life == DeathLife.CONFIRMED || marker < 0 || now < marker || now - marker > ReplayRecorder.CONFIRM_WINDOW) return -1;
-    boolean dialog = choice >= 0 && choice >= marker - EARLY_MS;
-    boolean announced = announcement >= 0 && announcement >= marker - EARLY_MS
-        && announcement <= marker + ANNOUNCEMENT_MS;
-    return dialog || announced ? marker : -1;
-  }
-
-  void confirmed() { life = DeathLife.CONFIRMED; ack.reset(); }
 }

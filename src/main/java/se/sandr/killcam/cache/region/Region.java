@@ -27,132 +27,75 @@ package se.sandr.killcam.cache.region;
 
 import java.util.ArrayList;
 import java.util.List;
+import lombok.Getter;
+import static java.util.Objects.checkIndex;
 import se.sandr.killcam.cache.io.InputStream;
 
-public class Region
-{
-	public static final int X = 64;
-	public static final int Y = 64;
-	public static final int Z = 4;
+public class Region {
+  public static final int X = 64, Y = 64, Z = 4;
+  private static final int AREA = X * Y, COUNT = Z * AREA;
+  private final int baseX, baseY;
+  // Four signed displacements of at most 255 steps of eight fit in a short.
+  private final short[] heights = new short[COUNT];
+  private final byte[] settings = new byte[COUNT], shapes = new byte[COUNT];
+  private final short[] overlays = new short[COUNT], underlays = new short[COUNT];
+  @Getter private final List<Location> locations = new ArrayList<>();
 
-	private final int baseX;
-	private final int baseY;
+  private Region(int id) {
+    baseX = (id >> 8 & 255) * X;
+    baseY = (id & 255) * Y;
+  }
 
-	private final int[][][] tileHeights = new int[Z][X][Y];
-	private final byte[][][] tileSettings = new byte[Z][X][Y];
-	private final short[][][] overlayIds = new short[Z][X][Y];
-	private final byte[][][] overlayPaths = new byte[Z][X][Y];
-	private final byte[][][] overlayRotations = new byte[Z][X][Y];
-	private final short[][][] underlayIds = new short[Z][X][Y];
+  public static Region read(int id, byte[] terrain, byte[] locs) {
+    Region region = new Region(id);
+    region.loadTerrain(new InputStream(terrain));
+    if (locs != null) region.loadLocations(locs);
+    return region;
+  }
 
-	private final List<Location> locations = new ArrayList<>();
+  private void loadTerrain(InputStream in) {
+    for (int i = 0; i < COUNT; i++) {
+      int attribute;
+      while ((attribute = in.readUnsignedShort()) > 1) {
+        if (attribute <= 49) {
+          overlays[i] = in.readShort();
+          shapes[i] = (byte) (attribute - 2);
+        } else if (attribute <= 81) settings[i] = (byte) (attribute - 49);
+        else underlays[i] = (short) (attribute - 81);
+      }
+      int height = attribute == 1 ? in.readUnsignedByte() : i >= AREA ? 30 :
+          HeightCalc.calculate(baseX + i / Y + 0xe3b7b, baseY + i % Y + 0x87cce);
+      if (attribute == 1 && height == 1) height = 0;
+      heights[i] = (short) ((i >= AREA ? heights[i - AREA] : 0) - 8 * height);
+    }
+  }
 
-	private Region(int id)
-	{
-		this(id >> 8 & 255, id & 255);
-	}
+  private void loadLocations(byte[] bytes) {
+    InputStream in = new InputStream(bytes);
+    int id = -1, idOffset;
+    while ((idOffset = in.readUnsignedIntSmartShortCompat()) != 0)
+    {
+      id += idOffset;
+      int position = 0, positionOffset;
+      while ((positionOffset = in.readUnsignedShortSmart()) != 0)
+      {
+        position += positionOffset - 1;
+        int x = baseX + (position >> 6 & 0x3F), y = baseY + (position & 0x3F);
+        int plane = position >> 12 & 0x3;
+        int attributes = in.readUnsignedByte();
+        locations.add(new Location(id, attributes >> 2, attributes & 0x3, new Position(x, y, plane)));
+      }
+    }
+  }
 
-	private Region(int x, int y)
-	{
-		this.baseX = x << 6;
-		this.baseY = y << 6;
-	}
+  private static int index(int z, int x, int y) {
+    return checkIndex(z, Z) * AREA + checkIndex(x, X) * Y + checkIndex(y, Y);
+  }
 
-	public static Region read(int id, byte[] terrain, byte[] locs)
-	{
-		Region region = new Region(id);
-		region.loadTerrain(terrain);
-		if (locs != null) region.loadLocations(locs);
-		return region;
-	}
-
-	private void loadTerrain(byte[] bytes)
-	{
-		InputStream in = new InputStream(bytes);
-		for (int z = 0; z < Z; z++)
-		{
-			for (int x = 0; x < X; x++)
-			{
-				for (int y = 0; y < Y; y++)
-				{
-					int attribute;
-					while ((attribute = in.readUnsignedShort()) > 1)
-					{
-						if (attribute <= 49)
-						{
-							overlayIds[z][x][y] = in.readShort();
-							overlayPaths[z][x][y] = (byte) ((attribute - 2) / 4);
-							overlayRotations[z][x][y] = (byte) (attribute - 2 & 3);
-						}
-						else if (attribute <= 81) tileSettings[z][x][y] = (byte) (attribute - 49);
-						else underlayIds[z][x][y] = (short) (attribute - 81);
-					}
-					int height;
-					if (attribute == 0)
-						height = z == 0 ? HeightCalc.calculate(baseX + x + 0xe3b7b, baseY + y + 0x87cce) : 30;
-					else
-					{
-						height = in.readUnsignedByte();
-						if (height == 1) height = 0;
-					}
-					int below = z == 0 ? 0 : tileHeights[z - 1][x][y];
-					tileHeights[z][x][y] = below - height * 8;
-				}
-			}
-		}
-	}
-
-	private void loadLocations(byte[] bytes)
-	{
-		InputStream in = new InputStream(bytes);
-		int id = -1, idOffset;
-		while ((idOffset = in.readUnsignedIntSmartShortCompat()) != 0)
-		{
-			id += idOffset;
-			int position = 0, positionOffset;
-			while ((positionOffset = in.readUnsignedShortSmart()) != 0)
-			{
-				position += positionOffset - 1;
-				int x = baseX + (position >> 6 & 0x3F), y = baseY + (position & 0x3F);
-				int plane = position >> 12 & 0x3;
-				int attributes = in.readUnsignedByte();
-				locations.add(new Location(id, attributes >> 2, attributes & 0x3, new Position(x, y, plane)));
-			}
-		}
-	}
-
-	public int getTileHeight(int z, int x, int y)
-	{
-		return tileHeights[z][x][y];
-	}
-
-	public byte getTileSetting(int z, int x, int y)
-	{
-		return tileSettings[z][x][y];
-	}
-
-	public int getOverlayId(int z, int x, int y)
-	{
-		return overlayIds[z][x][y] & 0x7FFF;
-	}
-
-	public byte getOverlayPath(int z, int x, int y)
-	{
-		return overlayPaths[z][x][y];
-	}
-
-	public byte getOverlayRotation(int z, int x, int y)
-	{
-		return overlayRotations[z][x][y];
-	}
-
-	public int getUnderlayId(int z, int x, int y)
-	{
-		return underlayIds[z][x][y] & 0x7FFF;
-	}
-
-	public List<Location> getLocations()
-	{
-		return locations;
-	}
+  public int getTileHeight(int z, int x, int y) { return heights[index(z, x, y)]; }
+  public byte getTileSetting(int z, int x, int y) { return settings[index(z, x, y)]; }
+  public int getOverlayId(int z, int x, int y) { return overlays[index(z, x, y)] & 0x7fff; }
+  public byte getOverlayPath(int z, int x, int y) { return (byte) (shapes[index(z, x, y)] >> 2); }
+  public byte getOverlayRotation(int z, int x, int y) { return (byte) (shapes[index(z, x, y)] & 3); }
+  public int getUnderlayId(int z, int x, int y) { return underlays[index(z, x, y)] & 0x7fff; }
 }

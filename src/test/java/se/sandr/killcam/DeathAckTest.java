@@ -8,10 +8,10 @@ import org.junit.Test;
 public class DeathAckTest {
   @Test public void hcwWaitsForActualMarkerAndConfirmationAck() {
     var loss = new DeathConfirmation();
-    loss.signal("Hero", 300, DEATH, 1000);
+    loss.signal("Hero", 300, DEATH, 1000, false);
     loss.marked(1000, true);
     loss.markerQueued(1000);
-    loss.signal("Hero", 300, ANNOUNCEMENT, 1100);
+    loss.signal("Hero", 300, ANNOUNCEMENT, 1100, false);
     assertEquals(-1, loss.ready(1100));
     loss.markerResult(999, true);
     assertEquals(-1, loss.ready(1100));

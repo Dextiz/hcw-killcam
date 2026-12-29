@@ -1,355 +1,68 @@
 package se.sandr.killcam;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import net.runelite.api.gameval.InterfaceID;
+import java.util.Arrays;
 
 final class PovLabels {
   private PovLabels() {}
 
-  static final String[] VERBS = {
-    "",
-    "Walk here",
-    "Attack",
-    "Cast",
-    "Use",
-    "Eat",
-    "Drink",
-    "Wield",
-    "Wear",
-    "Equip",
-    "Remove",
-    "Take",
-    "Drop",
-    "Examine",
-    "Activate",
-    "Deactivate",
-    "Toggle",
-    "Special Attack",
-    "Cancel",
-    "Open",
-    "Climb",
-    "Climb-up",
-    "Climb-down",
-    "Teleport",
-    "Rub",
-    "Break",
-    "Switch",
-    "Light",
-    "Pray-at",
-    "Chop down",
-    "Talk-to",
-    "Pick-up",
-    "Check",
-    "Destroy",
-    "Bury",
-    "Close",
-    "Follow",
-    "Trade with",
-    "Cure",
-    "Quick-prayers",
-    "Turn on",
-    "Turn off",
-    "Duel",
-    "Chop",
-    "Load",
-    "Empty",
-    "Uncharge",
-    "Clean",
-    "Dismantle",
-    "Operate",
-    "Attack style",
-    "Select",
-    "Look inside",
-    "Enter",
-    "Exit",
-    "Jump",
-    "Search",
-    "Cross",
-    "Withdraw",
-    "Release",
-    "Fire",
-    "Read",
-    "Activate Quick-prayers",
-    "Deactivate Quick-prayers",
-    "Auto Cast",
-    "Autocast",
-    "Defensive Autocast",
-    "Select Quick-prayers",
-    "Quick-pass",
-    "Pass",
-    "Revert",
-    "Configure",
-    "Check-charges",
-    "Check ammo",
-    "Unload",
-    "Fill",
-    "Tie",
-    "Untie",
-    "Squeeze-through",
-    "Pick",
-    "Mine",
-    "Fish",
-    "Net",
-    "Bait",
-    "Lure",
-    "Harpoon",
-    "Cage",
-    "Cook",
-    "Steal-from",
-    "Pickpocket",
-    "Catch",
-    "Collect",
-    "Bank",
-    "Trade",
-    "Wear-set",
-    "Investigate",
-    "Smash",
-    "Climb-over",
-    "Jump-over",
-    "Jump-down",
-    "Push",
-    "Pull",
-    "Unlock",
-    "Pay",
-    "Travel",
-    "Board",
-    "Sail",
-    "Drink-from",
-    "Dig",
-    "Dig-up"
-  };
-  private static final int[] ON = {
-    115, 116, 117, 133, 134, 118, 119, 120, 121, 122, 123, 502, 503, 124, 125, 126, 127, 128, 129,
-    504, 505, 131, 130, 132, 945, 1422, 1423, 946, 947, 1420, 1421, 8595
-  };
+  static final int VERB_COUNT = 110;
+
+  private static final class Book {
+    static final String[] PRAYER = load("prayers", 32), SPELL = load("spells", 199);
+  }
+
+  static String[] load(String name, int count) {
+    // The line number is part of the recording format. Empty spell names reserve unused slots.
+    try (var in = PovLabels.class.getResourceAsStream("replay/" + name + ".txt")) {
+      if (in == null) throw new IOException(name);
+      String[] words = new String(in.readNBytes(8192), StandardCharsets.UTF_8).lines().toArray(String[]::new);
+      if (words.length != count) throw new IOException(name);
+      return words;
+    } catch (IOException missing) {
+      throw new IllegalStateException("Invalid replay vocabulary", missing);
+    }
+  }
+
+  static int[][] positions(String name, int count) {
+    return Arrays.stream(load(name, count))
+        .map(row -> Arrays.stream(row.split(" ")).mapToInt(Integer::parseInt).toArray())
+        .toArray(int[][]::new);
+  }
+
+  // One positive game id per line, in the same slot order as the recording.
+  static int[] ids(String name, int count) {
+    int[] values = Arrays.stream(load(name, count)).mapToInt(Integer::parseInt).toArray();
+    for (int id : values) if (id <= 0 || id >= 65536) throw new IllegalStateException(name);
+    return values;
+  }
+
   static final int[] OFF = {
     135, 136, 137, 153, 154, 138, 139, 140, 141, 142, 143, 506, 507, 144, 145, 146, 147, 148, 149,
     508, 509, 151, 150, 152, 949, 1426, 1427, 950, 951, 1424, 1425, 8599
   };
 
+  // In the original set, lit prayer sprites precede their dim partners by 20.
+  // Expansion sets use an offset of four. The relay has no image resources.
   static int prayer(int sprite) {
-    for (int i = 0; i < ON.length; i++) if (ON[i] == sprite || OFF[i] == sprite) return i;
+    for (int i = 0; i < OFF.length; i++) {
+      int dim = OFF[i];
+      if (sprite == dim || sprite == dim - (dim <= 154 ? 20 : 4)) return i;
+    }
     return -1;
   }
 
-  private static final String[] SPELL = {
-      null,
-    null,
-    null,
-    null,
-    null,
-      "League Home Teleport",
-    "Lumbridge Home Teleport",
-    "Minigame Teleport",
-    "Minigame Teleport",
-    "Minigame Teleport",
-      "Minigame Teleport",
-    "Wind Strike",
-    "Confuse",
-    "Enchant Crossbow Bolt",
-    "Water Strike",
-      "Enchant Jewellery",
-    "Lvl-1 Enchant",
-    "Earth Strike",
-    "Weaken",
-    "Fire Strike",
-      "Bones to Bananas",
-    "Wind Bolt",
-    "Curse",
-    "Bind",
-    "Low Level Alchemy",
-      "Water Bolt",
-    "Varrock Teleport",
-    "Lvl-2 Enchant",
-    "Earth Bolt",
-    "Lumbridge Teleport",
-      "Telekinetic Grab",
-    "Fire Bolt",
-    "Falador Teleport",
-    "Crumble Undead",
-    "Teleport to Your House",
-      "Wind Blast",
-    "Superheat Item",
-    "Camelot Teleport",
-    "Water Blast",
-    "Kourend Castle Teleport",
-      "Lvl-3 Enchant",
-    "Iban Blast",
-    "Snare",
-    "Magic Dart",
-    "Ardougne Teleport",
-      "Earth Blast",
-    "Civitas illa Fortis Teleport",
-    "High Level Alchemy",
-    "Charge Water Orb",
-    "Lvl-4 Enchant",
-      "Watchtower Teleport",
-    "Fire Blast",
-    "Charge Earth Orb",
-    "Bones to Peaches",
-    "Saradomin Strike",
-      "Claws of Guthix",
-    "Flames of Zamorak",
-    "Trollheim Teleport",
-    "Wind Wave",
-    "Charge Fire Orb",
-      "Ape Atoll Teleport",
-    "Water Wave",
-    "Charge Air Orb",
-    "Vulnerability",
-    "Lvl-5 Enchant",
-      "Earth Wave",
-    "Enfeeble",
-    "Teleother Lumbridge",
-    "Fire Wave",
-    "Entangle",
-      "Stun",
-    "Charge",
-    "Wind Surge",
-    "Teleother Falador",
-    "Water Surge",
-      "Tele Block",
-    "Teleport to Target",
-    "Lvl-6 Enchant",
-    "Teleother Camelot",
-    "Earth Surge",
-      "Lvl-7 Enchant",
-    "Fire Surge",
-    "Teleport Boat to Me",
-    "Teleport Me to Boat",
-    "Ice Rush",
-      "Ice Blitz",
-    "Ice Burst",
-    "Ice Barrage",
-    "Blood Rush",
-    "Blood Blitz",
-      "Blood Burst",
-    "Blood Barrage",
-    "Smoke Rush",
-    "Smoke Blitz",
-    "Smoke Burst",
-      "Smoke Barrage",
-    "Shadow Rush",
-    "Shadow Blitz",
-    "Shadow Burst",
-    "Shadow Barrage",
-      "Paddewwa Teleport",
-    "Senntisten Teleport",
-    "Kharyrll Teleport",
-    "Lassar Teleport",
-    "Dareeyak Teleport",
-      "Carrallangar Teleport",
-    "Annakarl Teleport",
-    "Ghorrock Teleport",
-    "Edgeville Home Teleport",
-    "Lunar Home Teleport",
-      "Bake Pie",
-    "Cure Plant",
-    "Monster Examine",
-    "NPC Contact",
-    "Cure Other",
-      "Humidify",
-    "Moonclan Teleport",
-    "Tele Group Moonclan",
-    "Cure Me",
-    "Hunter Kit",
-      "Waterbirth Teleport",
-    "Tele Group Waterbirth",
-    "Cure Group",
-    "Stat Spy",
-    "Barbarian Teleport",
-      "Tele Group Barbarian",
-    "Superglass Make",
-    "Tan Leather",
-    "Khazard Teleport",
-    "Tele Group Khazard",
-      "Dream",
-    "String Jewellery",
-    "Stat Restore Pot Share",
-    "Magic Imbue",
-    "Fertile Soil",
-      "Boost Potion Share",
-    "Fishing Guild Teleport",
-    "Tele Group Fishing Guild",
-    "Plank Make",
-    "Catherby Teleport",
-      "Tele Group Catherby",
-    "Recharge Dragonstone",
-    "Ice Plateau Teleport",
-    "Tele Group Ice Plateau",
-    "Energy Transfer",
-      "Heal Other",
-    "Vengeance Other",
-    "Vengeance",
-    "Heal Group",
-    "Spellbook Swap",
-      "Geomancy",
-    "Spin Flax",
-    "Ourania Teleport",
-    "Arceuus Home Teleport",
-    "Basic Reanimation",
-      "Arceuus Library Teleport",
-    "Adept Reanimation",
-    "Expert Reanimation",
-    "Master Reanimation",
-    "Draynor Manor Teleport",
-      null,
-    "Mind Altar Teleport",
-    "Respawn Teleport",
-    "Salve Graveyard Teleport",
-    "Fenkenstrain's Castle Teleport",
-      "West Ardougne Teleport",
-    "Harmony Island Teleport",
-    "Cemetery Teleport",
-    "Resurrect Crops",
-    "Barrows Teleport",
-      "Ape Atoll Dungeon Teleport",
-    "Battlefront Teleport",
-    "Inferior Demonbane",
-    "Superior Demonbane",
-    "Dark Demonbane",
-      "Mark of Darkness",
-    "Ghostly Grasp",
-    "Skeletal Grasp",
-    "Undead Grasp",
-    "Ward of Arceuus",
-      "Lesser Corruption",
-    "Greater Corruption",
-    "Demonic Offering",
-    "Sinister Offering",
-    "Degrime",
-      "Shadow Veil",
-    "Vile Vigour",
-    "Dark Lure",
-    "Death Charge",
-    "Resurrect Lesser Ghost",
-      "Resurrect Lesser Skeleton",
-    "Resurrect Lesser Zombie",
-    "Resurrect Superior Ghost",
-    "Resurrect Superior Skeleton",
-    "Resurrect Superior Zombie",
-      "Resurrect Greater Ghost",
-    "Resurrect Greater Skeleton",
-    "Resurrect Greater Zombie",
-    "Monster Inspect",
-    null,
-      null,
-  };
-  private static final String[] PRAYER = {
-      "Thick Skin", "Burst of Strength", "Clarity of Thought", "Sharp Eye", "Mystic Will",
-      "Rock Skin", "Superhuman Strength", "Improved Reflexes", "Rapid Restore", "Rapid Heal",
-      "Protect Item", "Hawk Eye", "Mystic Lore", "Steel Skin", "Ultimate Strength",
-      "Incredible Reflexes", "Protect from Magic", "Protect from Missiles",
-        "Protect from Melee", "Eagle Eye",
-      "Mystic Might", "Retribution", "Redemption", "Smite", "Chivalry",
-      "Deadeye", "Mystic Vigour", "Piety", "Preserve", "Rigour",
-      "Augury", "Zeal",
-  };
+  static int slot(int group, int button, int sprite) {
+    if (group == InterfaceID.MAGIC_SPELLBOOK)
+      return button >= 5 && button <= 198 && button != 160 ? button : -1;
+    return group == InterfaceID.PRAYERBOOK ? prayer(sprite) : -1;
+  }
 
   static String name(int group, int button, int sprite) {
-    if (group == InterfaceID.MAGIC_SPELLBOOK)
-      return button >= 0 && button < SPELL.length ? SPELL[button] : null;
-    int bit = group == InterfaceID.PRAYERBOOK ? prayer(sprite) : -1;
-    return bit < 0 ? null : PRAYER[bit];
+    int index = slot(group, button, sprite);
+    return index < 0 ? null : group == InterfaceID.MAGIC_SPELLBOOK ? Book.SPELL[index] : Book.PRAYER[index];
   }
 
   static boolean rune(int id) {

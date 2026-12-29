@@ -1,12 +1,9 @@
 package se.sandr.killcam;
 
-import java.io.IOException;
-import java.io.Reader;
-import java.util.HashSet;
-import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
-import java.util.concurrent.TimeUnit;
+import com.google.common.primitives.Bytes;
+import java.io.*;
+import java.util.*;
+import java.util.concurrent.*;
 import java.util.function.Function;
 import okhttp3.*;
 
@@ -42,7 +39,7 @@ final class ReplayNetwork {
   static <T> CompletableFuture<T> response(Call call, Read<T> read,
       Function<IOException, IOException> transportError) {
     var result = new CompletableFuture<T>();
-    call.enqueue(new Callback() {
+    Callback receiver = new Callback() {
       @Override public void onFailure(Call failed, IOException error) {
         result.completeExceptionally(transportError.apply(error));
       }
@@ -57,8 +54,24 @@ final class ReplayNetwork {
         }
         result.complete(value);
       }
-    });
+    };
+    try { call.enqueue(receiver); }
+    catch (RejectedExecutionException stopped) { receiver.onFailure(call, new IOException(stopped)); }
     return result;
+  }
+
+  static byte[] read(ResponseBody body, int limit) throws IOException {
+    var source = body.source();
+    long size = body.contentLength();
+    if (size >= 64 * 1024 && size <= limit) {
+      var stream = body.byteStream();
+      var bytes = new byte[(int) size];
+      int read = stream.readNBytes(bytes, 0, bytes.length);
+      if (read < bytes.length) return Arrays.copyOf(bytes, read);
+      return source.exhausted() ? bytes : Bytes.concat(bytes, stream.readNBytes(limit + 1 - read));
+    }
+    long boundary = limit + 1L;
+    return source.request(boundary) ? source.readByteArray(boundary) : source.readByteArray();
   }
 
   static <T> T json(Response response, long limit, Function<Reader, T> parse) throws IOException {
@@ -85,8 +98,9 @@ final class ReplayNetwork {
     }
 
     synchronized void cancel() {
-      calls.forEach(Call::cancel);
+      var active = calls.toArray(Call[]::new);
       calls.clear();
+      for (var call : active) call.cancel();
     }
 
     synchronized void close() {

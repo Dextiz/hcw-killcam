@@ -1,242 +1,204 @@
 package se.sandr.killcam;
 
-import java.util.HashSet;
-import java.util.Set;
-import java.util.function.BooleanSupplier;
-import java.util.function.LongSupplier;
+import static se.sandr.killcam.SceneArt.*;
+import java.util.*;
 import net.runelite.api.Client;
-import net.runelite.api.Model;
-import net.runelite.api.TextureProvider;
+import net.runelite.client.game.SpriteManager;
+import se.sandr.killcam.KillCamRuntime.ActorData;
+import se.sandr.killcam.ReplayScene.World;
 
-final class AssetJob implements BooleanSupplier {
-  private static final long SLICE_NANOS = 2_000_000L;
+final class AssetJob {
   private final Client client;
-  private final CacheRequest request;
-  private final ReplayEngine.Assets assets;
-  private final SceneModels models;
-  private final ReplayLand[] maps;
-  private final ReplaySprites sprites;
-  private final LongSupplier clock;
-  private final long warmUntil, mapUntil, deadline;
-  private boolean ready;
-  private int warmMap, warmLook, warmPose;
-  private boolean missing, missingPlayer, playable;
-  private final Set<Integer> crowdNpcs = new HashSet<>();
-  private int index, mapIndex, pileIndex;
-  private int lowerMap, lowerPlane;
-  private ReplayLand lower;
-  private long lowerDeadline;
-  private long pileDeadline;
-  private final ReplayLootView.Item[] loot;
-  private int hitsplatIndex, overheadIndex, effectIndex, propIndex;
-  private final ModelQueue modelQueue = new ModelQueue(this::sendPose, this::sendEffect, this::sendProp);
-  private long next;
-  private long spriteDeadline;
-  private long effectDeadline, propDeadline;
+  private final SpriteManager sprites;
+  private final long budget;
+  private final int revision;
+  final World world;
+  private final SceneArt art;
+  private final long started = System.nanoTime();
+  private final Set<Pose> bases = new LinkedHashSet<>(), frames = new LinkedHashSet<>();
+  private final Deque<Pose> pending = new ArrayDeque<>();
+  private final Set<Integer> icons = new LinkedHashSet<>();
+  private int map, round;
+  private boolean staged;
 
-  AssetJob(Client client, ReplayEngine.Assets assets, CacheRequest r) {
-    this(client, assets, r, System::nanoTime);
-  }
-
-  AssetJob(Client client, ReplayEngine.Assets assets, CacheRequest r, LongSupplier clock) {
-    this.clock = clock;
-    long started = clock.getAsLong();
-    warmUntil = started + 1_500_000_000L;
-    mapUntil = started + 4_000_000_000L;
-    deadline = started + 18_000_000_000L;
+  AssetJob(Client client, SpriteManager sprites, ReplayClip clip, long budget) {
     this.client = client;
-    this.assets = assets;
-    request = r;
-    loot = new ReplayLootView.Item[r.loot.size()];
-    models = new SceneModels(client);
-    maps = new ReplayLand[r.maps.length];
-    for (int i = 0; i < maps.length; i++) maps[i] = new ReplayLand(models, r.maps[i], assets, i);
-    assets.preparingTerrain(maps);
-    sprites = new ReplaySprites(client, assets);
+    this.sprites = sprites;
+    this.budget = budget;
+    revision = clip.revision;
+    world = new World(clip);
+    art = new SceneArt(client, clip, world, budget);
+    bar(30);
+    int prev = -1;
+    for (var frame : clip.frames) {
+      var s = frame.state;
+      if (s.hit != null && world.hits.size() < 32)
+        world.hits.put(ReplayClip.hitsplatId(s.hit), new Hit());
+      if (s.npc != null && s.npc.hp >= 0) bar(s.npc.scale);
+      addActor(-1, ~frame.look, s.actor, prev, s.visible ? frame.time : -1);
+      if (s.npc != null)
+        addActor(ReplayScene.opponent(s.npc), s.npc.id, s.npc.actor, prev, s.visible ? frame.time : -1);
+      prev = frame.time;
+      if (s.shot != null) projectile(s.shot.id);
+    }
+    for (var row : clip.overheads) {
+      icons(row.icons.player);
+      icons(row.icons.npc);
+    }
+    prev = -1;
+    for (var row : clip.crowd.frames) {
+      for (var m : row.members) addActor(m.key, m.model, m.actor, prev, row.time);
+      prev = row.time;
+    }
+    for (var s : clip.crowd.shots) projectile(s.effect);
+    if (clip.pov != null) for (var row : clip.pov.rows(PovTrack.PROJECTILE))
+      projectile(row.v[PovProjectiles.EFFECT]);
+    prev = -1;
+    for (var row : clip.arena.frames) {
+      var v = row.snapshot;
+      for (var p : v.props) if (p.model >= 0) animate(p.key, prop(p), prev, row.time);
+      for (var p : v.floor) add(plain(p.type, p.id));
+      for (var p : v.tornadoes) animate(-3-p.index, storm(p), prev, row.time);
+      prev = row.time;
+      for (var p : v.impacts) add(effect(p.id, p.frame));
+    }
+    for (var d : clip.loot.drops) add(item(d.id));
   }
 
-  public boolean getAsBoolean() {
-    if (!assets.active()) return true;
-    long now = clock.getAsLong();
-    if (!assets.canLoad() || client.getRevision() != request.revision || now > deadline) {
-      return finish();
-    }
-    if (now < next) return false;
+  private void projectile(int id) {
+    add(effect(id, 0));
+    if (world.phases.size() < 64) world.phases.put(id, null);
+  }
+
+  private void bar(int scale) {
+    int id = ReplayScene.barId(scale);
+    icons.add(id << 8);
+    icons.add((id + 1) << 8);
+  }
+
+  static final class Hit {
+    int icon, life = 1000, baseline;
+    boolean blank;
+  }
+
+  private void hitIcon(int id, Hit hit) {
     try {
-      long slice = System.nanoTime() + SLICE_NANOS;
-      if (!ready) {
-        while (warmLook < request.looks.length) {
-          if (!assets.canLoad()) return finish();
-          if (models.player(request.looks[warmLook++]) == null && now < warmUntil) missing = true;
-          if (System.nanoTime() >= slice) return false;
-        }
-        while (warmPose < request.poses.length) {
-          if (!assets.canLoad()) return finish();
-          CacheRequest.Pose p = request.poses[warmPose++];
-          if (p.id >= ReplayScene.CROWD_MESH_START) {
-            if (p.npc >= 0 && crowdNpcs.add(p.npc) && models.npc(p.npc) == null
-                && now < warmUntil) missing = true;
-          } else {
-            Model base = p.look >= 0 ? models.player(request.looks[p.look], p) : models.npc(p.npc);
-            if (base == null) {
-              if (p.look >= 0) missingPlayer = true;
-              if (now < warmUntil) missing = true;
-            } else {
-              if (p.look >= 0) playable = true;
-              if (p.elapsed == p.confirmed && p.seq >= 0) models.warmPose(base, p);
-            }
+      for (int n = 0; n < 4 && id >= 0 && id < 65535; n++) {
+        var raw = client.getIndexConfig().loadData(32, id);
+        if (raw == null) break;
+        var in = new se.sandr.killcam.cache.io.InputStream(raw);
+        for (;;) {
+          int op = in.readUnsignedByte();
+          switch (op) {
+            case 5:
+              int sprite = in.readBigSmart2();
+              if (sprite > 0 && sprite < 65536) icons.add(hit.icon = sprite << 8);
+              break;
+            case 8: hit.blank = in.readString2().isEmpty(); break;
+            case 9: hit.life = in.readUnsignedShort() * 20; break;
+            case 13: hit.baseline = in.readShort(); break;
+            case 17: case 18:
+              int bit = in.readUnsignedShort(), var = in.readUnsignedShort();
+              id = op == 18 ? in.readUnsignedShort() : -1;
+              int end = in.readUnsignedByte();
+              int value = bit < 65535 ? client.getVarbitValue(bit) : var < 65535 ? client.getVarpValue(var) : -1;
+              if (value >= 0 && value <= end) {
+                in.skip(value*2);
+                id = in.readUnsignedShort();
+              }
+              break;
+            case 1: case 3: case 4: case 6: in.readBigSmart2(); break;
+            case 2: in.skip(3); break;
+            case 7: case 10: case 14: in.skip(2); break;
+            case 11: break;
+            case 12: in.skip(1); break;
+            default: return;
           }
-          if (System.nanoTime() >= slice) return false;
+          if (op == 17 || op == 18) break;
         }
-        boolean waitingForPlayer = missingPlayer && !playable;
-        while (warmMap < maps.length) {
-          if (!assets.canLoad()) return finish();
-          long until = warmMap == 0 ? mapUntil : warmUntil;
-          ReplayLand.Progress progress = maps[warmMap].prepare(slice, now < until, waitingForPlayer);
-          if (progress == ReplayLand.Progress.YIELD) return false;
-          if (progress == ReplayLand.Progress.WAIT) missing = true;
-          warmMap++;
-          if (System.nanoTime() >= slice) return false;
-        }
-        if (missing || waitingForPlayer) {
-          warmMap = warmLook = warmPose = 0;
-          missing = missingPlayer = false;
-          crowdNpcs.clear();
-          next = now + 150_000_000L;
-          return false;
-        }
-        while (mapIndex < maps.length) {
-          if (!assets.land(maps[mapIndex].terrain())) return false;
-          mapIndex++;
-          if (System.nanoTime() >= slice) return false;
-        }
-        ready = true;
-        assets.terrainReady();
-        spriteDeadline = Math.min(now + 3_000_000_000L, deadline - 500_000_000L);
-        next = Math.min(now + 300_000_000L, spriteDeadline);
-        return false;
       }
-      while (hitsplatIndex < request.hitsplats.length) {
-        if (!sprites.hitsplat(request.hitsplats[hitsplatIndex], now < spriteDeadline))
-          return false;
-        hitsplatIndex++;
-        if (System.nanoTime() >= slice) return false;
+    } catch (RuntimeException unavailable) {}
+  }
+
+  private void icons(int[][] list) {
+    for (int[] icon : list) if (icons.size() < 128) icons.add(icon[0] << 8 | icon[1]);
+  }
+
+  private void animate(Object key, Pose p, int prev, int time) {
+    add(p);
+    if (time >= 0 && world.bytes + 256 <= budget) world.observe(key, p, prev, time);
+  }
+
+  private void addActor(Object key, int id, ActorData a, int prev, int time) {
+    animate(key, actor(id, a), prev, time);
+    if (a.spots != null) for (var s : a.spots) add(effect(s.id, s.frame));
+  }
+
+  private void add(Pose pose) {
+    if (bases.size() < 4096) bases.add(pose.base());
+    if (pose.getSeq() >= 0 || pose.getFrame() > 0) {
+      if (frames.size() < 8192) frames.add(pose);
+      else world.complete = false;
+    }
+  }
+
+  private void icon(int key) {
+    var image = sprites.getSprite(key >>> 8, key & 255);
+    if (image == null) return;
+    int w = image.getWidth(), h = image.getHeight();
+    if (w > 160 || h > 96 || world.bytes + w * h * 4L + 512 > budget) return;
+    world.icons.put(key, image);
+    world.bytes += w * h * 4L + 512;
+  }
+
+  boolean advance() {
+    try {
+      long now = System.nanoTime(), end = now + 3_000_000;
+      if (now - started > 18_000_000_000L || client.getRevision() != revision) {
+        world.complete = false;
+        return true;
       }
-      while (overheadIndex < request.overhead_sprites.length) {
-        int[] icon = request.overhead_sprites[overheadIndex];
-        if (!sprites.overhead(icon[0], icon[1], now < spriteDeadline)) return false;
-        overheadIndex++;
-        if (System.nanoTime() >= slice) return false;
-      }
-      while (index < request.poses.length || effectIndex < request.effects.length || propIndex < request.props.length) {
-        if (!assets.canLoad()) return finish();
-        if (!modelQueue.advance() || System.nanoTime() >= slice) return false;
-      }
-      if (pileDeadline == 0) pileDeadline = now + 400_000_000L;
-      while (pileIndex < loot.length) {
-        if (!assets.canLoad()) return finish();
-        ReplayLoot.Drop drop = request.loot.get(pileIndex);
+      lighting(client);
+      while (map < world.ground.length) {
         try {
-          loot[pileIndex] = models.pile(assets, drop, now < pileDeadline);
-        } catch (RuntimeException missingItem) {
-          loot[pileIndex] = new ReplayLootView.Item(drop, null, drop.id);
+          if (!world.ground[map].load(client, end, art)) return false;
+        } catch (RuntimeException unavailable) {
+          world.complete = false;
         }
-        if (loot[pileIndex] == null) return false;
-        pileIndex++;
-        if (System.nanoTime() >= slice) return false;
+        map++;
+        if (System.nanoTime() >= end) return false;
       }
-      if (!loadLowerPlanes(slice)) return false;
-    } catch (OutOfMemoryError exhausted) {
-      assets.exhausted();
+      if (!staged) {
+        for (var g : world.ground) for (var p : g.props) add(plain(p.type, p.id));
+        world.hits.forEach(this::hitIcon);
+        pending.addAll(bases);
+        pending.addAll(frames);
+        bases.clear();
+        frames.clear();
+        staged = true;
+      }
+      var it = icons.iterator();
+      while (it.hasNext()) {
+        try { icon(it.next()); }
+        catch (RuntimeException missing) { world.complete = false; }
+        it.remove();
+        if (System.nanoTime() >= end) return false;
+      }
+      if (round == 0) round = pending.size();
+      while (round > 0) {
+        var pose = pending.remove();
+        try { art.load(pose, pending); }
+        catch (Missing cold) {
+          if (now - started < 5_000_000_000L) pending.add(pose);
+          else world.complete = false;
+        } catch (RuntimeException unsupported) { world.complete = false; }
+        round--;
+        if (System.nanoTime() >= end) return false;
+      }
+      return pending.isEmpty() && art.ready(end);
+    } catch (RuntimeException failed) {
+      world.complete = false;
       return true;
-    } catch (RuntimeException e) {
-      org.slf4j.LoggerFactory.getLogger(AssetJob.class)
-          .warn("Could not read local cache assets", e);
-    }
-    return finish();
-  }
-
-  private boolean loadLowerPlanes(long slice) {
-    while (lowerMap < maps.length) {
-      ReplayLand map = maps[lowerMap];
-      if (lowerPlane >= map.request.lowerPlanes) {
-        lowerMap++;
-        lowerPlane = 0;
-        continue;
-      }
-      if (!map.request.hasLowerPlane(lowerPlane)) {
-        lowerPlane++;
-        continue;
-      }
-      if (lower == null) {
-        if (assets.hasPendingAssets()) return false;
-        lower = map.lower(lowerPlane);
-        if (!assets.reserveBackground(lower.cells, 0)) return true;
-      }
-      if (lowerDeadline == 0) lowerDeadline = clock.getAsLong() + 400_000_000L;
-      boolean retry = clock.getAsLong() < lowerDeadline;
-      ReplayLand.Progress progress = lower.prepareTiles(slice, retry);
-      if (progress == ReplayLand.Progress.READY) {
-        if (!assets.reserveBackground(lower.cells, lower.scenery.size())) lower.scenery.clear();
-        progress = lower.prepareScenery(slice, retry);
-      }
-      if (progress == ReplayLand.Progress.YIELD) return false;
-      if (progress == ReplayLand.Progress.WAIT) {
-        next = clock.getAsLong() + 50_000_000L;
-        return false;
-      }
-      if (!assets.land(lower.terrain())) return false;
-      lowerPlane++;
-      lower = null;
-      if (System.nanoTime() >= slice) return false;
-    }
-    return true;
-  }
-
-  private boolean finish() {
-    TextureProvider textures = client.getTextureProvider();
-    return assets.ready(textures == null ? ReplayRaster.DEFAULT_BRIGHTNESS : textures.getBrightness(),
-        java.util.Map.copyOf(models.npcOptions), loot);
-  }
-
-  private boolean sendPose() {
-    if (index >= request.poses.length) return false;
-    CacheRequest.Pose pose = request.poses[index];
-    Model base = pose.look >= 0 ? models.player(request.looks[pose.look], pose) : models.npc(pose.npc);
-    if (base != null && !models.sendMesh(assets, pose.id, models.pose(base, pose))) return false;
-    index++;
-    return true;
-  }
-
-  private boolean sendEffect() {
-    if (effectIndex >= request.effects.length) return false;
-    if (effectDeadline == 0) effectDeadline = clock.getAsLong() + 2_000_000_000L;
-    if (!models.sendEffect(assets, request.effects[effectIndex], clock.getAsLong() < effectDeadline)) return false;
-    effectIndex++;
-    return true;
-  }
-
-  private boolean sendProp() {
-    if (propIndex >= request.props.length) return false;
-    if (propDeadline == 0) propDeadline = clock.getAsLong() + 2_000_000_000L;
-    if (!models.sendProp(assets, request.props[propIndex], clock.getAsLong() < propDeadline)) return false;
-    propIndex++;
-    return true;
-  }
-
-  static final class ModelQueue {
-    private final BooleanSupplier[] groups;
-    private int next;
-
-    ModelQueue(BooleanSupplier... groups) { this.groups = groups; }
-
-    boolean advance() {
-      for (int tried = 0; tried < groups.length; tried++) {
-        BooleanSupplier group = groups[next];
-        next = (next + 1) % groups.length;
-        if (group.getAsBoolean()) return true;
-      }
-      return false;
     }
   }
 }

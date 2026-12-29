@@ -1,764 +1,468 @@
 package se.sandr.killcam;
 
-import java.nio.ByteBuffer;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
-import java.util.TreeSet;
-import se.sandr.killcam.CacheRequest.Effect;
-import se.sandr.killcam.CacheRequest.Pose;
-import se.sandr.killcam.CacheRequest.TerrainMap;
+import static java.lang.Math.*;
+import static se.sandr.killcam.PovPaint.*;
+import static se.sandr.killcam.PovProjectiles.*;
+import static se.sandr.killcam.ReplayRaster.*;
+import static se.sandr.killcam.SceneArt.*;
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
+import java.util.*;
 import se.sandr.killcam.KillCamRuntime.ActorData;
-import se.sandr.killcam.KillCamRuntime.NpcData;
-import se.sandr.killcam.KillCamRuntime.OverheadData;
-import se.sandr.killcam.ReplayClip.Frame;
-import se.sandr.killcam.ReplayClip.Location;
-import se.sandr.killcam.ReplayCrowd.Member;
-import se.sandr.killcam.ReplayMotion.Flight;
 import se.sandr.killcam.ReplayPlayback.Camera;
-import static se.sandr.killcam.ReplayMotion.angle;
-import static se.sandr.killcam.ReplayMotion.clamp;
-import static se.sandr.killcam.ReplayMotion.mix;
-import static se.sandr.killcam.ReplayTween.sameSequences;
+import static se.sandr.killcam.ReplayGround.*;
+import static se.sandr.killcam.PovTrack.*;
 
 final class ReplayScene {
-  private static final int POSE_STEP = 40;
-  static final int CROWD_MESH_START = ReplayMeshId.CROWD.key(0);
-  static final int MAX_DENSE_POSES = 2048;
+  @lombok.RequiredArgsConstructor
+  static final class Span {
+    final int start;
+    final Pose pose;
+    int last;
+    Pose next;
+  }
+
+  static long opponent(KillCamRuntime.NpcData npc) {
+    return ((long) npc.index << 32) + npc.crowdKey;
+  }
+
+  static final class World {
+    private final Map<Object, ReplayClip.Track<Span>> motion = new HashMap<>();
+    private int spans;
+
+    void observe(Object key, Pose pose, int previous, int time) {
+      if (pose.getSeq() < 0 || spans >= 16384) return;
+      var track = motion.computeIfAbsent(key, k -> new ReplayClip.Track<>(v -> v.start));
+      var span = track.last();
+      if (span != null && span.last == previous) {
+        span.last = time;
+        var a = span.pose;
+        if (a.equals(pose)) return;
+        if (a.getId() == pose.getId() && a.getSeq() == pose.getSeq() && a.getMove() == pose.getMove())
+          span.next = pose;
+      }
+      var sample = new Span(time, pose);
+      sample.last = time;
+      track.add(sample);
+      spans++;
+      bytes += track.size() == 1 ? 256 : 96;
+    }
+
+    Span transition(Object key, Pose pose, int time, java.util.function.IntPredicate filter) {
+      var track = motion.get(key);
+      int i = track == null ? -1 : track.at(time);
+      if (i < 0) return null;
+      var s = track.get(i);
+      return s.next != null && s.pose.equals(pose) && filter.test(pose.getSeq())
+          && (pose.getMove() < 0 || filter.test(pose.getMove())) ? s : null;
+    }
+
+    final ReplayGround[] ground;
+    final Map<Pose, Mesh> models = new HashMap<>();
+    final Map<Integer, Pattern> textures = new HashMap<>();
+    java.util.function.BooleanSupplier enabled;
+    ReplayRaster shadow;
+    final Map<Integer, BufferedImage> icons = new HashMap<>();
+    final Map<Integer, String> names = new HashMap<>(), items = new HashMap<>();
+    final Map<Integer, Integer> levels = new HashMap<>();
+    final Map<Integer, int[]> phases = new HashMap<>();
+    final Map<Integer, AssetJob.Hit> hits = new LinkedHashMap<>();
+    long bytes;
+    boolean complete = true;
+
+    World(ReplayClip clip) {
+      ground = new ReplayGround[clip.sceneChanges.size() + 1];
+      Arrays.setAll(ground, i -> new ReplayGround(clip, i));
+      bytes = ground.length * 524288L + (clip.hasRealView() ? MAP_SIZE * MAP_SIZE * 4L : 0);
+    }
+
+    Mesh get(Pose key) {
+      Mesh mesh = models.get(key);
+      return mesh != null ? mesh : models.get(key.base());
+    }
+  }
+
   final ReplayClip clip;
-  ReplayLootView.Item[] loot = new ReplayLootView.Item[0];
-  Map<Integer, ReplayMenu.Npc> npcOptions = Map.of();
-  final ReplayGround[] ground;
-  private ReplayGround mappedLand;
-  private java.awt.image.BufferedImage minimapTerrain;
-  private PovTrack.Row menuRow;
-  private PovLegacyMenu recordedMenu;
-  final Map<Integer, ReplayMesh> meshes = new HashMap<>();
-  final Map<Integer, ReplayMesh.Texture> textures = new HashMap<>();
-  final Map<Integer, ReplayDecoration.Sprite> sprites = new HashMap<>();
-  final Map<Integer, ReplaySprites.Style> hitsplats = new HashMap<>();
-  private final int[] lastHit;
-  private final int[] hitSlots = new int[ReplayCrowd.ACTOR_LIMIT + 2];
-  private final float[][] barPositions = new float[ReplayCrowd.PLAYER_LIMIT][2];
-  private final float[] barHeights = new float[ReplayCrowd.PLAYER_LIMIT];
-  private final int[] barFills = new int[ReplayCrowd.PLAYER_LIMIT];
-  private int playerBars, partnerBar;
-  double brightness = ReplayRaster.DEFAULT_BRIGHTNESS;
-  private final Map<Integer, Effect> effects = new LinkedHashMap<>();
-  private final List<Flight> flights = new ArrayList<>();
-  private final ReplayFlightIndex recorded;
-  private final ReplayBows bows;
-  private final int[] poseTimes;
-  private final ReplayTween[][] crowdPoses;
-  private final ReplayTween[] primaryPoses;
-  private final ReplayMotion player, opponent;
-  final ReplayCrowdMotion crowdMotion;
-  private final ReplayKeyframes keyframes = new ReplayKeyframes();
-  private final ReplayArenaPlayback arenaPlayback;
-  private final boolean denseCrowd;
-  private final boolean legacyDemoKeys;
-  private final Map<Integer, Integer> firstCrowdPose = new HashMap<>();
+  World world;
+  private ReplayRaster r;
+  private ReplayGround land, mapped;
+  private BufferedImage minimap;
+  private int time, scene;
+  private final Map<Integer, Vertex> hits = new HashMap<>();
+  private final Set<Integer> measured = new HashSet<>();
+  private float scale;
+  private final Map<Long, BufferedImage> stamps = new HashMap<>();
 
-  ReplayScene(ReplayClip clip) {
-    this.clip = clip;
-    legacyDemoKeys = clip.test && !clip.rich
-        && (ReplayDemo.GAUNTLET.id().equals(clip.playedId) || ReplayDemo.DOOM.id().equals(clip.playedId));
-    denseCrowd = clip.crowd.frames.stream().anyMatch(frame -> frame.members.length > 2 * ReplayCrowd.STANDARD_PER_TYPE);
-    arenaPlayback = new ReplayArenaPlayback(clip);
-    player = new ReplayMotion(clip, false);
-    opponent = new ReplayMotion(clip, true);
-    crowdMotion = new ReplayCrowdMotion(clip);
-    var observations = PovProjectiles.paths(clip);
-    recorded = new ReplayFlightIndex(clip);
-    bows = new ReplayBows(clip, observations, recorded);
-    recorded.all.addAll(bows.inferred);
-    recorded.all.addAll(ReplayCasts.recover(clip, recorded));
-    recorded.all.addAll(observations);
-    ground = new ReplayGround[clip.sceneChanges.size() + 1];
-    Set<Integer> times = new TreeSet<>();
-    for (int t = 0; t <= clip.duration; t += POSE_STEP) times.add(t);
-    for (ReplayClip.Overheads event : clip.overheads) times.add(event.time);
-    lastHit = new int[clip.frames.size() + 1];
-    lastHit[0] = -1;
-    for (int i = 0; i < clip.frames.size(); i++) {
-      var frame = clip.frames.get(i);
-      lastHit[i + 1] = frame.state.hit == null ? lastHit[i] : i;
-      times.add(frame.time);
-    }
-    collectEffects(true);
-    collectEffects(false);
-    player.addPoseTimes(times);
-    opponent.addPoseTimes(times);
-    poseTimes = times.stream().mapToInt(Integer::intValue).toArray();
-    primaryPoses = new ReplayTween[poseTimes.length * 2];
-    crowdPoses = new ReplayTween[clip.crowd.frames.size()][];
-  }
+  ReplayScene(ReplayClip clip) { this.clip = clip; }
 
-  private void collectEffects(boolean firstPoseOnly) {
-    for (var kind : ReplayFlightIndex.Kind.values())
-      for (var event : recorded.all)
-        if (kind == event.kind) addEffect(event.effect, firstPoseOnly ? 0 : event.assetDuration());
-  }
-
-  private void addEffect(int spot, int duration) {
-    boolean trident = ReplayTrident.projectile(spot);
-    int step = trident ? ReplayTrident.POSE_MS : ReplayMotion.EFFECT_STEP;
-    if (trident && duration > 0) duration = ReplayTrident.LOOP_MS - step;
-    for (int age = 0; age <= duration && effects.size() < 1024; age += step) {
-      int key = effectKey(spot, age);
-      if (effects.containsKey(key)) continue;
-      Effect effect = new Effect();
-      effect.id = -1 - effects.size();
-      effect.spot = spot;
-      effect.elapsed = age;
-      if (trident) effect.frame = age / step;
-      effects.put(key, effect);
-    }
-  }
-
-  CacheRequest assets() {
-    CacheRequest request = new CacheRequest();
-    request.revision = clip.revision;
-    request.loot = clip.loot.drops;
-    request.looks = clip.looks.toArray(new CacheRequest.Look[0]);
-    request.maps = new TerrainMap[ground.length];
-    for (int i = 0; i < ground.length; i++) {
-      Location location = clip.location(i);
-      TerrainMap terrain = map(location);
-      terrain.minimap = clip.pov != null;
-      request.maps[i] = terrain;
-      if (terrain.instance != null) continue;
-      if (!ReplayInstanceAlignment.contiguous(location.chunks)) {
-        if (location.chunks != null && terrain.lowerPlanes > 0) terrain.openChunks = 0;
-        continue;
-      }
-      for (ReplayArena.Frame frame : clip.arena.frames) {
-        if (clip.sceneAt(frame.time) == i && frame.snapshot.props.size() >= 3) {
-          terrain.landmarks = frame.snapshot.props;
-          break;
-        }
-      }
-    }
-    request.effects = effects.values().toArray(new Effect[0]);
-    Set<Integer> hitIds = new TreeSet<>(), iconIds = new TreeSet<>();
-    for (Frame frame : clip.frames) {
-      if (frame.state.hit != null) hitIds.add(ReplayClip.hitsplatId(frame.state.hit));
-    }
-    for (ReplayClip.Overheads event : clip.overheads) {
-      for (int[] icon : event.icons.player) iconIds.add(icon[0] << 8 | icon[1]);
-      for (int[] icon : event.icons.npc) iconIds.add(icon[0] << 8 | icon[1]);
-    }
-    request.hitsplats = hitIds.stream().mapToInt(Integer::intValue).toArray();
-    request.overhead_sprites = iconIds.stream().map(icon -> new int[] {icon >>> 8, icon & 255})
-        .toArray(int[][]::new);
-    request.poses = poses();
-    arenaPlayback.assets(request);
-    keyframes.collect(request, primaryPoses, crowdPoses);
-    return request;
-  }
-
-  private Pose[] poses() {
-    List<Pose> result = new ArrayList<>();
-    Map<List<Integer>, Integer> shared = new HashMap<>();
-    int[][] starts = new int[clip.frames.size()][2];
-    for (int i = 0; i < starts.length; i++) {
-      Frame current = clip.frames.get(i);
-      starts[i][0] = starts[i][1] = current.time;
-      if (i == 0) continue;
-      Frame previous = clip.frames.get(i - 1);
-      if (!current.state.visible || !previous.state.visible || current.time - previous.time > 620
-          || clip.sceneAt(current.time) != clip.sceneAt(previous.time)) continue;
-      if (samePose(current.state.actor, previous.state.actor)) starts[i][0] = starts[i - 1][0];
-      NpcData a = current.state.npc, b = previous.state.npc;
-      if (sameNpc(a, b) && a.actor.frame == b.actor.frame) starts[i][1] = starts[i - 1][1];
-    }
-    Frame previous = null;
-    for (int i = 0; i < poseTimes.length; i++) {
-      int t = poseTimes[i], index = clip.frameAt(t);
-      Frame frame = clip.frames.get(index);
-      Frame next = index + 1 < clip.frames.size() ? clip.frames.get(index + 1) : null;
-      NpcData n = frame.state.npc, old = previous == null ? null : previous.state.npc;
-      boolean continuous = previous != null && previous.state.visible && frame.state.visible
-          && frame.time - previous.time <= 600 && clip.sceneAt(poseTimes[i - 1]) == clip.sceneAt(t);
-      for (int role = 0; role < 2; role++) {
-        boolean npc = role != 0;
-        int slot = i * 2 + role, mesh = slot;
-        ActorData actor = npc ? n == null ? null : n.actor : frame.state.actor;
-        if (actor != null && frame.state.visible) {
-          boolean hold = next != null && (!next.state.visible || (npc ? !sameNpc(n, next.state.npc)
-              : next.state.actor.seq != actor.seq));
-          Pose pose = pose(slot, npc ? -1 : frame.look, npc ? n.id : -1, actor,
-              t, frame.time, starts[index][role], hold);
-          if (!pose.observed) (npc ? opponent : player).gait(pose, t);
-          mesh = addPrimaryPose(pose, result, shared);
-        }
-        ActorData prior = null;
-        boolean alive = false;
-        if (continuous && (npc ? n != null && old != null && n.id == old.id && ReplayImpacts.same(n, old)
-            : previous.look == frame.look)) {
-          ActorData a = npc ? old.actor : previous.state.actor;
-          if (ReplayTween.nearby(a, actor)) prior = a;
-          alive = npc ? old.hp != 0 && n.hp != 0 : previous.state.hp > 0 && frame.state.hp > 0;
-        }
-        primaryPoses[slot] = ReplayTween.link(i == 0 ? null : primaryPoses[slot - 2],
-            prior, actor, mesh, t, alive);
-      }
-      previous = frame;
-    }
-    addCrowdPoses(result);
-    return result.toArray(new Pose[0]);
-  }
-
-  private int primaryMesh(int slot) {
-    ReplayTween pose = primaryPoses[slot];
-    return pose == null ? slot : pose.mesh;
-  }
-
-  ReplayTween poseAt(int time, boolean npc) {
-    ReplayTween pose = primaryPoses[poseIndex(time) * 2 + (npc ? 1 : 0)];
-    return pose == null ? null : pose.at(time);
-  }
-
-  private int addPrimaryPose(Pose pose, List<Pose> result,
-      Map<List<Integer>, Integer> shared) {
-    List<Integer> key = pose.observed
-        ? List.of(pose.look, pose.npc, pose.seq, pose.frame, pose.movement,
-            pose.movement < 0 ? 0 : pose.movementFrame, pose.action ? 1 : 0)
-        : List.of(pose.look, pose.npc, pose.seq, pose.frame, pose.elapsed / 20,
-            pose.confirmed, (pose.elapsed - pose.confirmed) / 20, pose.gait,
-            pose.gait_elapsed / 20, pose.hold ? 1 : 0);
-    int id = shared.computeIfAbsent(key, k -> pose.id);
-    if (id == pose.id) result.add(pose);
-    return id;
-  }
-
-  private void addCrowdPoses(List<Pose> result) {
-    Map<List<Integer>, Integer> ids = new HashMap<>();
-    firstCrowdPose.clear();
-    List<Pose> extra = new ArrayList<>();
-    for (int index = 0; index < crowdPoses.length; index++) {
-      ReplayCrowd.Frame frame = clip.crowd.frames.get(index);
-      Member[] members = frame.members;
-      ReplayTween[] poses = new ReplayTween[members.length];
-      for (int i = 0; i < members.length; i++) {
-        Member member = members[i];
-        ActorData actor = member.actor;
-        var motion = actor.motion;
-        List<Integer> key = motion == null ? List.of(member.model, actor.seq, actor.frame)
-            : List.of(member.model, actor.seq, actor.frame, motion.action ? 1 : 0, motion.movement, motion.frame);
-        Integer id = ids.get(key);
-        if (id == null) {
-          id = ReplayMeshId.CROWD.key(ids.size());
-          ids.put(key, id);
-          int look = member.model < 0 ? ~member.model : -1;
-          int npc = member.model >= 0 ? member.model : -1;
-          if (!denseCrowd || firstCrowdPose.size() < MAX_DENSE_POSES) {
-            List<Pose> target = !denseCrowd || firstCrowdPose.putIfAbsent(member.model, id) == null ? result : extra;
-            if (target == result || extra.size() < MAX_DENSE_POSES - firstCrowdPose.size())
-              target.add(pose(id, look, npc, actor, 0, 0, 0, false));
-          }
-        }
-        int j = crowdMotion.frames[index][i].previousIndex;
-        poses[i] = ReplayTween.link(j < 0 ? null : crowdPoses[index - 1][j],
-            j < 0 ? null : clip.crowd.frames.get(index - 1).members[j].actor,
-            actor, id, frame.time, true);
-      }
-      crowdPoses[index] = poses;
-    }
-    if (!extra.isEmpty())
-      result.addAll(extra.subList(0, Math.min(extra.size(), MAX_DENSE_POSES - firstCrowdPose.size())));
-  }
-
-  private static Pose pose(int id, int look, int npc, ActorData a, int time, int event,
-      int anchor, boolean hold) {
-    Pose p = new Pose();
-    p.id = id;
-    p.look = look;
-    p.npc = npc;
-    p.seq = a.seq;
-    p.frame = a.frame;
-    if (a.motion != null) {
-      p.observed = true;
-      p.action = a.motion.action;
-      p.movement = a.motion.action ? a.motion.movement : -1;
-      p.movementFrame = a.motion.frame;
-    }
-    p.elapsed = time - anchor;
-    p.confirmed = event - anchor;
-    p.hold = hold;
-    return p;
-  }
-
-  private static boolean samePose(ActorData a, ActorData b) {
-    return sameSequences(a, b) && a.frame == b.frame;
-  }
-
-  private static boolean sameNpc(NpcData a, NpcData b) {
-    return a != null && b != null && a.id == b.id && ReplayImpacts.same(a, b)
-        && sameSequences(a.actor, b.actor);
-  }
-
-  private static TerrainMap map(Location location) {
-    TerrainMap map = new TerrainMap();
-    map.x = location.x;
-    map.y = location.y;
-    map.instance = location.instance;
-    int[] active = map.instance == null ? location.chunks : map.instance.chunks[location.plane];
-    map.tiles = tiles(map, active, location.plane, false);
-    if (map.instance != null) {
-      map.lowerPlanes = location.plane;
-      if (map.instance.bridges != null && !map.instance.bridges.isEmpty())
-        map.bridgeTiles = tiles(map, map.instance.chunks[location.plane + 1], location.plane + 1, true);
-    } else {
-      for (int[] tile : map.tiles) {
-        if (tile != null && tile[2] == location.plane) {
-          map.lowerPlanes = location.plane;
-          break;
-        }
-      }
-    }
-    return map;
-  }
-
-  static int[][] tiles(TerrainMap map, int[] chunks, int plane, boolean bridge) {
-    int[][] tiles = new int[ReplayGround.GRID * ReplayGround.GRID][];
-    for (int i = 0; i < ReplayGround.GRID; i++) {
-      for (int j = 0; j < ReplayGround.GRID; j++) {
-        int x = map.x - ReplayGround.RADIUS + i, y = map.y - ReplayGround.RADIUS + j;
-        if (x < 0 || y < 0 || x >= 16384 || y >= 16384) continue;
-        if (bridge && !map.instance.bridge(x, y)) continue;
-        tiles[i * ReplayGround.GRID + j] = template(map, chunks, plane, x, y);
-      }
-    }
-    return tiles;
-  }
-
-  void addTerrain(ReplayLand.Terrain map) {
-    ReplayGround top = ground[map.index];
-    if (map.background && top == null) return;
-    ReplayGround layer = new ReplayGround(map, clip.location(map.index));
-    if (map.background) {
-      layer.below = top.below;
-      top.below = layer;
-    } else ground[map.index] = layer;
-  }
-
-  private static int[] template(TerrainMap map, int[] chunks, int plane, int x, int y) {
-    if (chunks == null) return new int[] {x, y, plane, 0};
-    int index = map.instance == null ? map.chunkAt(x, y) : map.instance.chunkAt(x, y);
-    if (index < 0 || index >= chunks.length) return null;
-    int chunk = chunks[index];
-    if (chunk < 0 || chunk >>> 26 != 0) return null;
-    int rotation = chunk >> 1 & 3, a = x & 7, b = y & 7;
-    for (int turn = 0; turn < rotation; turn++) {
-      int previous = a;
-      a = 7 - b;
-      b = previous;
-    }
-    return new int[] {((chunk >> 14) & 1023) * 8 + a, ((chunk >> 3) & 2047) * 8 + b,
-        (chunk >> 24) & 3, rotation};
-  }
-
-  void prepareFlights() {
-    keyframes.resolve(meshes);
-    flights.clear();
-    ReplayImpacts.align(clip, recorded);
-    var paths = new ReplayMotion.Paths(clip, player, opponent, crowdMotion);
-    boolean[] matched = null;
-    for (var event : recorded.all) {
-      if (event.kind == ReplayFlightIndex.Kind.RECORDED && !event.overlaps(clip.duration)) continue;
-      var shot = event.crowd();
-      int[] release = shot == null ? null : bows.anchor(shot, arenaPlayback, meshes, effectMesh(event.effect, 0));
-      Flight flight = new Flight(event, paths, ground[event.scene], release);
-      if (event.trace == null) flights.add(flight);
-      else {
-        if (matched == null) matched = new boolean[flights.size()];
-        ReplayFlightIndex.mergeMeasured(clip, event, flight, flights, matched);
-      }
-    }
+  private static int hitTarget(KillCamRuntime.State s) {
+    if (!ReplayClip.npcHit(s.hit)) return s.hitPlayer;
+    return s.npc == null || s.npc.crowdKey < 0 ? -2 : s.npc.crowdKey;
   }
 
   boolean hasPlayerModel() {
-    for (int i = 0; i < primaryPoses.length; i += 2) {
-      ReplayMesh mesh = meshes.get(primaryMesh(i));
-      if (mesh != null && mesh.faceCount() > 0) return true;
-    }
+    if (world == null) return false;
+    for (var f : clip.frames)
+      if (f.state.visible && world.get(actor(~f.look, f.state.actor)) != null) return true;
     return false;
-  }
-
-  boolean cached() {
-    for (ReplayGround map : ground) if (map == null) return false;
-    for (int i = 0; i < poseTimes.length; i++) {
-      KillCamRuntime.State state = clip.frames.get(clip.frameAt(poseTimes[i])).state;
-      if (state.visible && (!meshes.containsKey(primaryMesh(2 * i))
-          || (state.npc != null && !meshes.containsKey(primaryMesh(2 * i + 1))))) return false;
-    }
-    for (ReplayTween[] row : crowdPoses) {
-      if (row == null) return false;
-      for (ReplayTween pose : row) if (!meshes.containsKey(pose.mesh)) return false;
-    }
-    return true;
-  }
-
-  private Frame next(Frame frame, int index) {
-    if (index + 1 >= clip.frames.size()) return frame;
-    Frame b = clip.frames.get(index + 1);
-    return clip.sceneAt(b.time) == clip.sceneAt(frame.time) ? b : frame;
   }
 
   Camera camera(int time) {
-    if (clip.pov != null) {
-      int[] recorded = clip.pov.at(PovTrack.CAM,time);
-      if (recorded.length==12) return PovProjection.manual(recorded);
-    }
-    if (!clip.rich && !clip.test) {
-      int i = clip.frameAt(time);
-      Frame a = clip.frames.get(i), b = next(a, i);
-      float t = ReplayMotion.blend(a, b, time);
-      return new Camera(angle(a.state.camera[0], b.state.camera[0], t),
-          angle(a.state.camera[1], b.state.camera[1], t), mix(a.state.camera[2], b.state.camera[2], t));
-    }
-    int[] view = ReplayClip.standardCamera();
-    return new Camera(view[0], view[1], view[2]);
+    Camera saved = PovProjection.manual(clip, time);
+    if (saved != null) return saved;
+    int[] a = !clip.rich && !clip.test ? clip.stateAt(time).camera : null;
+    if (a == null || a.length < 3) a = ReplayClip.standardCamera();
+    return new Camera(a[0], a[1], a[2]);
   }
 
-  void renderPixels(ReplayRaster raster, int id, int time, ReplayPlayback playback) {
-    renderPixels(raster, id, time, playback, null);
+  static float x(ActorData a) { return a.motion == null ? a.x + .5f : a.preciseX(); }
+  static float y(ActorData a) { return a.motion == null ? a.y + .5f : a.preciseY(); }
+
+  private float part(int start, int end) {
+    return end > start && end - start <= 700 && clip.sceneAt(end) == scene
+        ? clamp((time - start) / (float) (end - start), 0, 1) : 0;
   }
 
-  void renderPixels(ReplayRaster raster, int id, int time, ReplayPlayback playback, ReplayPair.Partner partner) {
-    int i = clip.frameAt(time), scene = clip.sceneAt(time);
-    Frame a = clip.frames.get(i), b = next(a, i);
-    Location location = clip.location(scene);
-    ReplayGround land = ground[scene];
-    ReplayArena.Frame arenaFrame = arenaPlayback.frameAt(time, scene);
-    NpcData n = a.state.npc, nextNpc = b.state.npc;
-    int crowdIndex = clip.crowd.frameAt(time);
-    boolean crowdVisible = crowdIndex >= 0 && clip.sceneAt(clip.crowd.frames.get(crowdIndex).time) == scene;
-    Member paired = partner != null && a.state.visible && crowdVisible ? partner.member(clip, crowdIndex, time) : null;
-    int pairedLevel = paired == null || clip.sharedNames.combat(paired.key) != 0 ? 0
-        : ReplayMenu.combat(partner.source.clip.displayLevels(time));
-    float[] xy = player.position(time, a.state.actor, location);
-    float[] enemy = n == null ? null : opponent.position(time, n.actor, location);
-    NpcData observedNpc = n != null && (n.crowdKey >= 0 || n.actor.motion != null) ? n : null;
-    boolean drawOpponent = enemy != null && (observedNpc != null || !crowdVisible
-        || !containsNpc(clip.crowd.frames.get(crowdIndex), n));
-    float blend = ReplayMotion.blend(a, b, time);
-    float playerYaw = player.observedYaw(time, a.state.actor);
-    float opponentYaw = !drawOpponent ? 0 : observedNpc != null ? opponent.observedYaw(time, n.actor)
-        : nextNpc != null && nextNpc.id == n.id ? angle(n.actor.yaw, nextNpc.actor.yaw, blend) : n.actor.yaw;
-    Camera camera = playback.camera == null ? camera(time) : playback.camera;
-    ReplayMesh olm = drawOpponent ? arenaPlayback.olmMesh(arenaFrame, n.id, meshes) : null;
-    float x = clamp(xy[0] + camera.x, 0, ReplayGround.SIDE), y = clamp(xy[1] + camera.y, 0, ReplayGround.SIDE);
-    raster.setBrightness(brightness);
-    raster.textureTime = time;
-    float floorHeight = height(land,x,y);
-    int[] recorded=playback.camera==null && clip.pov!=null ? clip.pov.at(PovTrack.CAM,time):PovTrack.NONE;
-    raster.sizeFor(recorded);
-    boolean pov = playback.camera==null && clip.pov!=null &&
-        PovProjection.apply(clip,raster,time,xy[0],xy[1],height(land,xy[0],xy[1]));
-    if(!pov) raster.reset(x, y, floorHeight + 95, camera.yaw, camera.pitch, camera.distance);
-    if(pov && land!=null && (PovProjection.fixed(recorded) || PovProjection.resizable(recorded))){
-      if(mappedLand!=land){
-        minimapTerrain=PovMinimap.terrain(land,location);
-        mappedLand=land;
-      }
-      if(raster.targets.minimap==null)raster.targets.minimap=new PovMinimap();
-      raster.targets.minimap.begin(minimapTerrain,xy[0],xy[1],clip.loot,land.map.minimap);
-    }
-    raster.targets.npcs = npcOptions;
-    if (pov && clip.pov.total(PovTrack.MENU) != 0 && clip.pov.total(PovTrack.OPTIONS) == 0) {
-      PovTrack.Row row = clip.pov.row(PovTrack.MENU, time);
-      if (row != null && scene == clip.sceneAt(row.t)) {
-        if (row != menuRow) {
-          menuRow = row;
-          recordedMenu = PovLegacyMenu.resolve(clip, time, player, opponent, crowdMotion, land, npcOptions);
-        }
-        raster.targets.recordedMenu = recordedMenu;
-      }
-    }
-    float[][] subject = a.state.visible ? playerDepthSamples(raster, land, xy, time) : null;
-    float playerHeight = 175, npcHeight = 175;
-    do {
-      playerBars = 0;
-      partnerBar = -1;
-      if (land != null) {
-        for (ReplayGround layer = land; layer != null; layer = layer.below)
-          raster.ground(layer, textures);
-        arenaPlayback.floor(arenaFrame, raster, land, location, meshes, textures);
-        if (a.state.visible) {
-          raster.contactShadow(land, xy[0], xy[1]);
-          if (drawOpponent && olm == null) raster.contactShadow(land, enemy[0], enemy[1]);
-        }
-      }
-      drawScenery(raster, land, location, arenaFrame, subject);
-      if (land != null)
-        for (ReplayGround layer = land.below; layer != null; layer = layer.below)
-          drawScenery(raster, layer, location, null, subject);
-      drawLoot(raster, land, time);
-      if (a.state.visible) {
-        raster.targets.actor(-1, clip.name, xy[0], xy[1]);
-        playerHeight = actor(raster, land, time, false, xy, playerYaw);
-        raster.targets.current = 0;
-        if (olm != null) {
-          npcHeight = olm.height;
-        } else if (drawOpponent) {
-          raster.targets.actor(n.id, null, enemy[0], enemy[1]);
-          npcHeight = actor(raster, land, time, true, enemy, opponentYaw);
-          raster.targets.current = 0;
-        }
-        if (crowdVisible) drawCrowd(raster, land, time, location, crowdIndex, observedNpc, arenaFrame, paired, pairedLevel);
-        drawFlights(raster, scene, time);
-        arenaPlayback.actorsAndImpacts(arenaFrame, time, scene, raster, land, location, meshes, textures,
-            xy, playerYaw, drawOpponent ? enemy : null, opponentYaw);
-      }
-    } while (raster.repeatForTransparency());
-    raster.drawTranslucentFaces();
-    ReplayClip.Health health = clip.healthAt(time);
-    if (a.state.visible) {
-      OverheadData icons = clip.overheadAt(time);
-      ReplayDecoration.overheads(raster, sprites, xy, height(land, xy[0], xy[1]) + playerHeight,
-          icons == null ? null : icons.player, health.hp, icons != null && icons.player_bar ? health.max : 0);
-      if (enemy != null)
-        ReplayDecoration.overheads(raster, sprites, enemy, height(land, enemy[0], enemy[1]) + npcHeight,
-            icons == null ? null : icons.npc, n.hp, n.scale);
-    }
-    for (int bar = 0; bar < playerBars; bar++) {
-      OverheadData icons = bar == partnerBar ? partner.source.clip.overheadAt(time) : null;
-      if (icons != null && icons.player.length > 0) raster.partnerIcons = true;
-      ReplayDecoration.overheads(raster, icons == null ? sprites : partner.source.sprites,
-          barPositions[bar], barHeights[bar], icons == null ? null : icons.player, barFills[bar], ReplayPrecision.BAR_WIDTH);
-    }
-    if (a.state.visible) drawHits(raster, land, scene, time, i, xy, enemy, crowdVisible ? crowdIndex : -1);
-    ByteBuffer frame = raster.header.clear();
-    frame.putInt(id).put((byte) ((playback.playing ? 1 : 0) | (playback.camera == null ? 0 : 2) | (pov ? 4 : 0)))
-        .put((byte) playback.speed).putShort((short) time).putShort((short) health.hp).putShort((short) health.max);
+  private static boolean near(ActorData a, ActorData b) {
+    return b != null && abs(a.x - b.x) <= 2 && abs(a.y - b.y) <= 2;
   }
 
-  private void drawLoot(ReplayRaster raster, ReplayGround land, int time) {
-    int facesLeft = 100_000;
-    for (int i = 0; i < loot.length; i++) {
-      ReplayLoot.Drop drop = clip.loot.drops.get(i);
-      if (!drop.visible(time)) continue;
-      float x = drop.tile / ReplayLoot.SIDE + .5f, y = drop.tile % ReplayLoot.SIDE + .5f;
-      float z = height(land, x, y) + 2;
-      float[] p = raster.project(x * 128, y * 128, z);
-      if (p[2] <= 0 || p[0] < 0 || p[0] >= raster.width || p[1] < 0 || p[1] >= raster.height)
+  void renderPixels(ReplayRaster raster, int id, int t, ReplayPlayback clock, ReplayPair.Partner partner) {
+    r = raster;
+    r.time = t;
+    time = t;
+    scene = clip.sceneAt(time);
+    land = world.ground[scene];
+    int i = clip.frameAt(time);
+    var f = clip.frames.get(i);
+    var next = clip.frames.get(min(clip.frames.size()-1, i+1));
+    var a = f.state.actor;
+    var b = next.state.actor;
+    float u = near(a, b) && next.state.visible ? part(f.time, next.time) : 0;
+    float x = mix(x(a), x(b), u), y = mix(y(a), y(b), u);
+    var h = clip.healthAt(time);
+    boolean pov = clock.camera == null && clip.hasRealView()
+        && PovProjection.apply(clip, r, time, x, y, land.height(x, y));
+    int[] map = pov ? clip.pov.at(MINIMAP, t) : NONE;
+    boolean visibleMap = pov && (map.length == 2 ? map[1] > 0 : clip.pov.total(MINIMAP) == 0);
+    if (visibleMap && mapped != land) {
+      minimap = land.minimap();
+      mapped = land;
+    }
+    r.minimap = visibleMap ? minimap : null;
+    if (!pov) {
+      var camera = clock.camera == null ? camera(time) : clock.camera;
+      float cx = x + camera.x, cy = y + camera.y;
+      r.size(WIDTH, HEIGHT, WIDTH, false);
+      r.reset(cx, cy, land.height(cx, cy) + 95, camera.yaw, camera.pitch, camera.distance);
+    }
+    try {
+      r.light(world, land, x, y);
+      scenery();
+      if (f.state.visible) {
+        hits.clear();
+        r.targets.width = pov ? clip.pov.at(CAM, time)[8] : WIDTH;
+        scale = (float) r.width / r.targets.width;
+        var icons = clip.overheadAt(time);
+        figure(-1, ~f.look, clip.name, 0, a, b, u, h.hp, h.max, icons == null ? null : icons.player, world);
+        var npc = f.state.npc;
+        if (npc != null) {
+          var n = next.state.npc;
+          figure(-2, npc.id, null, 0, npc.actor, n != null && n.id == npc.id ? n.actor : null,
+              part(f.time, next.time), npc.hp, npc.scale, icons == null ? null : icons.npc, world);
+          if (npc.crowdKey >= 0) hits.put(npc.crowdKey, hits.get(-2));
+        }
+        crowd(partner, npc);
+        flights();
+        r.finish();
+        splats(i);
+      } else r.finish();
+      r.header.clear().putInt(id).put((byte) ((clock.playing ? 1 : 0) | (clock.camera == null ? 0 : 2) | (pov ? 4 : 0)))
+          .put((byte) clock.speed).putShort((short) time).putShort((short) h.hp).putShort((short) h.max);
+    } finally {
+      r = null;
+    }
+  }
+
+  private void animated(Object key, Pose pose, Mesh mesh, Mesh next, float t,
+      float x, float y, float z, float yaw, int pick) {
+    if (key != null && r.smoothing != null) {
+      var span = world.transition(key, pose, time, r.smoothing);
+      next = null;
+      if (span != null && world.models.get(pose) == mesh && clip.sceneAt(span.start) == scene) {
+        t = part(span.start, span.last);
+        if (t > 0) next = world.models.get(span.next);
+      }
+    }
+    r.draw(mesh, next, t, x, y, z, yaw, pick);
+  }
+
+  private void draw(Object key, Pose pose, float x, float y, float z, float yaw) {
+    animated(key, pose, world.get(pose), null, 0, x, y, z, yaw, 0);
+  }
+
+  private void scenery() {
+    r.targets.items = world.items;
+    land.draw(r, false);
+    int index = clip.arena.frameAt(time);
+    var snap = index >= 0 && clip.sceneAt(clip.arena.frames.get(index).time) == scene
+        ? clip.arena.frames.get(index).snapshot : ReplayArena.Snapshot.EMPTY;
+    var replaced = new HashSet<Integer>();
+    for (var p : snap.props) {
+      replaced.add(p.key.id);
+      if (p.model >= 0) draw(p.key, prop(p), p.x, p.y, p.height, p.yaw);
+    }
+    for (var p : land.props) {
+      if (replaced.contains(p.id) && snap.props.stream().anyMatch(a -> a.key.id == p.id
+          && abs(a.key.x - p.x) <= 1 && abs(a.key.y - p.y) <= 1)) continue;
+      draw(null, plain(p.type, p.id), p.x*128, p.y*128, p.z, p.yaw);
+    }
+    for (var f : snap.floor)
+      draw(null, plain(f.type, f.id), f.x*128+64, f.y*128+64, land.height(f.x+.5f, f.y+.5f)+2, f.yaw);
+    for (var n : snap.tornadoes)
+      draw(-3-n.index, storm(n), n.x, n.y, land.height(n.x/128f, n.y/128f), n.yaw);
+    var next = index >= 0 && index+1 < clip.arena.frames.size() ? clip.arena.frames.get(index+1) : null;
+    int start = next == null ? 0 : clip.arena.frames.get(index).time;
+    float t = next == null || next.time - start > 240 ? 0 : part(start, next.time);
+    for (var p : snap.impacts) {
+      Mesh to = null;
+      if (t > 0) for (var q : next.snapshot.impacts)
+        if (p.id == q.id && p.x == q.x && p.y == q.y && p.height == q.height && q.frame > p.frame) {
+          to = world.models.get(effect(q.id, q.frame));
+          break;
+        }
+      r.draw(world.get(effect(p.id, p.frame)), to, t, p.x, p.y, land.height(p.x/128f, p.y/128f)+p.height, 0, 0);
+    }
+    var base = clip.location(scene);
+    for (var d : clip.loot.drops) if (d.visible(time)) {
+      float x = base.x - RADIUS + d.tile / SIDE + .5f, y = base.y - RADIUS + d.tile % SIDE + .5f;
+      r.draw(world.get(item(d.id)), null, 0, x*128, y*128, land.height(x, y)+2, 0, ~d.tile);
+    }
+  }
+
+  private void crowd(ReplayPair.Partner pair, KillCamRuntime.NpcData npc) {
+    int i = clip.crowd.frameAt(time);
+    if (i < 0) return;
+    var f = clip.crowd.frames.get(i);
+    if (clip.sceneAt(f.time) != scene) return;
+    var next = clip.crowd.frames.get(min(i+1, clip.crowd.frames.size()-1));
+    var paired = pair == null ? null : pair.member(clip, i, time);
+    var names = clip.publicTrack || clip.fromRelay ? clip.sharedNames : clip.names;
+    for (var m : f.members) {
+      if (npc != null && m.model == npc.id && (m.key == npc.crowdKey || npc.crowdKey < 0
+          && m.actor.x == npc.actor.x && m.actor.y == npc.actor.y)) continue;
+      ActorData b = null;
+      for (var n : next.members) if (n.key == m.key && n.model == m.model) { b = n.actor; break; }
+      int hp = m.actor.barAt(time - f.time), max = ReplayPrecision.BAR_WIDTH;
+      int[][] icons = null;
+      World source = world;
+      if (m == paired) {
+        source = pair.source.world;
+        var overhead = pair.source.clip.overheadAt(time);
+        if (overhead != null) icons = overhead.player;
+        if (hp < 0) {
+          var h = pair.source.clip.healthAt(time);
+          hp = h.hp;
+          max = h.max;
+        }
+      }
+      figure(m.key, m.model, names.get(m.key), names.combat(m.key), m.actor, b,
+          part(f.time, next.time), hp, max, icons, source);
+    }
+  }
+
+  private static final int[] BARS = {2176,2431,2178,2180,2971,2182,5609,2184,0,2186,0,2188,0,2190};
+
+  static int barId(int scale) {
+    int i = scale / 10 - 3;
+    return scale % 10 == 0 && i >= 0 && i < BARS.length && BARS[i] != 0 ? BARS[i] : BARS[0];
+  }
+
+  private void figure(int key, int id, String label, int level, ActorData a, ActorData b, float t,
+      int hp, int max, int[][] icons, World source) {
+    if (!near(a, b)) { b = a; t = 0; }
+    Pose pose = actor(id, a);
+    Mesh mesh = world.get(pose);
+    if (mesh == null) return;
+    float x = mix(x(a), x(b), t), y = mix(y(a), y(b), t), z = land.height(x, y);
+    float yaw = a.yaw + (((b.yaw - a.yaw + 1024) & 2047) - 1024) * t;
+    if (id >= 0) {
+      label = world.names.get(id);
+      level = world.levels.getOrDefault(id, 0);
+    }
+    int pick = r.targets.actor(id, label, x, y, level);
+    Object track = key == -2 ? (Object) opponent(clip.stateAt(time).npc) : key;
+    animated(track, pose, mesh, t > 0 ? world.get(actor(id, b)) : null, t, x*128, y*128, z, yaw, pick);
+    if (a.spots != null) for (var s : a.spots) {
+      Mesh to = null;
+      if (t > 0 && b.spots != null) for (var q : b.spots)
+        if (q.id == s.id && q.height == s.height && q.frame > s.frame) {
+          to = world.models.get(effect(q.id, q.frame));
+          break;
+        }
+      r.draw(world.get(effect(s.id, s.frame)), to, t, x*128, y*128, z+s.height, yaw, 0);
+    }
+    int h = max(50, mesh.height);
+    var middle = r.project(new Vertex(), x*128, y*128, z+(id < 0 ? 145 : min(145, h*.65f)));
+    middle.bar = -10000;
+    if (middle.d < 48) return;
+    hits.put(key, middle);
+    if (max > 0 && hp >= 0 || icons != null && icons.length != 0) {
+      var top = r.project(new Vertex(), x*128, y*128, z+h+16);
+      float cx = top.x/scale, cy = top.y/scale;
+      middle.bar = round(cy);
+      var art = source.icons;
+      r.targets.labels.add((g,d) -> overhead(g, round(cx*d), round(cy*d), hp, max,
+          key == -2 ? barId(max) : BARS[0], icons, art));
+    }
+  }
+
+  private static void overhead(Graphics2D g, int x, int y, int hp, int max, int bar, int[][] icons,
+      Map<Integer, BufferedImage> art) {
+    if (max > 0 && hp >= 0) {
+      var front = art.get(bar << 8);
+      var back = art.get((bar + 1) << 8);
+      int width = front == null ? 30 : front.getWidth();
+      int left = x - width / 2, fill = min(width, max(hp > 0 ? 1 : 0, hp * width / max));
+      if (front != null && back != null) {
+        g.drawImage(back, left, y-5, null);
+        g.drawImage(front, left, y-5, left+fill, y, 0, 0, fill, 5, null);
+      } else {
+        fill(g, Color.RED, left, y-5, width, 5);
+        fill(g, Color.GREEN, left, y-5, fill, 5);
+      }
+      y -= 8;
+    }
+    if (icons != null) for (int[] icon : icons) {
+      var image = art.get(icon[0] << 8 | icon[1]);
+      if (image != null) {
+        y -= image.getHeight()+1;
+        g.drawImage(image, x-image.getWidth()/2, y, null);
+      }
+    }
+  }
+
+  private BufferedImage stamp(int id, int value, AssetJob.Hit style) {
+    long key = key(id, value);
+    var stamp = stamps.get(key);
+    if (stamp != null) return stamp;
+    var sprite = style == null ? null : world.icons.get(style.icon);
+    stamp = raster(null, 40, 32, BufferedImage.TYPE_INT_ARGB, g -> {
+      if (sprite != null) center(g, sprite, 20, 16);
+      else {
+        g.setColor(value == 0 ? Color.BLUE : Color.RED);
+        g.fillOval(10, 6, 20, 20);
+      }
+      if (style == null || !style.blank) {
+        g.setFont(SMALL);
+        noTextAA(g);
+        centerText(g, Integer.toString(value), 20, 20 + (style == null ? 0 : style.baseline), Color.WHITE);
+      }
+    });
+    if (stamps.size() >= 96) stamps.clear();
+    stamps.put(key, stamp);
+    return stamp;
+  }
+
+  private void splats(int index) {
+    var current = clip.frames.get(index).state.npc;
+    for (int i = index; i >= 0; i--) {
+      var frame = clip.frames.get(i);
+      int age = time - frame.time;
+      if (age >= 3000 || clip.sceneAt(frame.time) != scene) break;
+      var s = frame.state;
+      if (s.hit == null || age < 0) continue;
+      int target = hitTarget(s), id = ReplayClip.hitsplatId(s.hit);
+      var p = hits.get(target);
+      if (p == null || p.splats >= 4 || target == -2 && (s.npc == null || current == null || s.npc.id != current.id))
         continue;
-      ReplayLootView.Item item = loot[i];
-      raster.targets.loot.add(item, drop.tile, p[0], p[1]);
-      ReplayMesh mesh = meshes.get(item.mesh);
-      if (mesh != null && mesh.faceCount() <= facesLeft) {
-        raster.mesh(mesh, null, 0, textures, x, y, z, 0, 0);
-        facesLeft -= mesh.faceCount();
+      var style = world.hits.get(id);
+      if (age >= (style == null ? 1000 : style.life)) continue;
+      int slot = p.splats++;
+      float x = p.x/scale, y = p.y/scale;
+      var image = stamp(id, s.hit[1], style);
+      r.targets.labels.add((g,d) -> center(g, image, round(x*d) + (slot == 2 ? -21 : slot == 3 ? 21 : 0),
+          max(round(y*d), round(p.bar*d) + (p.splats > 1 ? 36 : 14))
+          - (slot == 1 ? 22 : slot > 1 ? 11 : 0)));
+    }
+  }
+
+  private void projectile(int id, int age, float x, float y, float z, float yaw) {
+    var frames = world.phases.get(id);
+    if (frames == null) {
+      draw(null, effect(id, 0), x, y, z, yaw);
+      return;
+    }
+    int t = age % frames[frames.length-1], i = 0;
+    while (t >= frames[i+1]) i++;
+    float u = (float) (t-frames[i]) / (frames[i+1]-frames[i]);
+    r.draw(world.get(effect(id, i)), world.models.get(effect(id, (i+1) % (frames.length-1))), u, x, y, z, yaw, 0);
+  }
+
+  private void flights() {
+    var tape = clip.pov;
+    measured.clear();
+    if (tape != null) for (int i = tape.index(PROJECTILE, time); i >= 0; i--) {
+      var rows = tape.rows(PROJECTILE);
+      var row = rows.get(i);
+      if (time - row.t > 75 || scene != clip.sceneAt(row.t)) break;
+      int[] v = row.v;
+      if (!measured.add(v[KEY])) continue;
+      measured.add(~v[EFFECT]);
+      var a = clip.stateAt(row.t).actor;
+      float x = x(a)*128+v[X], y = y(a)*128+v[Y], z = land.height(x(a), y(a))+v[Z];
+      for (int j = i+1; j < rows.size() && j <= i+MAX_ACTIVE*2; j++) {
+        var next = rows.get(j);
+        if (next.t-row.t > 100) break;
+        int[] q = next.v;
+        if (q[KEY] != v[KEY] || q[EFFECT] != v[EFFECT] || q[AGE] <= v[AGE]) continue;
+        var b = clip.stateAt(next.t).actor;
+        float u = part(row.t, next.t);
+        x = mix(x, x(b)*128+q[X], u);
+        y = mix(y, y(b)*128+q[Y], u);
+        z = mix(z, land.height(x(b),y(b))+q[Z], u);
+        break;
       }
+      if (time-row.t < (v[LIFE]-v[AGE]+1)*CYCLE)
+        projectile(v[EFFECT], v[AGE]*CYCLE+time-row.t, x, y, z, v[YAW]);
     }
-  }
-
-  private void drawScenery(ReplayRaster raster, ReplayGround land, Location location,
-      ReplayArena.Frame arenaFrame, float[][] subject) {
-    Set<Integer> occludedTiles = new HashSet<>();
-    drawScenery(raster, land, location, arenaFrame, subject, false, occludedTiles);
-    drawScenery(raster, land, location, arenaFrame, subject, true, occludedTiles);
-  }
-
-  private void drawScenery(ReplayRaster raster, ReplayGround land, Location location,
-      ReplayArena.Frame arenaFrame, float[][] subject, boolean decorations, Set<Integer> occludedTiles) {
-    if (land != null) {
-      for (ReplayLand.TerrainProp prop : land.map.props) {
-        if (prop.key.wallDecoration() != decorations || decorations && occludedTiles.contains(prop.key.tile()))
-          continue;
-        ReplayMesh mesh = meshes.get(prop.mesh);
-        if (mesh == null || arenaPlayback.replaces(arenaFrame, prop, meshes)) continue;
-        float px = prop.x - location.x + ReplayGround.RADIUS;
-        float py = prop.y - location.y + ReplayGround.RADIUS;
-        boolean hidden = raster.scenery(mesh, textures, px, py, land, prop, subject);
-        if (hidden && !decorations) occludedTiles.add(prop.key.tile());
-      }
+    for (var f : clip.frames) {
+      var shot = f.state.shot;
+      if (shot == null || clip.sceneAt(f.time) != scene) continue;
+      float x = x(f.state.actor), y = y(f.state.actor);
+      float u = shot.outgoing ? 0 : 1;
+      flight(shot.id, time-f.time-shot.delay, shot.duration, x+shot.dx*u, y+shot.dy*u,
+          x+shot.dx*(1-u), y+shot.dy*(1-u), shot.outgoing
+              ? f.state.npc == null ? ReplayCrowd.Shot.TILE : f.state.npc.crowdKey
+              : ReplayCrowd.Shot.LOCAL);
     }
-    arenaPlayback.objects(arenaFrame, raster, location, meshes, textures, subject, decorations, occludedTiles);
+    for (var s : clip.crowd.shots) if (scene == clip.sceneAt(s.time))
+      flight(s.effect, time-s.time-s.delay, s.duration, s.fromX+.5f, s.fromY+.5f, s.toX+.5f, s.toY+.5f, s.target);
   }
 
-  private float[][] playerDepthSamples(ReplayRaster raster, ReplayGround land, float[] xy, int time) {
-    ReplayMesh pose = meshes.get(primaryMesh(poseIndex(time) * 2));
-    float playerHeight = pose == null ? 160 : Math.max(32, pose.height);
-    float base = height(land, xy[0], xy[1]), x = xy[0] * 128, y = xy[1] * 128;
-    return new float[][] {
-        raster.project(x, y, base + playerHeight * .12f),
-        raster.project(x, y, base + playerHeight * .28f),
-        raster.project(x, y, base + playerHeight * .46f),
-        raster.project(x, y, base + playerHeight * .66f),
-        raster.project(x, y, base + playerHeight * .84f)
-    };
-  }
-
-  ReplayTween crowdPose(int index, int member) {
-    return crowdPoses[index] == null ? null : crowdPoses[index][member];
-  }
-
-  ReplayMesh crowdMesh(int model, ReplayTween pose) {
-    if (pose == null) return null;
-    ReplayMesh exact = meshes.get(pose.mesh);
-    if (exact != null || !denseCrowd) return exact;
-    Integer fallback = firstCrowdPose.get(model);
-    return fallback == null ? null : meshes.get(fallback);
-  }
-
-  private static boolean containsNpc(ReplayCrowd.Frame frame, NpcData npc) {
-    for (Member member : frame.members)
-      if (member.model == npc.id && Math.abs(member.actor.x - npc.actor.x) <= 1
-          && Math.abs(member.actor.y - npc.actor.y) <= 1) return true;
-    return false;
-  }
-
-  private boolean isPrimaryNpc(Member member, NpcData npc) {
-    if (npc == null) return false;
-    if (!legacyDemoKeys) return member.key == npc.crowdKey;
-    return member.model == npc.id && member.actor.x == npc.actor.x && member.actor.y == npc.actor.y;
-  }
-
-  private void drawCrowd(ReplayRaster raster, ReplayGround land, int time,
-      Location location, int index, NpcData observedNpc, ReplayArena.Frame arenaFrame, Member paired, int pairedLevel) {
-    ReplayCrowd.Frame frame = clip.crowd.frames.get(index);
-    for (int i = 0; i < frame.members.length; i++) {
-      Member member = frame.members[i];
-      if (arenaFrame != null && ReplayArena.tornado(member.model)) continue;
-      if (arenaPlayback.olmMesh(arenaFrame, member.model, meshes) != null) continue;
-      if (isPrimaryNpc(member, observedNpc)) continue;
-      ReplayCrowdMotion.Sample motion = crowdMotion.frames[index][i];
-      float x = motion.x(time) - location.x + ReplayGround.RADIUS + .5f;
-      float y = motion.y(time) - location.y + ReplayGround.RADIUS + .5f;
-      float yaw = motion.yaw(time);
-      float z = height(land, x, y);
-      ReplayTween pose = crowdPose(index, i);
-      if (pose != null) pose = pose.at(time);
-      ReplayMesh mesh = crowdMesh(member.model, pose);
-      String label = member.model < 0 ? ReplayTargets.member(clip, member.key) : null;
-      ReplayNames names = clip.publicTrack || clip.fromRelay ? clip.sharedNames : clip.names;
-      int level = member.model < 0 ? names.combat(member.key) : 0;
-      if (member == paired && level == 0) level = pairedLevel;
-      raster.targets.actor(member.model, label, x, y, level, member.key);
-      if (mesh != null && land != null) raster.contactShadow(land, x, y);
-      float modelHeight = drawActor(raster, time, mesh, pose, x, y, z, yaw, member.model >= 0, denseCrowd);
-      if (mesh != null)
-        arenaPlayback.actorEffects(member.actor.spots, bows, time, raster, meshes, textures, x, y, z, yaw);
-      int fill = member.actor.barAt(time - frame.time);
-      if (member.model < 0 && (fill >= 0 || member == paired) && playerBars < barFills.length) {
-        if (member == paired) partnerBar = playerBars;
-        barPositions[playerBars][0] = x;
-        barPositions[playerBars][1] = y;
-        barHeights[playerBars] = z + modelHeight;
-        barFills[playerBars++] = fill;
-      }
-      raster.targets.current = 0;
+  private ActorData target(int key) {
+    var state = clip.stateAt(time);
+    if (key == ReplayCrowd.Shot.LOCAL) return state.actor;
+    if (key < 0) return null;
+    if (state.npc != null && state.npc.crowdKey == key) return state.npc.actor;
+    int index = clip.crowd.frameAt(time);
+    if (index >= 0) {
+      var row = clip.crowd.frames.get(index);
+      if (clip.sceneAt(row.time) == scene)
+        for (var m : row.members) if (m.key == key) return m.actor;
     }
+    return null;
   }
 
-  private float actor(ReplayRaster raster, ReplayGround land, int time, boolean npc, float[] xy, float yaw) {
-    ReplayTween pose = poseAt(time, npc);
-    ReplayMesh mesh = meshes.get(pose != null ? pose.mesh : poseIndex(time) * 2 + (npc ? 1 : 0));
-    return drawActor(raster, time, mesh, pose, xy[0], xy[1], height(land, xy[0], xy[1]), yaw, npc, false);
-  }
-
-  private float drawActor(ReplayRaster raster, int time, ReplayMesh mesh, ReplayTween pose,
-      float x, float y, float floor, float yaw, boolean npc, boolean dense) {
-    if (mesh == null) {
-      raster.dot(raster.project(x * 128, y * 128, floor + 80), 7, npc ? 0x97a64b : 0x68b4d7);
-      return 175;
+  private void flight(int id, int age, int duration, float a, float b, float x, float y, int key) {
+    if (age < 0 || age > duration || duration <= 0 || measured.contains(~id)) return;
+    var recipient = target(key);
+    if (recipient != null) {
+      x = x(recipient);
+      y = y(recipient);
     }
-    ReplayMesh tween = target(mesh, pose);
-    float fraction = tween == null ? 0 : pose.fraction(time);
-    raster.crowdMesh(mesh, tween, fraction, textures, x, y, floor, yaw, dense);
-    return tween == null ? mesh.height : mix(mesh.height, tween.height, fraction);
-  }
-
-  private ReplayMesh target(ReplayMesh mesh, ReplayTween pose) {
-    if (pose == null || pose.target() == null) return null;
-    ReplayMesh candidate = meshes.get(pose.target().mesh);
-    return mesh != candidate && mesh.compatible(candidate) ? candidate : null;
-  }
-
-  private int poseIndex(int time) {
-    int index = Arrays.binarySearch(poseTimes, time);
-    return index < 0 ? -index - 2 : index;
-  }
-
-  private void drawFlights(ReplayRaster raster, int scene, int time) {
-    for (Flight flight : flights) {
-      int age = time - flight.start;
-      if (flight.scene != scene || age < 0 || age >= flight.duration + ReplayMotion.EFFECT_STEP) continue;
-      age = Math.min(age,flight.duration);
-      boolean trident = ReplayTrident.projectile(flight.spot);
-      int step = trident ? ReplayTrident.POSE_MS : ReplayMotion.EFFECT_STEP;
-      int phase = flight.modelAge(age);
-      if (trident) phase %= ReplayTrident.LOOP_MS;
-      int at = phase / step * step;
-      ReplayMesh mesh = effectMesh(flight.spot, at);
-      if (mesh == null) mesh = effectMesh(flight.spot,0);
-      if (mesh == null) continue;
-      ReplayMesh next = effectMesh(flight.spot, trident ? (at + step) % ReplayTrident.LOOP_MS : at + step);
-      float[] pose = flight.at(age);
-      if (trident && !flight.measured()) ReplayTrident.alignMesh(pose);
-      raster.mesh(mesh, mesh.compatible(next) ? next : null, (float) (phase - at) / step,
-          textures, pose[0], pose[1], pose[2], pose[3], pose[4]);
-    }
-  }
-
-  private static int effectKey(int spot, int age) { return spot << 13 | age; }
-
-  private ReplayMesh effectMesh(int spot, int age) {
-    Effect effect = effects.get(effectKey(spot, age));
-    return effect == null ? null : meshes.get(effect.id);
-  }
-
-  private void drawHits(ReplayRaster raster, ReplayGround land, int scene, int time, int index,
-      float[] xy, float[] enemy, int crowdIndex) {
-    Arrays.fill(hitSlots,0);
-    for (int i = lastHit[index + 1]; i >= 0; i = lastHit[i]) {
-      Frame frame = clip.frames.get(i);
-      if (clip.sceneAt(frame.time) != scene) break;
-      int[] hit = frame.state.hit;
-      ReplaySprites.Style style = hitsplats.get(ReplayClip.hitsplatId(hit));
-      if (style == null || time - frame.time >= style.cycles * 20) continue;
-      int target = ReplayClip.npcHit(hit) ? 1 : 0;
-      float[] pos = target == 0 ? xy : enemy;
-      int member = -1;
-      if (frame.state.hitPlayer >= 0) {
-        member = clip.crowd.playerIndex(crowdIndex, frame.state.hitPlayer);
-        if (member < 0) continue;
-      } else if (target == 1) {
-        NpcData recipient = frame.state.npc, current = clip.frames.get(index).state.npc;
-        if (recipient == null) continue;
-        if (current == null || !ReplayImpacts.same(ReplayImpacts.recipient(clip, frame, time), ReplayImpacts.identity(current))) {
-          if (recipient.crowdKey < 0 || crowdIndex < 0 || current != null && recipient.crowdKey == current.crowdKey) continue;
-          var crowd = clip.crowd.frames.get(crowdIndex);
-          member = crowdMotion.memberIndex(crowdIndex, crowd, recipient.crowdKey);
-          if (member < 0 || crowd.members[member].model < 0) continue;
-        }
-      }
-      if (member >= 0) {
-        target = 2 + member;
-        ReplayCrowdMotion.Sample motion = crowdMotion.frames[crowdIndex][member];
-        Location origin = clip.location(scene);
-        pos = new float[] {motion.x(time)-origin.x+ReplayGround.RADIUS+.5f,
-            motion.y(time)-origin.y+ReplayGround.RADIUS+.5f};
-      }
-      int slot = hitSlots[target];
-      if (pos == null || slot >= 4) continue;
-      float[] p = raster.spritePoint(pos[0] * 128, pos[1] * 128, height(land, pos[0], pos[1]) + 145);
-      if (p[2] <= 0) continue;
-      if (raster.hits.add(sprites, style, p[0], p[1], hit[1], time - frame.time, slot, target))
-        hitSlots[target]++;
-    }
-    raster.hits.finish(raster);
-  }
-
-  private static float height(ReplayGround ground, float x, float y) {
-    return ground == null ? 0 : ground.height(x, y);
+    float t = age / (float) duration, z = mix(land.height(a, b), land.height(x, y), t) + 72 + 160*t*(1-t);
+    projectile(id, age, mix(a,x,t)*128, mix(b,y,t)*128, z, (float) atan2(a-x, b-y)/ANGLE);
   }
 }

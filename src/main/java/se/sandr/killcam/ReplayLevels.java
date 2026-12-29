@@ -2,14 +2,11 @@ package se.sandr.killcam;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.List;
 import lombok.AllArgsConstructor;
 
 final class ReplayLevels {
-  static final int COUNT = 24;
-  static final int PRAYER = 12;
+  static final int COUNT = 24, PRAYER = 12;
   @AllArgsConstructor
   static final class State {
     final byte[] levels;
@@ -29,13 +26,12 @@ final class ReplayLevels {
           && (vital.t > time || state.base(PRAYER) < 1 || state.base(PRAYER) > 99);
     }
   }
-  private final List<Sample> samples = new ArrayList<>();
+  private final ReplayClip.Track<Sample> samples = new ReplayClip.Track<>(s -> s.time);
 
   void observe(int time, State state) {
     if (state == null) return;
-    int last = samples.size()-1;
-    if (last >= 0 && samples.get(last).time == time) samples.remove(last--);
-    State previous = last < 0 ? null : samples.get(last).state;
+    if (!samples.isEmpty() && samples.lastTime() == time) samples.remove(samples.size() - 1);
+    State previous = samples.isEmpty() ? null : samples.last().state;
     if (previous != null && previous.total == state.total && Arrays.equals(previous.levels, state.levels)) return;
     samples.add(new Sample(time, state));
   }
@@ -46,7 +42,7 @@ final class ReplayLevels {
   }
 
   Sample atSample(int time) {
-    int index = ReplayClip.lastAt(samples, time, sample -> sample.time);
+    int index = samples.at(time);
     return index < 0 ? null : samples.get(index);
   }
 
@@ -54,7 +50,7 @@ final class ReplayLevels {
 
   byte[] encode() {
     if (empty()) return new byte[0];
-    ByteBuffer out = ByteBuffer.allocate(samples.size() * (7 + COUNT*2));
+    var out = ByteBuffer.allocate(samples.size() * (7 + COUNT*2));
     State before = null;
     for (Sample sample : samples) {
       State s = sample.state;

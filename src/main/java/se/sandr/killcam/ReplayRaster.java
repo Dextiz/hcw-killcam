@@ -1,640 +1,444 @@
 package se.sandr.killcam;
 
+import static java.lang.Math.*;
+import java.awt.image.BufferedImage;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
-import java.util.Comparator;
-import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
-import se.sandr.killcam.ReplayMesh.Texture;
-import static se.sandr.killcam.ReplayMotion.ANGLE;
-import static se.sandr.killcam.ReplayMotion.mix;
+import lombok.RequiredArgsConstructor;
 
 final class ReplayRaster {
-  static final int WIDTH = ReplayWindow.WIDTH, HEIGHT = ReplayWindow.HEIGHT;
-  static final float FOCAL = 595 * 1.5f;
-  static final double DEFAULT_BRIGHTNESS = .8;
+  static final int WIDTH = 708, HEIGHT = 408;
+  static final float FOCAL = 892.5f, ANGLE = (float) PI / 1024;
   private static final float NEAR = 48;
-  private static final int MAX_TRANSLUCENT_FACES = 16_384;
-  private static final float[][] NO_PROJECTED_VERTICES = new float[0][];
-  int width=WIDTH,height=HEIGHT;
-  final ReplayResolution resolution;
-  final ReplayScale output;
-  final ReplayHits hits = new ReplayHits();
-  final ReplayDecoration.Placement overheads = new ReplayDecoration.Placement(ReplayCrowd.PLAYER_LIMIT + 2);
-  private float worldScale = 1;
-  private float spriteScale = 1;
-  boolean fixedWorld, partnerIcons;
-  enum Pass { SINGLE, COMPANION, FOCUS }
+  enum Pass { SINGLE, FOCUS, COMPANION }
   Pass pass = Pass.SINGLE;
   boolean alternate;
-  final AtomicInteger pendingClockCommands;
-  final int[] rgb;
+  java.util.function.IntPredicate smoothing;
   ReplayTargets targets;
-  private final float[] depth;
-  private final int[] palette = new int[256];
-  private final int[] faceColors = new int[3];
-  private final float[] a = new float[6], b = new float[6], c = new float[6];
-  private final float[][] groundFace = {a, b, c};
-  private float[] blockDepth = new float[0];
-  private final TranslucentFace[] translucent = new TranslucentFace[MAX_TRANSLUCENT_FACES];
-  private int faceCount;
-  private boolean overflow, translucentPass;
-  private float[][] projected = NO_PROJECTED_VERTICES;
+  final AtomicInteger pendingClockCommands;
+  final ReplayResolution resolution;
   final ByteBuffer header = ByteBuffer.allocate(12);
-  private double brightness = Double.NaN;
-  int textureTime;
-  private final float[][] blendedUv = new float[3][2];
-  private float focusX, focusY, eyeHeight, sy, cy, sp, cp, distance;
-  float povFocal=FOCAL, povCenterX=WIDTH*.5f, povCenterY=HEIGHT*.5f;
-  private float depthScale = 1;
+  final int[] rgb;
+  private final float[] depth;
+  BufferedImage minimap;
+  int width, height, time;
+  float focal;
+  private float ox, oy, oz, sy, cy, sp, cp, distance;
+  private ReplayHd light;
+  private ReplayRaster sun;
+  private float offX, offY, texel;
+  private Vertex[] vertices = new Vertex[0];
+  private final Vertex left = new Vertex(), right = new Vertex(), center = new Vertex();
+  private static final int PAGE = 4096, FACE_BYTES = 3 * 24 + 4;
+  private final ByteBuffer[] pages = new ByteBuffer[16];
+  private long[] order = new long[0];
+  private Pattern[] textures = new Pattern[0];
+  private int count;
 
-  private static final class TranslucentFace {
-    final float[] a = new float[3], b = new float[3], c = new float[3];
-    final int[] colors = new int[3];
-    Texture texture;
-    float[][] uv;
-    int transparency;
-    float scale;
-    byte actor;
-
-    void set(float[] a, float[] b, float[] c, int[] colors, Texture texture,
-        float[][] uv, int transparency) {
-      System.arraycopy(a, 0, this.a, 0, 3);
-      System.arraycopy(b, 0, this.b, 0, 3);
-      System.arraycopy(c, 0, this.c, 0, 3);
-      System.arraycopy(colors, 0, this.colors, 0, 3);
-      this.texture = texture;
-      this.uv = uv;
-      this.transparency = transparency;
+  private ByteBuffer face(int index) {
+    int page = index / PAGE;
+    if (pages[page] == null) {
+      pages[page] = ByteBuffer.allocate(PAGE * FACE_BYTES);
+      order = Arrays.copyOf(order, index + PAGE);
+      textures = Arrays.copyOf(textures, order.length);
     }
-
-    double reciprocalDepth() { return (a[2] + b[2] + c[2]) * scale; }
+    return pages[page].position(index % PAGE * FACE_BYTES);
   }
 
-  ReplayRaster(){this(null);}
-  ReplayRaster(PovTrack tape) { this(tape, false); }
-  ReplayRaster(PovTrack tape, boolean interactive) {
-    this(capacity(tape, interactive), interactive ? new ReplayResolution() : null, new AtomicInteger());
+  void finish() {
+    illuminate();
+    if (count == 0) return;
+    Arrays.sort(order, 0, count);
+    int n = count;
+    count = -1;
+    for (int i = 0; i < n; i++) {
+      int index = (int) order[i];
+      ByteBuffer face = face(index);
+      left.read(face);
+      right.read(face);
+      center.read(face);
+      fill(left, right, center, 0, face.getInt(), textures[index]);
+      textures[index] = null;
+    }
+    count = 0;
   }
+
+  static float clamp(float x, float lo, float hi) { return max(lo, min(hi, x)); }
+  static float mix(float a, float b, float t) { return a + (b - a) * t; }
 
   static int capacity(PovTrack tape, boolean interactive) {
-    int capacity = PovProjection.capacity(tape);
-    return interactive ? Math.max(capacity, ReplayResolution.MAX_DETAIL) : capacity;
+    return max(interactive ? ReplayResolution.MAX_DETAIL : WIDTH * HEIGHT, PovProjection.capacity(tape));
   }
 
   ReplayRaster(int capacity, ReplayResolution resolution, AtomicInteger commands) {
     this.resolution = resolution;
-    output = resolution != null ? new ReplayScale() : null;
     pendingClockCommands = commands;
-    rgb=new int[capacity];depth=new float[capacity];targets=new ReplayTargets(capacity);
-    setBrightness(DEFAULT_BRIGHTNESS);
+    rgb = new int[capacity];
+    depth = new float[capacity];
+    targets = new ReplayTargets(capacity);
   }
 
-  void sizeFor(int[] cam){
-    width=WIDTH;height=HEIGHT;
-    worldScale=1;
-    fixedWorld=resolution != null ? PovProjection.fixed(cam) : PovProjection.expanded(cam);
-    targets.fixedBottom = PovProjection.fixedBottom(cam);
-    boolean resizable=PovProjection.resizable(cam);
-    if (resolution != null) {
-      int w = fixedWorld ? ReplayResolution.FIXED_W : resizable ? cam[10] : WIDTH;
-      int h = fixedWorld ? targets.fixedBottom : resizable ? cam[11] : HEIGHT;
-      width = resolution.width(w, h, fixedWorld ? PovProjection.FIXED_WIDTH : w, rgb.length, resizable);
-      height = Math.max(1, (int) Math.round((double)width*h/w));
-      worldScale = width/(float)w;
-    } else if (fixedWorld) {
-      width = ReplayResolution.FIXED_W;
-      height = targets.fixedBottom;
-    } else if(resizable){
-      double scale=Math.min(1,Math.sqrt(rgb.length/((double)cam[10]*cam[11])));
-      width=Math.max(1,(int)(cam[10]*scale));
-      height=Math.max(1,(int)(cam[11]*scale));
+  ReplayRaster(int side) {
+    width = height = side;
+    depth = new float[side*side];
+    rgb = null;
+    resolution = null;
+    pendingClockCommands = null;
+  }
+
+  void light(ReplayScene.World world, ReplayGround land, float x, float y) {
+    light = world.enabled != null && world.enabled.getAsBoolean() ? land.light : null;
+    Arrays.fill(rgb, 0, width * height, light == null ? 0x242b2a : light.sky);
+    sun = light == null ? null : world.shadow;
+    if (sun == null) return;
+    Arrays.fill(sun.depth, Float.NEGATIVE_INFINITY);
+    float h = land.height(x,y);
+    texel = 2048f/sun.width;
+    offX = sun.width/2 + (ox + light.dx*oz)/texel - round((x*128 + light.dx*h)/texel);
+    offY = sun.width/2 - (oy + light.dy*oz)/texel + round((y*128 + light.dy*h)/texel);
+  }
+
+  void illuminate() {
+    if (light == null) return;
+    // Reconstruct visible points from inverse depth before drawing any interface.
+    for (int y = 0, i = 0; y < height; y++) for (int x = 0; x < width; x++, i++) {
+      if (depth[i] == 0 || rgb[i] >>> 24 == 1) continue;
+      int k = 16;
+      if (sun != null) {
+        float d = 1/depth[i], unit = d/focal;
+        float vx = (x + .5f - width*.5f)*unit, vy = (height*.5f - y - .5f)*unit;
+        float away = vy*sp + (d-distance)*cp, z = vy*cp - (d-distance)*sp;
+        float sx = offX + (vx*cy-away*sy+light.dx*z)/texel - .5f;
+        float row = offY - (vx*sy+away*cy+light.dy*z)/texel - .5f;
+        int u = (int) sx, v = (int) row, n = sun.width;
+        if (sx >= 0 && row >= 0 && u < n-1 && v < n-1) {
+          int j = v*n+u;
+          float[] map = sun.depth;
+          float bias = z+2*texel;
+          k = round(mix(mix(map[j]>bias?0:16, map[j+1]>bias?0:16, sx-u),
+              mix(map[j+n]>bias?0:16, map[j+n+1]>bias?0:16, sx-u), row-v));
+        }
+      }
+      rgb[i] = light.shade(rgb[i], k);
     }
-    spriteScale=resolution!=null && resizable ?
-        width/(float)Math.min(cam[10], Math.sqrt((double)rgb.length*cam[10]/cam[11])) : worldScale;
-    targets.width=width;targets.height=height;
-    targets.fixedWorld=fixedWorld;
   }
 
-  void release() {
-    faceCount = 0;
-    Arrays.fill(translucent, null);
-    projected = NO_PROJECTED_VERTICES;
+  void size(int w, int h, int logical, boolean resizable) {
+    int requested = resolution == null ? w : resolution.width(w, h, logical, rgb.length, resizable);
+    width = max(1, min(requested, (int) sqrt((double) rgb.length * w / h)));
+    height = min(rgb.length / width, max(1, round(width * (float) h / w)));
   }
 
-  void reset(float x, float y, float height, float yaw, float pitch, float distance) {
-    hits.clear();
-    overheads.clear();
-    partnerIcons = false;
-    Arrays.fill(blockDepth, 0);
-    overflow = translucentPass = false;
-    depthScale = 1;
-    targets.clear();
-    Arrays.fill(rgb,0,width*this.height,0x242b2a);
-    Arrays.fill(depth,0,width*this.height,0);
-    clearFaces();
-    focusX = x * 128;
-    focusY = y * 128;
-    eyeHeight = height;
-    sy = (float) Math.sin(yaw * ANGLE);
-    cy = (float) Math.cos(yaw * ANGLE);
-    sp = (float) Math.sin(pitch * ANGLE);
-    cp = (float) Math.cos(pitch * ANGLE);
+  void reset(float x, float y, float z, float yaw, float pitch, float distance) {
+    ox = x * 128;
+    oy = y * 128;
+    oz = z;
+    sy = (float) sin(yaw * ANGLE);
+    cy = (float) cos(yaw * ANGLE);
+    sp = (float) sin(pitch * ANGLE);
+    cp = (float) cos(pitch * ANGLE);
     this.distance = distance;
-    povFocal=FOCAL*worldScale; povCenterX=width*.5f; povCenterY=this.height*.5f;
+    focal = FOCAL * width / WIDTH;
+    Arrays.fill(depth, 0, width * height, 0);
+    count = 0;
+    targets.reset(width * height);
   }
 
-  float fixedScale() { return fixedWorld ? worldScale : 1; }
-  float spriteScale() { return spriteScale; }
+  static final class Vertex {
+    Vertex shadow;
+    float x, y, z, u, v, d, tu, tv;
+    int tint, splats, bar;
 
-  float[] spritePoint(float x,float y,float h) {
-    float[] p=project(x,y,h);
-    if(spriteScale!=1) { p[0]/=spriteScale; p[1]/=spriteScale; }
+    void write(ByteBuffer out) {
+      out.putFloat(x).putFloat(y).putFloat(z).putInt(tint).putFloat(tu).putFloat(tv);
+    }
+
+    void read(ByteBuffer in) {
+      x = in.getFloat();
+      y = in.getFloat();
+      z = in.getFloat();
+      tint = in.getInt();
+      uv(in.getFloat(), in.getFloat());
+    }
+
+    void uv(float s, float t) { tu = s; tv = t; }
+
+    void screen(float u, float v, float d, int w, int h) {
+      this.u = u;
+      this.v = v;
+      this.d = d;
+      z = 1 / max(d, NEAR);
+      x = w * .5f + u * z;
+      y = h * .5f - v * z;
+    }
+  }
+
+  Vertex project(Vertex p, float x, float y, float z) {
+    x -= ox;
+    y -= oy;
+    z -= oz;
+    float away = y * cy - x * sy;
+    p.screen((x * cy + y * sy) * focal, (away * sp + z * cp) * focal,
+        distance + away * cp - z * sp, width, height);
     return p;
   }
 
-  void healthBar(int x, int y, int fill) {
-    if (x < -30 || y < -5 || x >= 16384 || y >= 16384) return;
-    int start=Math.round(x*spriteScale), right=Math.min(width,Math.round((x+30)*spriteScale));
-    int boundary=Math.max(start+(fill>0?1:0),Math.round((x+fill)*spriteScale));
-    int bottom=Math.min(height,Math.round((y+5)*spriteScale));
-    for (int row=Math.max(0,Math.round(y*spriteScale));row<bottom;row++)
-      for (int col=Math.max(0,start);col<right;col++)
-        rgb[row*width+col]=col<boundary?0x00ff00:0xff0000;
+  @RequiredArgsConstructor
+  static final class Mesh {
+    final short[] xyz, indices;
+    final int[] colors;
+    final int height, radius;
+    final Mapping[] maps;
   }
 
-  void spritePixel(int x,int y,int color,int alpha) {
-    if (x < 0 || y < 0 || x >= 16384 || y >= 16384) return;
-    if(spriteScale==1){put(x,y,color,alpha);return;}
-    int right=Math.round((x+1)*spriteScale), bottom=Math.round((y+1)*spriteScale);
-    for(int py=Math.round(y*spriteScale);py<bottom;py++)
-      for(int px=Math.round(x*spriteScale);px<right;px++)put(px,py,color,alpha);
-  }
+  @RequiredArgsConstructor
+  static final class Pattern {
+    final int fallback;
+    private int[] pixels;
+    private int side;
+    private float du, dv;
+    private Pattern smaller;
+    Pattern hd, flow;
+    float flowU, flowV, strength;
+    boolean unlit;
 
-  void setBrightness(double value) {
-    double next = Double.isFinite(value) && value > 0 ? value : DEFAULT_BRIGHTNESS;
-    if (next == brightness) return;
-    brightness = next;
-    for (int i = 0; i < palette.length; i++)
-      palette[i] = (int) Math.round(255 * Math.pow(i / 255.0, brightness));
-  }
+    void replace(int[] pixels, boolean unlit, float[] scroll) {
+      hd = new Pattern(fallback);
+      hd.load(pixels, 0, 0);
+      for (Pattern p = hd; p != null; p = p.smaller) {
+        p.unlit = unlit;
+        p.du = scroll == null ? du : scroll[0]*2.56f;
+        p.dv = scroll == null ? dv : scroll[1]*2.56f;
+      }
+    }
 
-  float[] project(float x, float y, float h) {
-    float[] point = new float[3];
-    project(x, y, h, point);
-    return point;
-  }
+    void load(int[] pixels, int direction, int speed) {
+      this.pixels = pixels;
+      side = (int) sqrt(pixels.length);
+      du = direction == 2 ? -speed : direction == 4 ? speed : 0;
+      dv = direction == 1 ? -speed : direction == 3 ? speed : 0;
+      if (side <= 8) return;
+      var next = new int[pixels.length / 4];
+      for (int i = 0; i < next.length; i++) {
+        int j = i / (side/2) * side * 2 + i * 2 % side, rb = 0, g = 0, count = 0;
+        for (int k = 0; k < 4; k++) {
+          int p = pixels[j + k/2*side + (k&1)] & 0xffffff;
+          if (p == 0) continue;
+          rb += p & 0xff00ff;
+          g += p & 0xff00;
+          count++;
+        }
+        if (count >= 2) next[i] = ((rb >>> 16) / count << 16) | (g / count & 0xff00) | (rb & 1023) / count;
+      }
+      smaller = new Pattern(fallback);
+      smaller.load(next, direction, speed);
+    }
 
-  private void project(float x, float y, float h, float[] out) {
-    float dx = x - focusX, dy = y - focusY, up = h - eyeHeight;
-    float right = dx * cy + dy * sy, away = dy * cy - dx * sy;
-    float z = distance + away * cp - up * sp;
-    float vertical = away * sp + up * cp;
-    screen(right, vertical, z, out);
-    if (out.length > 3) {
-      out[3] = right;
-      out[4] = vertical;
-      out[5] = z;
+    int pixel(float u, float v) {
+      if (pixels == null) return fallback;
+      int mask = side - 1;
+      float x = u * side - .5f, y = v * side - .5f;
+      int ix = (int) floor(x), iy = (int) floor(y);
+      int l = ix & mask, r = ix+1 & mask, t = (iy & mask)*side, b = (iy+1 & mask)*side;
+      int a = pixels[t+l], c = pixels[t+r], d = pixels[b+l], e = pixels[b+r];
+      if (a == 0 || c == 0 || d == 0 || e == 0)
+        return pixels[(y-iy < .5f ? t : b) + (x-ix < .5f ? l : r)] & 0xffffff;
+      int f = (int) ((x-ix)*256);
+      return blend(blend(a,c,f), blend(d,e,f), (int) ((y-iy)*256));
     }
   }
 
-  private void screen(float right, float vertical, float z, float[] out) {
-    if (z < NEAR) {
-      out[2] = 0;
+  @lombok.Value
+  static class Mapping {
+    int offset;
+    Pattern texture;
+    int a, b, c;
+  }
+
+  private float dot(Vertex o, Vertex a, Vertex b) {
+    return ((a.u-o.u)*(b.u-o.u) + (a.v-o.v)*(b.v-o.v)) / (focal*focal) + (a.d-o.d)*(b.d-o.d);
+  }
+
+  private void map(Mapping m, Vertex a, Vertex b, Vertex c) {
+    Vertex o = vertices[m.a], s = vertices[m.b], t = vertices[m.c];
+    float ss = dot(o, s, s), st = dot(o, s, t), tt = dot(o, t, t);
+    float det = ss*tt - st*st;
+    if (det < .001f || o == a && s == b && t == c) {
+      a.uv(0, 0); b.uv(1, 0); c.uv(0, 1);
       return;
     }
-    out[0] = povCenterX + right * povFocal / z;
-    out[1] = povCenterY - vertical * povFocal / z;
-    out[2] = 1 / z;
-  }
-
-  void ground(ReplayGround ground, Map<Integer, Texture> textures) {
-    if (translucentPass) return;
-    float across = 64 * (Math.abs(cy) + Math.abs(sy) * ReplayGround.RUN) + 1;
-    float along = 64 * (Math.abs(sy) + Math.abs(cy) * ReplayGround.RUN) + 1;
-    float horizontal = Math.max(povCenterX, width - povCenterX) + 1;
-    float vertical = Math.max(povCenterY, height - povCenterY) + 1;
-    for (ReplayGround.Strip strip : ground.strips) {
-      float dx = strip.x - focusX, dy = strip.y - focusY, up = strip.z - eyeHeight;
-      float away = dy * cy - dx * sy;
-      float far = distance + away * cp - up * sp + along * Math.abs(cp) + strip.halfHeight * Math.abs(sp) + 1;
-      if (far < NEAR || (Math.abs(dx * cy + dy * sy) - across) * povFocal > horizontal * far) continue;
-      float extent = along * Math.abs(sp) + strip.halfHeight * Math.abs(cp) + 1;
-      if ((Math.abs(away * sp + up * cp) - extent) * povFocal > vertical * far) continue;
-      groundFaces(ground, textures, strip.start, strip.end);
-    }
-  }
-
-  void groundFaces(ReplayGround ground, Map<Integer, Texture> textures, int start, int end) {
-    for (int i = start; i < end; i++) {
-      ReplayGround.Triangle tile = ground.triangles.get(i);
-      float[][] p = tile.points;
-      project(p[0][0], p[0][1], p[0][2], a);
-      project(p[1][0], p[1][1], p[1][2], b);
-      project(p[2][0], p[2][1], p[2][2], c);
-      if (ground.map.background && covered(groundFace, 3)) continue;
-      Texture texture = tile.texture < 0 ? null : textures.get(tile.texture);
-      face(a, b, c, texture == null ? tile.color : tile.light, texture, tile.uv, 0);
-    }
-  }
-
-  private boolean covered(float[][] points, int count) {
-    float x0 = width, x1 = 0, y0 = height, y1 = 0, nearest = 0;
-    for (int i = 0; i < count; i++) {
-      float[] p = points[i];
-      if (p[2] <= 0) return false;
-      x0 = Math.min(x0, p[0]);
-      y0 = Math.min(y0, p[1]);
-      x1 = Math.max(x1, p[0]);
-      y1 = Math.max(y1, p[1]);
-      nearest = Math.max(nearest, p[2]);
-    }
-    int stride = (width + 15) >> 4;
-    int size = stride * ((height + 15) >> 4);
-    if (blockDepth.length < size) blockDepth = new float[size];
-    int endX = (Math.min(width, (int) Math.ceil(x1)) - 1) >> 4;
-    int endY = (Math.min(height, (int) Math.ceil(y1)) - 1) >> 4;
-    for (int y = Math.max(0, (int) y0) >> 4; y <= endY; y++) {
-      for (int x = Math.max(0, (int) x0) >> 4; x <= endX; x++) {
-        int at = y * stride + x;
-        if (blockDepth[at] == 0) blockDepth[at] = farthest(x << 4, y << 4);
-        if (blockDepth[at] <= nearest * 1.025f) return false;
-      }
-    }
-    return true;
-  }
-
-  private float farthest(int x, int y) {
-    float far = Float.MAX_VALUE;
-    int limitX = Math.min(x + 16, width), limitY = Math.min(y + 16, height);
-    for (int row = y; row < limitY; row++) {
-      int end = row * width + limitX;
-      for (int j = row * width + x; j < end; j++) {
-        float z = depth[j];
-        if (z == 0) return -1;
-        if (z < far) far = z;
-      }
-    }
-    return far;
-  }
-
-  void mesh(ReplayMesh mesh, ReplayMesh tween, float blend, Map<Integer, Texture> textures,
-      float x, float y, float h, float yaw, float tilt) {
-    mesh(mesh, tween, blend, textures, x, y, h, yaw, tilt, null, null, null, false);
-  }
-
-  void crowdMesh(ReplayMesh mesh, ReplayMesh tween, float blend, Map<Integer, Texture> textures,
-      float x, float y, float h, float yaw, boolean dense) {
-    mesh(mesh, tween, blend, textures, x, y, h, yaw, 0, null, null, null, dense);
-  }
-
-  boolean scenery(ReplayMesh mesh, Map<Integer, Texture> textures, float x, float y, float h,
-      float yaw, float[][] subject) {
-    return mesh(mesh, null, 0, textures, x, y, h, yaw, 0, subject, null, null, false);
-  }
-
-  boolean scenery(ReplayMesh mesh, Map<Integer, Texture> textures, float x, float y,
-      ReplayGround ground, ReplayLand.TerrainProp prop, float[][] subject) {
-    float h = prop.contour < 0 ? ground.surfaceHeight(x, y, prop.bridge) : ground.contourHeight(x, y, prop.bridge);
-    return mesh(mesh, null, 0, textures, x, y, h, prop.yaw, 0, subject, ground, prop, false);
-  }
-
-  private boolean mesh(ReplayMesh mesh, ReplayMesh tween, float blend, Map<Integer, Texture> textures,
-      float x, float y, float h, float yaw, float tilt, float[][] subject,
-      ReplayGround ground, ReplayLand.TerrainProp prop, boolean cullBackfaces) {
-    project(x * 128, y * 128, h, a);
-    float radius = tween == null ? mesh.radius : Math.max(mesh.radius, tween.radius);
-    if (prop != null && prop.contour < 0 && a[5] + radius < NEAR - 1) return false;
-    float margin = 2 * radius * povFocal * a[2];
-    if (a[2] > 0 && (a[0] < -margin || a[0] > width + margin || a[1] < -margin || a[1] > height + margin))
-      return false;
-    float sin = (float) Math.sin(yaw * ANGLE), cos = (float) Math.cos(yaw * ANGLE);
-    float st = (float) Math.sin(tilt), ct = (float) Math.cos(tilt);
-    int vertices = mesh.vertexCount();
-    if (projected.length < vertices) projected = new float[vertices][6];
-    for (int i = 0; i < vertices; i++) {
-      int offset = i * 3;
-      float vx = mesh.vertices[offset], vy = mesh.vertices[offset + 1], vz = mesh.vertices[offset + 2];
-      if (tween != null) {
-        vx = mix(vx, tween.vertices[offset], blend);
-        vy = mix(vy, tween.vertices[offset + 1], blend);
-        vz = mix(vz, tween.vertices[offset + 2], blend);
-      }
-      float forward = vz * ct + vy * st;
-      float worldX = x * 128 + vx * cos + forward * sin;
-      float worldY = y * 128 + forward * cos - vx * sin;
-      float worldZ = h + vz * st - vy * ct;
-      if (prop != null && prop.contour >= 0) {
-        float weight = prop.contour == 0 ? 1
-            : Math.max(0, 1 + vy * 65536 / (Math.max(1, mesh.height) * prop.contour));
-        worldZ += weight * (ground.contourHeight(worldX / 128, worldY / 128, prop.bridge) - h);
-      }
-      project(worldX, worldY, worldZ, projected[i]);
-    }
-    if (subject != null && obscuresSubject(mesh, textures, subject)) return true;
-    if (prop != null && ground.map.background && covered(projected, vertices)) return false;
-    for (int i = 0; i < mesh.faceCount(); i++) {
-      float[] p = projected[mesh.a(i)], q = projected[mesh.b(i)], r = projected[mesh.c(i)];
-      if (cullBackfaces && p[2] > 0 && q[2] > 0 && r[2] > 0 && determinant(p,q,r) >= 0) continue;
-      int alpha = mesh.transparency(i), material = mesh.material(i);
-      if (tween != null && mesh.material(i) == tween.material(i) && alpha != tween.transparency(i))
-        alpha = Math.round(mix(alpha, tween.transparency(i), blend));
-      if ((translucentPass && alpha == 0) || (overflow && alpha != 0)) continue;
-      Texture texture = material < 0 ? null : textures.get(material);
-      depthScale = 1 + mesh.priority(i) / (128f * NEAR);
-      mesh.colors(i, faceColors, tween, blend);
-      float[][] uv = mesh.uv(i);
-      if (alpha == 0 && texture != null && texture.animated && tween != null && tween.material(i) == material) {
-        float[][] next = tween.uv(i);
-        for (int j = 0; j < 3; j++) {
-          blendedUv[j][0] = mix(uv[j][0], next[j][0], blend);
-          blendedUv[j][1] = mix(uv[j][1], next[j][1], blend);
-        }
-        uv = blendedUv;
-      }
-      face(p, q, r, faceColors, texture, uv, alpha);
-    }
-    depthScale = 1;
-    return false;
-  }
-
-  private boolean obscuresSubject(ReplayMesh mesh, Map<Integer, Texture> textures, float[][] subject) {
-    int coverage = 0;
-    for (int face = 0; face < mesh.faceCount(); face++) {
-      if (mesh.transparency(face) >= 128) continue;
-      float[] a = projected[mesh.a(face)], b = projected[mesh.b(face)], c = projected[mesh.c(face)];
-      if (a[2] == 0 || b[2] == 0 || c[2] == 0) continue;
-      float uX = b[1] - c[1], uY = c[0] - b[0], vX = c[1] - a[1], vY = a[0] - c[0];
-      float det = uX * (a[0] - c[0]) + uY * (a[1] - c[1]);
-      if (Math.abs(det) < .01f) continue;
-      float near = Math.max(a[2], Math.max(b[2], c[2]));
-      Texture texture = null;
-      boolean checkedTexture = false;
-      for (int i = 0; i < subject.length; i++) {
-        float[] p = subject[i];
-        if ((coverage & (1 << i)) != 0 || p[2] <= 0 || near <= p[2] * 1.02f) continue;
-        float dx = p[0] - c[0], dy = p[1] - c[1];
-        float u = (uX * dx + uY * dy) / det, v = (vX * dx + vY * dy) / det, w = 1 - u - v;
-        if (u < 0 || v < 0 || w < 0) continue;
-        float ua = a[2] * u, vb = b[2] * v, wc = c[2] * w, z = ua + vb + wc;
-        if (z <= p[2] * 1.02f) continue;
-        if (!checkedTexture) {
-          int material = mesh.material(face);
-          texture = material < 0 ? null : textures.get(material);
-          if (texture != null) texture = texture.forTriangle(mesh.uv(face), det);
-          checkedTexture = true;
-        }
-        if (texture != null && sample(texture, mesh.uv(face), ua, vb, wc, z) == 0) continue;
-        coverage |= 1 << i;
-        if (Integer.bitCount(coverage) >= 2) return true;
-      }
-    }
-    return false;
-  }
-
-  private void face(float[] a, float[] b, float[] c, int[] colors, Texture texture,
-      float[][] uv, int transparency) {
-    if (a[2] > 0 && b[2] > 0 && c[2] > 0) {
-      submit(a, b, c, colors, texture, uv, transparency);
-    } else if (a[2] > 0 || b[2] > 0 || c[2] > 0) {
-      clipFace(a, b, c, colors, texture, uv, transparency);
-    }
-  }
-
-  private void clipFace(float[] a, float[] b, float[] c, int[] colors, Texture texture,
-      float[][] uv, int transparency) {
-    float[][] vertices = {a, b, c}, clipped = new float[4][];
-    int[] shades = new int[4];
-    float[][] coordinates = texture == null ? null : new float[4][];
-    int count = 0;
     for (int i = 0; i < 3; i++) {
-      int next = (i + 1) % 3;
-      float[] from = vertices[i], to = vertices[next];
-      boolean inside = from[2] > 0;
-      if (inside) {
-        clipped[count] = from;
-        shades[count] = colors[i];
-        if (coordinates != null) coordinates[count] = uv[i];
-        count++;
-      }
-      if (inside != (to[2] > 0)) {
-        float t = (NEAR - from[5]) / (to[5] - from[5]);
-        float[] point = new float[3];
-        screen(mix(from[3], to[3], t), mix(from[4], to[4], t), NEAR, point);
-        clipped[count] = point;
-        shades[count] = mixColor(colors[i], colors[next], t);
-        if (coordinates != null) {
-          coordinates[count] = new float[] {mix(uv[i][0], uv[next][0], t), mix(uv[i][1], uv[next][1], t)};
-        }
-        count++;
-      }
-    }
-    for (int i = 1; i + 1 < count; i++) {
-      int[] triangleColors = {shades[0], shades[i], shades[i + 1]};
-      float[][] triangleUv = coordinates == null ? null : new float[][] {coordinates[0], coordinates[i], coordinates[i + 1]};
-      submit(clipped[0], clipped[i], clipped[i + 1], triangleColors, texture, triangleUv, transparency);
+      Vertex p = i == 0 ? a : i == 1 ? b : c;
+      float ps = dot(o, p, s), pt = dot(o, p, t);
+      p.uv((ps*tt - pt*st) / det, (pt*ss - ps*st) / det);
     }
   }
 
-  private void submit(float[] a, float[] b, float[] c, int[] colors, Texture texture,
-      float[][] uv, int transparency) {
-    if (transparency == 0) {
-      triangle(a, b, c, colors, texture, uv, 0);
+  void draw(Mesh mesh, Mesh next, float t, float x, float y, float z, float yaw, int pick) {
+    if (mesh == null) return;
+    project(center, x, y, z);
+    float margin = mesh.radius * focal / max(NEAR, center.d - mesh.radius);
+    if (center.d + mesh.radius < NEAR || center.x < -margin || center.x > width + margin
+        || center.y < -margin || center.y > height + margin) return;
+    float s = (float) sin(yaw * ANGLE), c = (float) cos(yaw * ANGLE);
+    short[] a = mesh.xyz;
+    short[] b = next != null && next.indices == mesh.indices && next.xyz.length == a.length ? next.xyz : a;
+    int count = a.length / 3;
+    if (vertices.length < count) {
+      vertices = new Vertex[count];
+      Arrays.setAll(vertices, i -> new Vertex());
+    }
+    for (int i = 0, j = 0; i < count; i++, j += 3) {
+      float u = mix(a[j], b[j], t), v = mix(a[j + 2], b[j + 2], t);
+      float px = x + u*c + v*s, py = y + v*c - u*s, pz = z - mix(a[j+1], b[j+1], t);
+      Vertex p = project(vertices[i], px, py, pz);
+      if (sun != null) {
+        if (p.shadow == null) p.shadow = new Vertex();
+        p.shadow.x = offX + (px-ox + (pz-oz)*light.dx)/texel;
+        p.shadow.y = offY - (py-oy + (pz-oz)*light.dy)/texel;
+        p.shadow.z = pz-oz;
+      }
+    }
+    short[] idx = mesh.indices;
+    int mapped = 0;
+    int[] tint = b == a || next.colors == mesh.colors ? null : next.colors;
+    for (int j = 0; j < mesh.colors.length; j += 3) {
+      if (mesh.colors[j] == 0) continue;
+      Vertex p = vertices[idx[j] & 65535], q = vertices[idx[j+1] & 65535], v = vertices[idx[j+2] & 65535];
+      p.tint = mesh.colors[j];
+      if (tint != null && (p.tint ^ tint[j]) >>> 24 != 0)
+        p.tint = (p.tint & 0xffffff) | round(mix(p.tint >>> 24, tint[j] >>> 24, t)) << 24;
+      q.tint = mesh.colors[j+1];
+      v.tint = mesh.colors[j+2];
+      Pattern texture = null;
+      if (mesh.maps != null && mapped < mesh.maps.length && mesh.maps[mapped].offset == j) {
+        var m = mesh.maps[mapped++];
+        map(m, p, q, v);
+        texture = m.texture;
+      }
+      if (sun != null && p.tint >>> 24 == 255) sun.fill(p.shadow, q.shadow, v.shadow, -1, 0, null);
+      triangle(p, q, v, 0, pick, texture);
+    }
+  }
+
+  void mid(Vertex out, Vertex a, Vertex b) {
+    out.uv((a.tu+b.tu)*.5f, (a.tv+b.tv)*.5f);
+    out.screen((a.u+b.u)*.5f, (a.v+b.v)*.5f, (a.d+b.d)*.5f, width, height);
+    out.tint = 0xff000000 | blend(a.tint, b.tint, 128);
+  }
+
+  private void cut(Vertex a, Vertex b, Vertex out) {
+    float t = (NEAR - a.d) / (b.d - a.d);
+    out.uv(mix(a.tu, b.tu, t), mix(a.tv, b.tv, t));
+    out.tint = (a.tint & 0xff000000) | blend(a.tint, b.tint, round(256*t));
+    out.screen(mix(a.u, b.u, t), mix(a.v, b.v, t), NEAR, width, height);
+  }
+
+  void triangle(Vertex a, Vertex b, Vertex c, int color, int pick, Pattern texture) {
+    if (a.d >= NEAR && b.d >= NEAR && c.d >= NEAR) {
+      fill(a, b, c, color, pick, texture);
       return;
     }
-    if (overflow || Math.abs(determinant(a, b, c)) < .01f
-        || Math.max(a[0], Math.max(b[0], c[0])) <= 0 || Math.min(a[0], Math.min(b[0], c[0])) >= width
-        || Math.max(a[1], Math.max(b[1], c[1])) <= 0 || Math.min(a[1], Math.min(b[1], c[1])) >= height) return;
-    if (faceCount == MAX_TRANSLUCENT_FACES) {
-      if (!translucentPass) {
-        overflow = true;
-        return;
-      }
-      drawTranslucentFaces();
+    if (a.d < NEAR && b.d < NEAR && c.d < NEAR) return;
+    while ((a.d < NEAR) == (b.d < NEAR) || (a.d < NEAR) == (c.d < NEAR)) {
+      Vertex v = a; a = b; b = c; c = v;
     }
-    if (translucent[faceCount] == null) translucent[faceCount] = new TranslucentFace();
-    translucent[faceCount].actor = targets.current;
-    translucent[faceCount].scale = depthScale;
-    translucent[faceCount++].set(a, b, c, colors, texture, uv, transparency);
-  }
-
-  private void clearFaces() {
-    while (faceCount > 0) {
-      TranslucentFace face = translucent[--faceCount];
-      face.texture = null;
-      face.uv = null;
+    cut(a, b, left);
+    cut(a, c, right);
+    if (a.d >= NEAR) fill(a, left, right, color, pick, texture);
+    else {
+      fill(left, b, c, color, pick, texture);
+      fill(left, c, right, color, pick, texture);
     }
   }
 
-  boolean repeatForTransparency() {
-    if (!overflow) return false;
-    clearFaces();
-    overflow = false;
-    translucentPass = true;
-    targets.repeat();
-    return true;
-  }
-
-  void drawTranslucentFaces() {
-    byte previous = targets.current;
-    float savedScale = depthScale;
-    Arrays.sort(translucent, 0, faceCount, Comparator.comparingDouble(TranslucentFace::reciprocalDepth));
-    for (int i = 0; i < faceCount; i++) {
-      TranslucentFace face = translucent[i];
-      targets.current = face.actor;
-      depthScale = face.scale;
-      triangle(face.a, face.b, face.c, face.colors, face.texture, face.uv, face.transparency);
+  private void fill(Vertex a, Vertex b, Vertex c, int color, int pick, Pattern texture) {
+    float dx = b.x - a.x, dy = b.y - a.y, ex = c.x - a.x, ey = c.y - a.y;
+    float area = dx * ey - dy * ex;
+    if (area >= -.001f) {
+      if (area > .001f && color == 0 && a.tint >>> 24 < 255) fill(a, c, b, 0, pick, texture);
+      return;
     }
-    targets.current = previous;
-    depthScale = savedScale;
-    clearFaces();
-  }
-
-  private static float determinant(float[] a, float[] b, float[] c) {
-    return (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1]);
-  }
-
-  private void triangle(float[] a, float[] b, float[] c, int[] colors, Texture texture,
-      float[][] uv, int transparency) {
-    byte[] pick = targets.hasActors() ? targets.pixels : null;
-    byte tag = targets.current;
-    float det = determinant(a, b, c);
-    if (Math.abs(det) < .01f) return;
-    int minX = Math.max(0, (int) Math.floor(Math.min(a[0], Math.min(b[0], c[0]))));
-    int maxX = Math.min(width, (int) Math.ceil(Math.max(a[0], Math.max(b[0], c[0]))));
-    int minY = Math.max(0, (int) Math.floor(Math.min(a[1], Math.min(b[1], c[1]))));
-    int maxY = Math.min(height, (int) Math.ceil(Math.max(a[1], Math.max(b[1], c[1]))));
-    if (minX >= maxX || minY >= maxY) return;
-    float du = (b[1] - c[1]) / det, dv = (c[1] - a[1]) / det;
-    float duY = (c[0] - b[0]) / det, dvY = (a[0] - c[0]) / det;
-    if (texture != null) texture = texture.forTriangle(uv, det);
-    boolean ownsU = transparency == 0 || ownsEdge(b, c, det);
-    boolean ownsV = transparency == 0 || ownsEdge(c, a, det);
-    boolean ownsW = transparency == 0 || ownsEdge(a, b, det);
-    float xx = minX + .5f - c[0];
-    int ca = colors[0], cb = colors[1], cc = colors[2];
-    boolean flat = ca == cb && cb == cc;
-    int flatLit = flat && texture == null ? shade(ca) : 0;
-    float alpha = transparency / 256f;
-    float az = a[2], bz = b[2], cz = c[2];
-    for (int y = minY; y < maxY; y++) {
-      float yy = y + .5f - c[1];
-      float u = xx * du + yy * duY, v = xx * dv + yy * dvY;
-      for (int x = minX, i = y * width + x; x < maxX; x++, i++, u += du, v += dv) {
-        if (u < -.0001f || !ownsU && u <= .0001f) {
-          if (du <= 0) break;
-          continue;
+    int x0 = max(0, (int) ceil(min(a.x, min(b.x, c.x)) - .5f));
+    int x1 = min(width - 1, (int) floor(max(a.x, max(b.x, c.x)) - .5f));
+    int y0 = max(0, (int) ceil(min(a.y, min(b.y, c.y)) - .5f));
+    int y1 = min(height - 1, (int) floor(max(a.y, max(b.y, c.y)) - .5f));
+    if (x1 < x0 || y1 < y0) return;
+    float dz = (b.z - a.z) / area, ez = (c.z - a.z) / area, sx = x0 + .5f - a.x;
+    int ca = color == 0 ? a.tint : color, cb = color == 0 ? b.tint : color, cc = color == 0 ? c.tint : color;
+    int alpha = ca >>> 24;
+    if (alpha < 255 && color == 0 && count >= 0 && count < pages.length * PAGE) {
+      ByteBuffer face = face(count);
+      a.write(face);
+      b.write(face);
+      c.write(face);
+      face.putInt(pick);
+      textures[count] = texture;
+      // Positive inverse depth sorts back to front, with draw order breaking ties.
+      order[count] = (long) Float.floatToIntBits(a.z + b.z + c.z) << 32 | count;
+      count++;
+      return;
+    }
+    boolean smooth = ca != cb || cb != cc;
+    float scale = 256 / area, s = 0, t = 0, ds = 0, dt = 0, es = 0, et = 0, scrollX = 0, scrollY = 0;
+    Pattern current = light != null && texture != null && texture.flow != null ? texture : null;
+    if (texture != null) {
+      if (light != null && texture.hd != null) texture = texture.hd;
+      else if (texture.fallback < 0) texture = null;
+    }
+    boolean emissive = light != null && texture != null && texture.unlit;
+    if (texture != null) {
+      float span = abs((b.tu-a.tu)*(c.tv-a.tv) - (b.tv-a.tv)*(c.tu-a.tu));
+      while (texture.smaller != null && span * texture.side * texture.side > -2*area)
+        texture = texture.smaller;
+      s = a.tu * a.z;
+      t = a.tv * a.z;
+      ds = (b.tu * b.z - s) / area;
+      dt = (b.tv * b.z - t) / area;
+      es = (c.tu * c.z - s) / area;
+      et = (c.tv * c.z - t) / area;
+      scrollX = texture.du * time / (128 * 20f);
+      scrollY = texture.dv * time / (128 * 20f);
+    }
+    for (int y = y0; y <= y1; y++) {
+      float sy = y + .5f - a.y, u = sx * ey - sy * ex, v = sy * dx - sx * dy;
+      for (int i = y * width + x0, end = y * width + x1; i <= end; i++, u += ey, v -= dy) {
+        if (u > 0 || v > 0 || u + v < area) continue;
+        float z = a.z + u * dz + v * ez;
+        if (z <= depth[i] * (rgb == null ? 1 : 1.000004f)) continue;
+        if (rgb == null) { depth[i] = z; continue; }
+        int shade = ca;
+        if (smooth) {
+          int wb = (int) (u * scale), wc = (int) (v * scale), wa = 256 - wb - wc;
+          shade = (((ca & 0xff00ff) * wa + (cb & 0xff00ff) * wb + (cc & 0xff00ff) * wc & 0xff00ff00)
+              | ((ca & 0xff00) * wa + (cb & 0xff00) * wb + (cc & 0xff00) * wc & 0xff0000)) >>> 8;
         }
-        if (v < -.0001f || !ownsV && v <= .0001f) {
-          if (dv <= 0) break;
-          continue;
-        }
-        float w = 1 - u - v;
-        if (w < -.0001f || !ownsW && w <= .0001f) {
-          if (du >= 0 && dv >= 0) break;
-          continue;
-        }
-        float ua = az * u, vb = bz * v, wc = cz * w, z = ua + vb + wc;
-        float depthWithPriority = z * depthScale;
-        if (depthWithPriority <= depth[i]) continue;
-        int lit;
         if (texture != null) {
-          int pixel = sample(texture, uv, ua, vb, wc, z);
+          float d = 1 / z, tx = (s + ds*u + es*v)*d + scrollX, ty = (t + dt*u + et*v)*d + scrollY;
+          if (current != null) {
+            int drift = current.flow.pixel(tx-time*current.flowU, ty-time*current.flowV);
+            tx += (drift >> 16 & 255)*current.strength;
+            ty += (drift >> 8 & 255)*current.strength;
+          }
+          int pixel = texture.pixel(tx, ty);
           if (pixel == 0) continue;
-          lit = darken(pixel, light(ca, cb, cc, 0, u, v, w) / 128);
-        } else if (flat) lit = flatLit;
-        else lit = shade(ReplayGround.rgb(light(ca, cb, cc, 16, u, v, w), light(ca, cb, cc, 8, u, v, w),
-            light(ca, cb, cc, 0, u, v, w)));
-        if (transparency == 0) {
-          depth[i] = depthWithPriority;
-          rgb[i] = lit;
-          if (pick != null) pick[i] = tag;
-        } else {
-          if (tag != 0 && transparency < 224) pick[i] = tag;
-          rgb[i] = mixColor(lit, rgb[i], alpha);
+          if (texture.fallback < 0) {
+            int gain = 128 + (pixel >> 8 & 255);
+            shade = min(255, (shade>>16&255)*gain>>8)<<16 | min(255, (shade>>8&255)*gain>>8)<<8
+                | min(255, (shade&255)*gain>>8);
+          } else shade = emissive ? pixel | 1<<24 : blend(0, pixel, shade & 255);
         }
+        rgb[i] = alpha == 255 ? shade : blend(rgb[i], shade, alpha);
+        if (alpha == 255) depth[i] = z;
+        if (alpha >= 128 && (pick != 0 || alpha == 255)) targets.pixels[i] = (short) pick;
       }
     }
   }
 
-  private static boolean ownsEdge(float[] start, float[] end, float det) {
-    float dy = end[1] - start[1], dx = end[0] - start[0];
-    return det > 0 ? dy > 0 || dy == 0 && dx < 0 : dy < 0 || dy == 0 && dx > 0;
-  }
-
-  private static int mixColor(int a, int b, float t) {
-    return ReplayGround.rgb(mix(a >> 16 & 255, b >> 16 & 255, t), mix(a >> 8 & 255, b >> 8 & 255, t),
-        mix(a & 255, b & 255, t));
-  }
-
-  private int sample(Texture texture, float[][] uv, float a, float b, float c, float depth) {
-    return texture.sample((a * uv[0][0] + b * uv[1][0] + c * uv[2][0]) / depth,
-        (a * uv[0][1] + b * uv[1][1] + c * uv[2][1]) / depth, textureTime);
-  }
-
-  private int shade(int rgb) {
-    return palette[rgb >> 16 & 255] << 16 | palette[rgb >> 8 & 255] << 8 | palette[rgb & 255];
-  }
-
-  private static float light(int a, int b, int c, int shift, float u, float v, float w) {
-    return (a >> shift & 255) * u + (b >> shift & 255) * v + (c >> shift & 255) * w;
-  }
-
-  void contactShadow(ReplayGround ground, float x, float y) {
-    if (translucentPass) return;
-    float[] center = groundPoint(ground, x + .12f, y + .10f);
-    float[] px = groundPoint(ground, x + .60f, y + .10f), py = groundPoint(ground, x + .12f, y + .48f);
-    if (center[2] <= 0 || px[2] <= 0 || py[2] <= 0) return;
-    float ax = px[0] - center[0], ay = px[1] - center[1], bx = py[0] - center[0], by = py[1] - center[1];
-    float det = ax * by - ay * bx;
-    if (Math.abs(det) < .5f) return;
-    float rx = (float) Math.hypot(ax, bx), ry = (float) Math.hypot(ay, by);
-    int x0 = Math.max(0, (int) Math.floor(center[0] - rx)), x1 = Math.min(width, (int) Math.ceil(center[0] + rx));
-    int y0 = Math.max(0, (int) Math.floor(center[1] - ry)), y1 = Math.min(height, (int) Math.ceil(center[1] + ry));
-    for (int j = y0; j < y1; j++) {
-      for (int i = x0; i < x1; i++) {
-        int offset = j * width + i;
-        float dx = i + .5f - center[0], dy = j + .5f - center[1];
-        float u = (by * dx - bx * dy) / det, v = (ax * dy - ay * dx) / det;
-        float falloff = 1 - u * u - v * v;
-        if (depth[offset] > 0 && falloff > 0) rgb[offset] = darken(rgb[offset], 1 - .39f * falloff * falloff);
-      }
-    }
-  }
-
-  private float[] groundPoint(ReplayGround ground, float x, float y) {
-    return project(x * 128, y * 128, ground.height(x, y));
-  }
-
-  private static int darken(int rgb, float light) {
-    return ReplayGround.rgb((rgb >> 16 & 255) * light, (rgb >> 8 & 255) * light, (rgb & 255) * light);
-  }
-
-  void dot(float[] point, int radius, int color) {
-    if (translucentPass) return;
-    if (point[2] <= 0) return;
-    radius = Math.max(1, Math.round(radius*spriteScale));
-    for (int y = -radius; y <= radius; y++) {
-      for (int x = -radius; x <= radius; x++) {
-        if (x * x + y * y > radius * radius) continue;
-        int px = (int) point[0] + x, py = (int) point[1] + y;
-        if (px < 0 || py < 0 || px >= width || py >= height) continue;
-        put(px, py, color, 255);
-        if (targets.current != 0) targets.pixels[py * width + px] = targets.current;
-      }
-    }
-  }
-
-  void put(int x, int y, int color, int alpha) {
-    if (x < 0 || y < 0 || x >= width || y >= height) return;
-    int i = y * width + x;
-    if (alpha >= 255) {
-      rgb[i] = color;
-    } else {
-      int old = rgb[i], value = 0;
-      for (int shift = 0; shift <= 16; shift += 8)
-        value |= (((old >> shift & 255) * (255 - alpha) + (color >> shift & 255) * alpha + 127) / 255) << shift;
-      rgb[i] = value;
-    }
+  static int blend(int bg, int fg, int a) {
+    int b = 256 - a;
+    return (((bg & 0xff00ff) * b + (fg & 0xff00ff) * a & 0xff00ff00)
+        | ((bg & 0xff00) * b + (fg & 0xff00) * a & 0xff0000)) >>> 8;
   }
 }

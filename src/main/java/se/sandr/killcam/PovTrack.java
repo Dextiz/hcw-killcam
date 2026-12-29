@@ -1,146 +1,85 @@
 package se.sandr.killcam;
 
+import static se.sandr.killcam.ReplayCodec.check;
 import java.io.*;
 import java.nio.ByteBuffer;
 import java.util.*;
 import java.util.zip.*;
+import lombok.RequiredArgsConstructor;
 
 final class PovTrack {
-  static final int MAGIC = 0x504f5601;
-  static final int MAX_FILE = 256 * 1024, MAX_RAW = 512 * 1024;
-  static final int CAM = 0,
-      POINTER = 1,
-      CLICKS = 2,
-      ACTION = 3,
-      VITAL = 4,
-      BAG = 5,
-      GEAR = 6,
-      PANEL = 7,
-      ICONS = 8,
-      MENU = 9,
-      DEST = 10,
-      MINIMAP = 11,
-      LAYOUT = 12,
-      SOUND = 13,
-      PROJECTILE = 14,
-      DRAG = 15,
-      STATUS = 16,
-      DROPS = 17,
-      BUFFS = 18,
-      OPTIONS = 19,
-      HOVER = 20,
-      DOTS = 21,
-      TOOLTIP = 22,
-      COUNT = 23;
+  static final int MAGIC = 0x504f5601, MAX_FILE = 256 * 1024, MAX_RAW = 512 * 1024;
+  static final int CAM = 0, POINTER = 1, CLICKS = 2, ACTION = 3, VITAL = 4, BAG = 5, GEAR = 6, PANEL = 7,
+      ICONS = 8, MENU = 9, DEST = 10, MINIMAP = 11, LAYOUT = 12, SOUND = 13, PROJECTILE = 14,
+      DRAG = 15, STATUS = 16, DROPS = 17, BUFFS = 18, OPTIONS = 19, HOVER = 20, DOTS = 21,
+      TOOLTIP = 22, COUNT = 23;
   private static final int[] END_CHANNEL = {MINIMAP, LAYOUT, SOUND, PROJECTILE, DRAG, COUNT};
 
-  private static int blocks(int version) {
-    return Math.max(3, version + 1);
-  }
+  private static final int[][] GROUPS = {
+      { CAM, MINIMAP },
+      { POINTER, CLICKS, ACTION },
+      { VITAL, BAG, GEAR, PANEL, ICONS, MENU, DEST, LAYOUT },
+      { SOUND }, { PROJECTILE },
+      { DRAG, STATUS, DROPS, BUFFS, OPTIONS, HOVER, DOTS, TOOLTIP }
+  };
 
-  private static final class Channel {
-    final int width, limit, group, minimum, step;
-    final boolean event, display;
-
-    private Channel(int width, int limit, int group, int minimum, int step,
-        boolean event, boolean display) {
-      this.width = width;
-      this.limit = limit;
-      this.group = group;
-      this.minimum = minimum;
-      this.step = step;
-      this.event = event;
-      this.display = display;
-    }
-
-    boolean accepts(int length) {
-      return length == 0 ? !event : length >= minimum && length <= width
-          && (length - minimum) % step == 0;
-    }
-  }
-
-  private static Channel display(int width, int limit, int group) {
-    return new Channel(width, limit, group, width, 1, false, true);
-  }
-
-  private static Channel displayEvent(int width, int limit, int group) {
-    return new Channel(width, limit, group, width, 1, true, true);
-  }
-
-  private static Channel displayRows(int width, int limit, int group, int minimum, int step) {
-    return new Channel(width, limit, group, minimum, step, false, true);
-  }
-
-  private static Channel localRows(int width, int limit, int group, int minimum, int step) {
-    return new Channel(width, limit, group, minimum, step, false, false);
-  }
-
-  private static final Channel[] SCHEMA = new Channel[COUNT];
-  static {
-    SCHEMA[CAM] = display(12, 1024, 0);
-    SCHEMA[POINTER] = display(3, 1152, 1);
-    SCHEMA[CLICKS] = displayEvent(3, 256, 1);
-    SCHEMA[ACTION] = displayEvent(6, 256, 1);
-    SCHEMA[VITAL] = display(16, 900, 2);
-    SCHEMA[BAG] = display(56, 240, 2);
-    SCHEMA[GEAR] = display(22, 240, 2);
-    SCHEMA[PANEL] = display(6, 520, 2);
-    SCHEMA[ICONS] = displayRows(6 * 144, 160, 2, 6, 6);
-    SCHEMA[MENU] = displayRows(5 + 3 * 16, 240, 2, 5, 3);
-    SCHEMA[DEST] = display(2, 720, 2);
-    SCHEMA[MINIMAP] = display(2, 1024, 0);
-    SCHEMA[LAYOUT] = display(PovLayout.SIZE, 768, 2);
-    SCHEMA[SOUND] = displayEvent(4, 512, 3);
-    SCHEMA[PROJECTILE] = displayEvent(8, 4096, 4);
-    SCHEMA[DRAG] = display(4, 240, 5);
-    SCHEMA[STATUS] = display(8, 420, 5);
-    SCHEMA[DROPS] = displayRows(PovNumbers.MAX, 900, 5, PovNumbers.STEP, PovNumbers.STEP);
-    SCHEMA[BUFFS] = displayRows(PovNumbers.MAX, 240, 5, PovNumbers.STEP, PovNumbers.STEP);
-    SCHEMA[OPTIONS] = displayRows(1 + 3 * 16, 240, 5, 4, 3);
-    SCHEMA[HOVER] = display(6, 800, 5);
-    SCHEMA[DOTS] = localRows(2 * ReplayCrowd.PLAYER_LIMIT, 128, 5, 2, 2);
-    SCHEMA[TOOLTIP] = displayRows(PovBooks.MAX, 300, 5, 8, 3);
-  }
-  static final int[] WIDTHS = Arrays.stream(SCHEMA).mapToInt(c -> c.width).toArray();
-  static final int[] LIMITS = Arrays.stream(SCHEMA).mapToInt(c -> c.limit).toArray();
+  // Bounds in protocol order. Each row covers the same ids in both tables.
+  static final int[] WIDTHS = {
+      12, 3, 3, 6, 16, 56, 22, 6,                 // camera through panel
+      6 * 144, 5 + 3 * 16, 2, 2, PovLayout.SIZE,  // icons through layout
+      4, 8, 4, 8, PovNumbers.MAX, PovNumbers.MAX,  // sound through buffs
+      1 + 3 * 16, 6, 2 * ReplayCrowd.PLAYER_LIMIT, PovBooks.MAX  // options through tooltip
+  };
+  static final int[] LIMITS = {
+      1024, 1152, 256, 256, 900, 240, 240, 520,
+      160, 240, 720, 1024, 768,
+      512, 4096, 240, 420, 900, 240,
+      240, 800, 128, 300
+  };
   static final int[] NONE = new int[0];
 
-  static boolean shareable(int channel) {
-    return SCHEMA[channel].display;
+  private static boolean accepts(int id, int length) {
+    if (length == 0) return !event(id);
+    if (length < 0 || length > WIDTHS[id]) return false;
+    switch (id) {
+      case ICONS: return length % 6 == 0;
+      case MENU: return length >= 5 && (length - 5) % 3 == 0;
+      case OPTIONS: return length >= 4 && (length - 4) % 3 == 0;
+      case TOOLTIP: return length >= 8 && (length - 8) % 3 == 0;
+      case DROPS:
+      case BUFFS: return length % PovNumbers.STEP == 0;
+      case DOTS: return length % 2 == 0;
+      default: return length == WIDTHS[id];
+    }
   }
+
+  static boolean shareable(int ch) { return ch >= CAM && ch <= HOVER || ch == TOOLTIP; }
 
   private static final int MAX_CELLS = 180000;
 
+  @RequiredArgsConstructor
   static final class Row {
     final int t;
     final int[] v;
-
-    Row(int t, int[] v) {
-      this.t = t;
-      this.v = v;
-    }
   }
 
-  final List<List<Row>> channels = new ArrayList<>();
-  int[] sizes = new int[3];
-  int headerBytes = 4 + 4 + 3 * 4;
-  int bytes;
+  private final List<ArrayList<Row>> channels = new ArrayList<>(COUNT);
 
   PovTrack() {
     for (int i = 0; i < COUNT; i++) channels.add(new ArrayList<>());
   }
 
-  static boolean event(int ch) {
-    return SCHEMA[ch].event;
+  static boolean event(int ch) { return ch == CLICKS || ch == ACTION || ch == SOUND || ch == PROJECTILE; }
+
+  List<Row> rows(int channel) { return channels.get(channel); }
+
+  List<Row> reserve(int channel, int count) {
+    var rows = channels.get(channel);
+    rows.ensureCapacity(count);
+    return rows;
   }
 
-  List<Row> rows(int channel) {
-    return channels.get(channel);
-  }
-
-  int index(int channel, int t) {
-    return ReplayClip.lastAt(rows(channel), t, e -> e.t);
-  }
+  int index(int channel, int t) { return ReplayClip.lastAt(rows(channel), t, e -> e.t); }
 
   Row row(int channel, int t) {
     int i = index(channel, t);
@@ -159,21 +98,19 @@ final class PovTrack {
     return last;
   }
 
-  int total(int ch) {
-    return rows(ch).size();
-  }
+  int total(int ch) { return rows(ch).size(); }
 
   boolean hasCamera() {
-    return rows(CAM).stream().anyMatch(row -> row.v.length == WIDTHS[CAM]);
+    for (Row row : rows(CAM)) if (row.v.length == WIDTHS[CAM]) return true;
+    return false;
   }
 
-  static final class Sample {
-    final int t;
+  @RequiredArgsConstructor
+  static class Sample {
     private final PovTrack tape;
+    final int t;
     private final Row[] rows = new Row[COUNT];
     private int resolved;
-
-    Sample(PovTrack tape, int t) { this.tape = tape; this.t = t; }
 
     void syncHealth(ReplayClip clip) {
       if (clip == null || clip.pov != tape) return;
@@ -218,29 +155,16 @@ final class PovTrack {
 
   Sample sample(int t) { return new Sample(this, t); }
 
-  static final class Snapshot {
-    private final int[] values = new int[WIDTHS[VITAL]];
-    private int length;
-
-    Snapshot begin() { length = 0; return this; }
-    Snapshot field(int value) { values[length++] = value; return this; }
-    void store(Buffer target, int channel, long t) { target.putPrefix(channel, t, values, length); }
-  }
-
   static final class Buffer {
     private static final int RETAIN = 20000;
 
+    @RequiredArgsConstructor
     private static final class Saved {
       final long t;
       final int[] data;
-
-      Saved(long t, int[] data) {
-        this.t = t;
-        this.data = data;
-      }
     }
 
-    private final List<Deque<Saved>> input = new ArrayList<>();
+    private final List<Deque<Saved>> input = new ArrayList<>(COUNT);
     private final int[] shortRow = new int[3];
     private boolean closed;
 
@@ -260,12 +184,15 @@ final class PovTrack {
       putPrefix(channel, t, shortRow, 3);
     }
 
-    void clear(long t, int... channels) {
-      for (int channel : channels) put(channel, t, NONE);
+    void clear(long t, int first, int second) {
+      put(first, t, NONE);
+      put(second, t, NONE);
     }
 
+    void clear(long t, int... channels) { for (int channel : channels) put(channel, t, NONE); }
+
     synchronized void putPrefix(int channel, long t, int[] data, int length) {
-      if (closed || length > data.length || !legal(channel, length)) return;
+      if (closed || length > data.length || !accepts(channel, length)) return;
       var q = input.get(channel);
       if (channel >= DRAG && length == 0 && q.isEmpty()) return;
       if (!q.isEmpty()) {
@@ -276,13 +203,11 @@ final class PovTrack {
         if (!event(channel) && t == last.t) q.removeLast();
       }
       while (q.size() >= LIMITS[channel]) q.removeFirst();
-      while (!q.isEmpty() && q.peekFirst().t < t - RETAIN) {
-        Saved expired = q.removeFirst();
-        if (!event(channel) && (q.isEmpty() || q.peekFirst().t > t - RETAIN)) {
-          q.addFirst(expired);
-          break;
-        }
-      }
+      long cutoff = t - RETAIN;
+      Saved previous = null;
+      while (!q.isEmpty() && q.getFirst().t < cutoff) previous = q.removeFirst();
+      if (previous != null && !event(channel) && (q.isEmpty() || q.getFirst().t > cutoff))
+        q.addFirst(previous);
       q.addLast(new Saved(t, length == 0 ? NONE : Arrays.copyOf(data, length)));
     }
 
@@ -293,23 +218,21 @@ final class PovTrack {
 
     synchronized PovTrack take(long start, int earliest) {
       if (closed) return null;
-      PovTrack track = new PovTrack();
+      var track = new PovTrack();
       long begin = start + earliest, end = start + ReplayClip.LENGTH;
       for (int ch = 0; ch < COUNT; ch++) {
+        var queue = input.get(ch);
+        List<Row> out = track.reserve(ch, queue.size());
         Saved initial = null;
-        List<Row> out = track.rows(ch);
-        for (Saved sample : input.get(ch)) {
-          if (sample.t > end) break;
-          if (sample.t <= begin && !event(ch)) {
-            initial = sample;
+        for (Saved row : queue) {
+          if (row.t > end) break;
+          if (row.t < begin) {
+            if (!event(ch)) initial = row;
             continue;
           }
-          if (sample.t < begin) continue;
-          if (initial != null) {
-            out.add(new Row(earliest, initial.data));
-            initial = null;
-          }
-          out.add(new Row((int) (sample.t - start), sample.data));
+          if (initial != null && row.t > begin) out.add(new Row(earliest, initial.data));
+          initial = null;
+          out.add(new Row((int) (row.t - start), row.data));
         }
         if (initial != null) out.add(new Row(earliest, initial.data));
       }
@@ -317,70 +240,45 @@ final class PovTrack {
     }
   }
 
-  private static boolean legal(int ch, int len) {
-    return SCHEMA[ch].accepts(len);
-  }
-
   static int crc(byte[] data) {
-    CRC32 crc = new CRC32();
+    var crc = new CRC32();
     crc.update(data);
     return (int) crc.getValue();
   }
 
-  private static void writeInt(OutputStream out, int n) throws IOException {
-    ReplayCodec.writeUnsigned(out, Integer.toUnsignedLong(n));
-  }
+  private static final class Deltas extends BufferedOutputStream {
+    int cells;
 
-  private static int readInt(ReplayCodec.ByteSource bytes) throws IOException {
-    return (int) ReplayCodec.readUnsigned(bytes, 32);
-  }
+    Deltas(OutputStream block) { super(block, 2048); }
 
-  private static int bound(ReplayCodec.ByteSource in, int max) throws IOException {
-    int n = readInt(in);
-    if (n < 0 || n > max) throw new IOException("POV bound");
-    return n;
-  }
+    void integer(int n) throws IOException { ReplayCodec.writeUnsigned(this, Integer.toUnsignedLong(n)); }
 
-  private static int channel(int ch, List<Row> rows, int cells, OutputStream out,
-      ReplayCodec.ByteSource in) throws IOException {
-    boolean reading = in != null;
-    int count = reading ? bound(in, LIMITS[ch]) : rows.size(), time = 0;
-    if (!reading) writeInt(out, count);
-    int[] old = NONE;
-    for (int i = 0; i < count; i++) {
-      Row row = reading ? null : rows.get(i);
-      int now = reading ? time + bound(in, ReplayClip.LENGTH - time) : row.t;
-      int length = reading ? bound(in, WIDTHS[ch]) : row.v.length;
-      if ((cells += length) > MAX_CELLS || !legal(ch, length)
-          || now < time || now > ReplayClip.LENGTH) throw new IOException("POV sample bounds");
-      int[] value = reading ? Arrays.copyOf(old, length) : row.v;
-      if (reading) {
+    void channel(int id, List<Row> rows) throws IOException {
+      check(rows.size() <= LIMITS[id], "POV channel limit");
+      integer(rows.size());
+      int[] previous = NONE;
+      int time = 0;
+      for (Row row : rows) {
+        int[] value = row.v;
+        cells += value.length;
+        check(cells <= MAX_CELLS && accepts(id, value.length) && row.t >= time
+            && row.t <= ReplayClip.LENGTH, "POV sample bounds");
+        if (id >= SOUND) PovSchema.check(id, value, false);
+        integer(row.t - time);
+        integer(value.length);
         int next = 0;
-        for (int step; (step = bound(in, length - next)) != 0; ) {
-          next += step;
-          int n = readInt(in);
-          value[next - 1] += (n >>> 1) ^ -(n & 1);
-        }
-        PovSchema.validate(ch, value);
-        rows.add(new Row(now, value));
-      } else {
-        if (ch >= SOUND) PovSchema.validate(ch, value);
-        writeInt(out, now - time);
-        writeInt(out, length);
-        int next = 0;
-        for (int j = 0; j < length; j++) {
-          int diff = value[j] - (j < old.length ? old[j] : 0);
+        for (int j = 0; j < value.length; j++) {
+          int diff = value[j] - (j < previous.length ? previous[j] : 0);
           if (diff == 0) continue;
-          writeInt(out, 1 + j - next);
+          integer(1 + j - next);
           next = j + 1;
-          writeInt(out, (diff << 1) ^ (diff >> 31));
+          integer((diff << 1) ^ (diff >> 31));
         }
-        writeInt(out, 0);
+        integer(0);
+        previous = value;
+        time = row.t;
       }
-      time = now;
-      old = value;
     }
-    return cells;
   }
 
   private static List<Row> fitCounters(List<Row> rows, int budget) {
@@ -412,23 +310,14 @@ final class PovTrack {
 
   byte[] encode(byte[] base) throws IOException { return encodeWithin(base, MAX_FILE); }
 
-  byte[] encode(byte[] base, boolean withSound) throws IOException {
-    return encode(base, withSound, true, hasDetails(), MAX_FILE);
-  }
-
-  private static final class Block extends DeflaterOutputStream {
-    Block(OutputStream target) {
-      super(target);
-    }
-
-    int inputBytes() {
-      return def.getTotalIn();
-    }
+  private static final class Packed extends ByteArrayOutputStream {
+    void patch(int offset, int value) { ByteBuffer.wrap(buf).putInt(offset, value); }
+    byte[] prefix(int bytes) { return Arrays.copyOf(buf, bytes); }
   }
 
   private boolean hasDetails() {
     for (int ch = DRAG; ch < COUNT; ch++)
-      if (rows(ch).stream().anyMatch(row -> row.v.length != 0)) return true;
+      for (Row row : rows(ch)) if (row.v.length != 0) return true;
     return false;
   }
 
@@ -436,106 +325,140 @@ final class PovTrack {
     return encode(base, true, true, hasDetails(), Math.min(limit, MAX_FILE));
   }
 
-  byte[] encode(byte[] base, boolean withSound, boolean withPaths, boolean details) throws IOException {
-    return encode(base, withSound, withPaths, details, MAX_FILE);
-  }
-
-  private byte[] encode(byte[] base, boolean withSound, boolean withPaths, boolean details, int limit)
-      throws IOException {
-    withSound &= total(SOUND) != 0;
-    withPaths &= total(PROJECTILE) != 0;
-    int version = details ? 5 : withPaths ? 4 : withSound ? 3
-        : total(LAYOUT) > 0 ? 2 : total(MINIMAP) > 0 ? 1 : 0;
-    int channelCount = END_CHANNEL[version];
-    sizes = new int[blocks(version)];
-    headerBytes = 8 + sizes.length * 4;
-    ByteArrayOutputStream packed = new ByteArrayOutputStream();
-    DataOutputStream out = new DataOutputStream(packed);
-    out.writeInt(MAGIC + version);
+  private byte[] encode(byte[] base, boolean withSound, boolean withPaths, boolean details,
+      int limit) throws IOException {
+    int basic = total(LAYOUT) > 0 ? 2 : total(MINIMAP) > 0 ? 1 : 0;
+    int version = basic, last = details ? 5 : withPaths && total(PROJECTILE) > 0 ? 4
+        : withSound && total(SOUND) > 0 ? 3 : 2;
+    List<List<Row>> selected = new ArrayList<>(channels);
+    var packed = new Packed();
+    var out = new DataOutputStream(packed);
+    out.writeInt(MAGIC);
     out.writeInt(crc(base));
-    int cells = 0, rawBytes = 0;
-    List<Row> xp = rows(DROPS), buffs = rows(BUFFS);
-    for (int group = 0; group < sizes.length; group++) {
-      if (group == 3 || group == 4) {
-        boolean sound = group == 3;
-        int channel = sound ? SOUND : PROJECTILE;
-        if ((sound ? withSound : withPaths)
-            && (cells + total(channel) * WIDTHS[channel] > MAX_CELLS || total(channel) > LIMITS[channel]))
-          return encode(base, withSound && !sound, withPaths && sound, details, limit);
-      }
-      if (group == 5) {
-        int left = MAX_CELLS - cells, dropCells = 0, buffCells = 0;
-        for (int ch = DRAG; ch < COUNT; ch++) {
-          if (total(ch) > LIMITS[ch]) return encode(base, withSound, withPaths, false, limit);
-          for (Row r : rows(ch)) {
-            if (ch == DROPS) dropCells += r.v.length;
-            else if (ch == BUFFS) buffCells += r.v.length;
-            else if ((left -= r.v.length) < 0) return encode(base, withSound, withPaths, false, limit);
-          }
+    int rawBytes = 0, accepted = 0;
+    var zip = new Deflater();
+    try (var body = new DeflaterOutputStream(packed, zip)) {
+      var deltas = new Deltas(body);
+      for (int group = 0; group <= last; group++) {
+        boolean include = true;
+        if (group == 3 || group == 4) {
+          int ch = group == 3 ? SOUND : PROJECTILE;
+          include = (group == 3 ? withSound : withPaths) && total(ch) > 0
+              && total(ch) <= LIMITS[ch] && deltas.cells + total(ch) * WIDTHS[ch] <= MAX_CELLS;
+          if (!include) selected.set(ch, List.of());
         }
-        if (dropCells + buffCells > left) {
-          int dropShare = (int) ((long) left * dropCells / (dropCells + buffCells));
-          xp = fitCounters(xp, dropShare);
-          buffs = fitCounters(buffs, left - dropShare);
+        if (group == 5 && !fitDetails(selected, MAX_CELLS - deltas.cells)) break;
+        int start = packed.size();
+        out.writeInt(0);
+        zip.reset();
+        int end = END_CHANNEL[last == 2 ? basic : last];
+        for (int ch : GROUPS[group])
+          if (ch < end) deltas.channel(ch, selected.get(ch));
+        deltas.flush();
+        body.finish();
+        rawBytes += zip.getTotalIn();
+        if (rawBytes > MAX_RAW || packed.size() > limit) break;
+        packed.patch(start, packed.size() - start - 4);
+        if (group >= 2 && include) {
+          accepted = packed.size();
+          if (group > 2) version = group;
         }
       }
-      ByteArrayOutputStream body = new ByteArrayOutputStream();
-      try (Block z = new Block(body)) {
-        for (int ch = 0; ch < channelCount; ch++)
-          if (SCHEMA[ch].group == group) {
-            boolean disabled = ch == SOUND && !withSound || ch == PROJECTILE && !withPaths;
-            List<Row> samples = disabled ? List.of() : ch == DROPS ? xp : ch == BUFFS ? buffs : rows(ch);
-            cells = channel(ch, samples, cells, z, null);
-          }
-        rawBytes += z.inputBytes();
-      }
-      sizes[group] = body.size();
-      out.writeInt(sizes[group]);
-      body.writeTo(out);
-    }
-    bytes = packed.size();
-    if (bytes > limit || rawBytes > MAX_RAW) {
-      if (details) return encode(base, withSound, withPaths, false, limit);
-      if (withPaths) return encode(base, withSound, false, false, limit);
-      if (withSound) return encode(base, false, false, false, limit);
-      throw new IOException("POV limit");
-    }
-    return packed.toByteArray();
+    } finally { zip.end(); }
+    // Older versions omit the empty map/layout columns from the mandatory blocks.
+    if (version < 2 && last > 2) return encode(base, false, false, false, limit);
+    check(accepted > 0, "POV limit");
+    packed.patch(0, MAGIC + version);
+    return packed.prefix(accepted);
   }
 
-  static PovTrack decode(byte[] payload, byte[] base) throws IOException {
-    if (payload == null) return null;
-    if (payload.length > MAX_FILE || payload.length < 8) throw new IOException("POV size");
-    PovTrack tape = new PovTrack();
-    ByteBuffer input = ByteBuffer.wrap(payload);
-    int version = input.getInt() - MAGIC;
-    if (version < 0 || version >= END_CHANNEL.length || input.getInt() != crc(base))
-      throw new IOException("POV source mismatch");
-    int channelCount = END_CHANNEL[version];
-    tape.sizes = new int[blocks(version)];
-    tape.headerBytes = 8 + tape.sizes.length * 4;
-    int cells = 0, budget = MAX_RAW;
-    for (int group = 0; group < tape.sizes.length; group++) {
-      if (input.remaining() < 4) throw new IOException("POV block");
-      int size = tape.sizes[group] = input.getInt();
-      if (size < 1 || size > input.remaining()) throw new IOException("POV block");
-      ByteBuffer section = ReplayCodec.inflate(payload, input.position(), size, budget, false);
-      input.position(input.position() + size);
-      budget -= section.remaining();
-      ReplayCodec.ByteSource data = () -> section.hasRemaining() ? section.get() & 255 : -1;
-      for (int ch = 0; ch < channelCount; ch++)
-        if (SCHEMA[ch].group == group) cells = channel(ch, tape.rows(ch), cells, null, data);
-      if (section.hasRemaining()) throw new IOException("POV trailing section");
+  private boolean fitDetails(List<List<Row>> selected, int room) {
+    int drops = 0, buffs = 0;
+    for (int ch = DRAG; ch < COUNT; ch++) {
+      if (total(ch) > LIMITS[ch]) return false;
+      for (Row row : rows(ch)) {
+        if (ch == DROPS) drops += row.v.length;
+        else if (ch == BUFFS) buffs += row.v.length;
+        else if ((room -= row.v.length) < 0) return false;
+      }
     }
-    if (input.hasRemaining()) throw new IOException("POV trailing data");
-    tape.bytes = payload.length;
-    return tape;
+    if (drops + buffs > room) {
+      int share = (int) ((long) room * drops / (drops + buffs));
+      selected.set(DROPS, fitCounters(rows(DROPS), share));
+      selected.set(BUFFS, fitCounters(rows(BUFFS), room - share));
+    }
+    return true;
+  }
+
+  // One cursor consumes all groups. Verification retains at most one row at a
+  // time and cannot publish a partially valid track.
+  private static final class Input implements ReplayCodec.ByteSource {
+    ByteBuffer block;
+    int cells;
+    boolean camera;
+
+    @Override public int read() { return block.hasRemaining() ? block.get() & 255 : -1; }
+
+    int bound(int limit) throws IOException {
+      long value = ReplayCodec.readUnsigned(this, 32);
+      check(value >= 0 && value <= limit, "POV bound");
+      return (int) value;
+    }
+
+    void channel(int id, PovTrack target) throws IOException {
+      int count = bound(LIMITS[id]), time = 0;
+      var rows = target == null ? null : target.reserve(id, count);
+      int[] value = NONE;
+      for (int i = 0; i < count; i++) {
+        time += bound(ReplayClip.LENGTH - time);
+        int length = bound(WIDTHS[id]);
+        cells += length;
+        check(cells <= MAX_CELLS && accepts(id, length), "POV sample bounds");
+        if (rows != null || value.length != length) value = Arrays.copyOf(value, length);
+        int index = 0;
+        for (int step; (step = bound(length - index)) != 0; ) {
+          index += step;
+          int delta = (int) ReplayCodec.readUnsigned(this, 32);
+          value[index - 1] += (delta >>> 1) ^ -(delta & 1);
+        }
+        PovSchema.check(id, value, rows == null);
+        if (rows != null) rows.add(new Row(time, value));
+        if (id == CAM && length > 0) camera = true;
+      }
+    }
+  }
+
+  private static boolean read(byte[] payload, byte[] base, PovTrack target) throws IOException {
+    if (payload == null) return false;
+    check(payload.length >= 8 && payload.length <= MAX_FILE, "POV size");
+    var in = ByteBuffer.wrap(payload);
+    int version = in.getInt() - MAGIC;
+    check(version >= 0 && version < END_CHANNEL.length && in.getInt() == crc(base), "POV source mismatch");
+    int count = Math.max(3, version + 1), budget = MAX_RAW;
+    var input = new Input();
+    for (int group = 0; group < count; group++) {
+      check(in.remaining() >= 4, "POV block");
+      int size = in.getInt();
+      check(size >= 1 && size <= in.remaining(), "POV block");
+      input.block = ReplayCodec.inflate(payload, in.position(), size, budget, false);
+      in.position(in.position() + size);
+      budget -= input.block.remaining();
+      for (int id : GROUPS[group])
+        if (id < END_CHANNEL[version]) input.channel(id, target);
+      check(!input.block.hasRemaining(), "POV trailing section");
+    }
+    check(!in.hasRemaining(), "POV trailing data");
+    return input.camera;
   }
 
   static PovTrack playable(byte[] extra, byte[] base) throws IOException {
-    PovTrack tape = decode(extra, base);
-    if (tape == null || !tape.hasCamera()) throw new IOException("Missing replay camera");
-    return tape;
+    var track = new PovTrack();
+    check(read(extra, base, track), "Missing replay camera");
+    return track;
+  }
+
+  static void requirePublic(byte[] extra, byte[] base) throws IOException {
+    check(read(extra, base, null), "Missing replay camera");
   }
 
   static void attach(ReplayClip clip, RecentDeaths.Death entry) {
@@ -546,15 +469,4 @@ final class PovTrack {
       clip.pov = null;
     }
   }
-
-  String summary(int base) {
-    return String.format(
-        Locale.ROOT,
-        "Real View | %,d B -> %,d B (+%,d B, +%.1f%%)",
-        base,
-        base + bytes,
-        bytes,
-        bytes * 100.0 / base);
-  }
-
 }

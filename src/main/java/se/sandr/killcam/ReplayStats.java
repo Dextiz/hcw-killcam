@@ -7,18 +7,11 @@ import net.runelite.client.game.SpriteManager;
 import net.runelite.client.hiscore.HiscoreSkill;
 import net.runelite.client.hiscore.HiscoreSkillType;
 
+@lombok.RequiredArgsConstructor
 final class ReplayStats {
-  final int total, level, kc, rank;
+  final int total, level;
   final HiscoreSkill skill, boss;
-
-  ReplayStats(int total, int level, HiscoreSkill skill, HiscoreSkill boss, int kc, int rank) {
-    this.total = total;
-    this.level = level;
-    this.skill = skill;
-    this.boss = boss;
-    this.kc = kc;
-    this.rank = rank;
-  }
+  final int kc, rank;
 
   static ReplayStats capture(Client client) {
     HiscoreSkill best = null;
@@ -45,21 +38,17 @@ final class ReplayStats {
 
   RecordedProfile snapshot() {
     if (total <= 0 || total > 3000) return null;
-    int index = -1;
-    if (skill != null && level > 0 && level <= 99) {
-      for (int i = 0; i < ReplayLevels.COUNT; i++)
-        if (SkillTab.at(i).name().equals(skill.name())) index = i;
-    }
+    int index = skill != null && level > 0 && level <= 99 ? SkillTab.ORDER.indexOf(skill) : -1;
     boolean ranked = boss != null && boss.getType() == HiscoreSkillType.BOSS && kc > 0 && rank > 0;
     return new RecordedProfile(total, index, index < 0 ? 0 : level, ranked ? boss.name() : null,
         ranked ? kc : 0, ranked ? rank : 0);
   }
 
-  private static HiscoreSkill resolve(String name, HiscoreSkillType type) {
+  private static HiscoreSkill boss(String name) {
     if (name == null) return null;
     try {
       HiscoreSkill entry = HiscoreSkill.valueOf(name);
-      return entry.getType() == type ? entry : null;
+      return entry.getType() == HiscoreSkillType.BOSS ? entry : null;
     } catch (IllegalArgumentException unknown) {
       return null;
     }
@@ -68,8 +57,8 @@ final class ReplayStats {
   static ReplayStats forClip(ReplayClip clip) {
     RecordedProfile p = clip.profile;
     if (p != null) {
-      HiscoreSkill skill = p.skill < 0 ? null : resolve(SkillTab.at(p.skill).name(), HiscoreSkillType.SKILL);
-      HiscoreSkill boss = resolve(p.boss, HiscoreSkillType.BOSS);
+      HiscoreSkill skill = p.skill < 0 ? null : SkillTab.ORDER.get(p.skill);
+      HiscoreSkill boss = boss(p.boss);
       return new ReplayStats(p.total, skill == null ? 0 : p.level, skill, boss,
           boss == null ? 0 : p.kc, boss == null ? 0 : p.rank);
     }
@@ -79,7 +68,7 @@ final class ReplayStats {
       int best = 0;
       for (int i = 1; i < ReplayLevels.COUNT; i++) if (state.base(i) > state.base(best)) best = i;
       return new ReplayStats(state.total, state.base(best),
-          resolve(SkillTab.at(best).name(), HiscoreSkillType.SKILL), null, 0, 0);
+          SkillTab.ORDER.get(best), null, 0, 0);
     }
     return clip.pkVictim == null && clip.archiveTotalLevel > 0
         ? new ReplayStats(clip.archiveTotalLevel, 0, null, null, 0, 0) : null;

@@ -1,34 +1,33 @@
 package se.sandr.killcam;
 
 import static se.sandr.killcam.PovProjectiles.*;
-import java.util.ArrayList;
-import java.util.IdentityHashMap;
-import java.util.List;
-import java.util.Map;
+import static net.runelite.api.gameval.SpotanimID.*;
+import java.util.*;
+import lombok.RequiredArgsConstructor;
 import net.runelite.api.*;
 import net.runelite.api.coords.LocalPoint;
 import net.runelite.api.coords.WorldPoint;
+import net.runelite.api.gameval.SpotanimID;
 import se.sandr.killcam.KillCamRuntime.ShotData;
 import se.sandr.killcam.ReplayCrowd.Shot;
+import static java.lang.Math.*;
 
+@RequiredArgsConstructor(access = lombok.AccessLevel.PACKAGE)
 final class ProjectileCapture {
-  private static final int NONE = Integer.MIN_VALUE;
-  private static final int FALLBACK_LIMIT = 32, RETRY_LIMIT = 4;
+  private static boolean spell(int id, int first, int last) {
+    return id >= first && id <= last && (id - first) % 3 == 0;
+  }
+
+  private static final int NONE = Integer.MIN_VALUE, FALLBACK_LIMIT = 32, RETRY_LIMIT = 4;
   interface Listener { void record(ShotData shot, Shot crowd, NPC opponent); }
   private final ReplayCrowdCapture crowd;
   private final Listener listener;
-  private final Map<Projectile, Entry> entries = new IdentityHashMap<>();
+  private final IdentityHashMap<Projectile, Entry> entries = new IdentityHashMap<>();
   private int retryCount, measuredCount, key, last = NONE;
   private int scanCycle = NONE, scanLimit;
-  private List<Projectile> scan;
+  private final List<Projectile> scan = new ArrayList<>();
+  private boolean available;
   private final int[] point = new int[8];
-
-  ProjectileCapture(ReplayCrowdCapture crowd, Listener listener) {
-    this.crowd = crowd;
-    this.listener = listener;
-  }
-
-  ProjectileCapture() { this(new ReplayCrowdCapture(), (a, b, c) -> {}); }
 
   private static final class Entry {
     int recordedEnd = NONE;
@@ -56,13 +55,32 @@ final class ProjectileCapture {
       to = projectile.getTargetPoint();
     }
 
+    boolean startsAt(Actor actor) {
+      return from != null && (from.equals(actor.getWorldLocation()) || from.equals(KillCamRuntime.renderedTile(actor)));
+    }
+
+    Actor opponent(Player player) { return source == player ? target : target == player ? source : null; }
+
+    boolean zulrah() {
+      return effect == SpotanimID.SNAKEBOSS_ORB || effect == SpotanimID.SNAKEBOSS_DOUBLE_ORB
+          || effect == SpotanimID.SNAKEBOSS_FIREBALL || effect == SpotanimID.SNAKEBOSS_EGG;
+    }
+
+    boolean waitForTarget(Player player) {
+      return source == player && target == null && cycle <= start && start - cycle <= 250
+          && end > start + 1 && (spell(effect - 1, WINDBOLT_CASTING, EARTHBLAST_CASTING)
+              || spell(effect - 1, FIREWAVE_CASTING, EARTHWAVE_CASTING));
+    }
+
     int delay() { return (start - cycle) * CYCLE; }
     int duration() { return (end - start) * CYCLE; }
-    boolean valid() { return duration() > 0 && duration() <= 5000 && Math.abs(delay()) <= 5000; }
+    boolean valid() {
+      return end - start > 0 && end - start <= 5000 / CYCLE
+          && start - cycle >= -5000 / CYCLE && start - cycle <= 5000 / CYCLE;
+    }
   }
 
   synchronized int pending() { return retryCount; }
-  synchronized int recorded() { return (int) entries.values().stream().filter(e -> e.recordedEnd != NONE).count(); }
   private boolean recorded(Projectile p) {
     Entry e = entries.get(p);
     return e != null && e.recordedEnd != NONE;
@@ -71,42 +89,42 @@ final class ProjectileCapture {
 
   synchronized void reset() {
     entries.clear();
-    retryCount = measuredCount = 0;
-    last = NONE;
-    beginTick();
+    retryCount = 0;
+    suspend();
   }
 
   synchronized void suspend() {
-    for (Entry e : entries.values()) e.key = 0;
+    entries.values().removeIf(e -> { e.key = 0; return e.idle(); });
     measuredCount = 0;
-    entries.values().removeIf(Entry::idle);
     last = NONE;
     beginTick();
   }
 
   synchronized void retire(int cycle) {
-    for (Entry e : entries.values()) if (e.recordedEnd < cycle) e.recordedEnd = NONE;
-    entries.values().removeIf(Entry::idle);
+    entries.values().removeIf(e -> {
+      if (e.recordedEnd < cycle) e.recordedEnd = NONE;
+      return e.idle();
+    });
   }
 
   synchronized void beginTick() {
     scanCycle = NONE;
-    scan = null;
+    scan.clear();
   }
 
   private List<Projectile> scan(Client client, int cycle, int limit) {
-    if (scanCycle == cycle && scanLimit >= limit) return scan;
-    var shots = client.getProjectiles();
-    scanCycle = cycle;
-    scanLimit = limit;
-    scan = null;
-    if (shots == null) return null;
-    scan = new ArrayList<>(limit);
-    for (Projectile p : shots) {
-      if (scan.size() == limit) break;
-      scan.add(p);
+    if (scanCycle != cycle || scanLimit < limit) {
+      var shots = client.getProjectiles();
+      scanCycle = cycle;
+      scanLimit = limit;
+      scan.clear();
+      available = shots != null;
+      if (available) for (Projectile p : shots) {
+        if (scan.size() == limit) break;
+        scan.add(p);
+      }
     }
-    return scan;
+    return available ? scan : null;
   }
 
   synchronized void fallback(Client client, Player player, boolean zulrah) {
@@ -119,26 +137,24 @@ final class ProjectileCapture {
       if (p == null || recorded(p)) continue;
       Launch flight = new Launch(p, cycle);
       if (flight.end <= cycle) continue;
-      if (zulrah && ReplayCrowdCapture.zulrahEffect(flight.effect) || flight.source == player
+      if (zulrah && flight.zulrah() || flight.source == player
           || target != null && flight.target == target && flight.source == null) capture(flight, player);
     }
   }
 
   synchronized void retry(Player player, int cycle) {
     if (retryCount == 0) return;
-    List<Launch> ready = new ArrayList<>(RETRY_LIMIT);
+    var ready = new ArrayList<Launch>(retryCount);
     for (var item : entries.entrySet()) {
       Entry e = item.getValue();
       if (e.retry == null) continue;
       Projectile p = item.getKey();
-      if (player == null || e.retry != player || e.recordedEnd != NONE || p.getEndCycle() <= cycle) {
-        e.retry = null;
-        retryCount--;
-      } else if (cycle > p.getStartCycle()) {
-        e.retry = null;
-        retryCount--;
+      if (e.retry == player && e.recordedEnd == NONE && p.getEndCycle() > cycle) {
+        if (cycle <= p.getStartCycle()) continue;
         ready.add(new Launch(p, cycle));
       }
+      e.retry = null;
+      retryCount--;
     }
     entries.values().removeIf(Entry::idle);
     for (Launch flight : ready) capture(flight, player);
@@ -152,45 +168,36 @@ final class ProjectileCapture {
     flight.source = crowd.shooter(flight, player);
     Projectile p = flight.projectile;
     Entry e = entries.get(p);
-    if (flight.source == player && flight.target == null && flight.cycle <= flight.start
-        && flight.start - flight.cycle <= 250 && flight.end > flight.start + 1
-        && ReplayCasts.boltBlastOrWave(flight.effect - 1)
-        && (retryCount < RETRY_LIMIT || e != null && e.retry != null)) {
+    if (flight.waitForTarget(player) && (retryCount < RETRY_LIMIT || e != null && e.retry != null)) {
       e = entry(p);
       if (e.retry == null) retryCount++;
       e.retry = player;
       return;
     }
-    ShotData shot = primary(flight, player, null);
-    Shot crowded = null;
-    if (shot == null) {
-      crowded = crowd.shot(flight, player);
-      if (flight.source == null && crowded != null && crowded.npcShot)
-        shot = primary(flight, player, crowded);
-    }
+    Actor opponent = flight.opponent(player);
+    Shot crowded = opponent instanceof NPC ? null : crowd.shot(flight, player);
+    ShotData shot = primary(flight, player, crowded);
+    if (shot == null && opponent instanceof NPC) crowded = crowd.shot(flight, player);
     if (shot == null && (crowded == null || !crowded.npcShot && flight.source == null
-        && (ReplayCrowdCapture.zulrahEffect(flight.effect) || flight.target != null && flight.target != player))) return;
+        && (flight.zulrah() || flight.target != null && flight.target != player))) return;
     entry(p).recordedEnd = flight.end;
-    if (shot == null && !crowd.acceptShot(flight.cycle)) return;
-    Actor npc = shot == null ? null : shot.outgoing ? flight.target : flight.source;
-    listener.record(shot, shot == null ? crowded : null, npc instanceof NPC ? (NPC) npc : null);
+    if (shot != null) listener.record(shot, null, opponent instanceof NPC ? (NPC) opponent : null);
+    else if (crowd.acceptShot(flight.cycle)) listener.record(null, crowded, null);
   }
 
   static ShotData primary(Launch flight, Player player, Shot observed) {
-    boolean outgoing = flight.source == player;
-    Actor otherActor = outgoing ? flight.target : flight.source;
-    if (!outgoing && flight.target != player) return null;
+    Actor opponent = flight.opponent(player);
     WorldPoint other;
-    if (otherActor instanceof NPC) other = KillCamRuntime.renderedTile(otherActor);
-    else if (!outgoing && otherActor == null && observed != null && observed.npcShot) other = flight.from;
+    if (opponent instanceof NPC) other = KillCamRuntime.renderedTile(opponent);
+    else if (flight.source == null && flight.target == player && observed != null && observed.npcShot) other = flight.from;
     else return null;
-    WorldPoint pos = KillCamRuntime.renderedTile(player);
+    var pos = KillCamRuntime.renderedTile(player);
     if (pos.distanceTo(other) > 24 || !flight.valid()) return null;
     ShotData shot = new ShotData();
     shot.id = flight.effect;
     shot.dx = other.getX() - pos.getX();
     shot.dy = other.getY() - pos.getY();
-    shot.outgoing = outgoing;
+    shot.outgoing = flight.source == player;
     shot.delay = flight.delay();
     shot.duration = flight.duration();
     return shot;
@@ -198,7 +205,8 @@ final class ProjectileCapture {
 
   synchronized void tick(Client client, PovTrack.Buffer buffer, long t, Player player, LocalPoint pos, int floor) {
     try {
-      if (player.getWorldView() == null || !player.getWorldView().isTopLevel()) { suspend(); return; }
+      var view = player.getWorldView();
+      if (view == null || !view.isTopLevel()) { suspend(); return; }
       int cycle = client.getGameCycle();
       observe(scan(client, cycle, MAX_ACTIVE), cycle, player.getWorldLocation().getPlane(),
           pos.getX(), pos.getY(), floor, t, buffer);
@@ -213,11 +221,13 @@ final class ProjectileCapture {
     if (cycle < last || shots == null) suspend();
     last = cycle;
     if (shots == null) return;
-    for (Entry e : entries.values()) if (e.key != 0 && (cycle > e.measuredEnd || cycle - e.seen > 2)) {
-      e.key = 0;
-      measuredCount--;
-    }
-    entries.values().removeIf(Entry::idle);
+    entries.values().removeIf(e -> {
+      if (e.key != 0 && (cycle > e.measuredEnd || cycle - e.seen > 2)) {
+        e.key = 0;
+        measuredCount--;
+      }
+      return e.idle();
+    });
     int scanned = 0;
     for (Projectile p : shots) {
       if (++scanned > MAX_ACTIVE) break;
@@ -227,19 +237,20 @@ final class ProjectileCapture {
           || p.getSourceLevel() != plane || p.getTargetLevel() != plane) continue;
       int effect = p.getId();
       Entry h = entries.get(p);
-      if (h != null && h.key != 0 && (h.start != start || h.effect != effect)) {
-        h.key = 0;
-        measuredCount--;
-        if (h.idle()) entries.remove(p);
-      }
       if (h != null && h.key != 0) {
-        h.measuredEnd = start + duration;
-        h.seen = cycle;
-        if (cycle - h.sampled < 2 && age < duration - 1) continue;
+        if (h.start == start && h.effect == effect) {
+          h.measuredEnd = start + duration;
+          h.seen = cycle;
+          if (cycle - h.sampled < 2 && age < duration - 1) continue;
+        } else {
+          h.key = 0;
+          measuredCount--;
+          if (h.idle()) entries.remove(p);
+        }
       }
       double px = p.getX(), py = p.getY(), dz = floor - p.getZ();
-      if (!Double.isFinite(px + py + dz) || px == 0 && py == 0 || Math.abs(px - x) > RANGE
-          || Math.abs(py - y) > RANGE || Math.abs(dz) > 4096 || effect < 0 || effect > 65535) continue;
+      if (!Double.isFinite(px + py + dz) || px == 0 && py == 0 || abs(px - x) > RANGE
+          || abs(py - y) > RANGE || abs(dz) > 4096 || effect < 0 || effect > 65535) continue;
       if (h == null || h.key == 0) {
         if (measuredCount >= MAX_ACTIVE) continue;
         h = entry(p);
@@ -254,9 +265,9 @@ final class ProjectileCapture {
       point[EFFECT] = effect;
       point[AGE] = age;
       point[LIFE] = duration;
-      point[X] = (int) Math.round(px - x);
-      point[Y] = (int) Math.round(py - y);
-      point[Z] = (int) Math.round(dz);
+      point[X] = (int) round(px - x);
+      point[Y] = (int) round(py - y);
+      point[Z] = (int) round(dz);
       point[YAW] = p.getOrientation() & 2047;
       buffer.put(PovTrack.PROJECTILE, t, point);
     }

@@ -1,0 +1,14 @@
+Play / pause     > or II
+Seek     drag the timeline
+Volume     drag or scroll
+Mute     click speaker
+Inspect     right-click actor or loot
+Move     Alt + drag
+Reset position     Alt + right-click
+Resize     drag lower-right
+3D camera     drag to turn
+Pan     Shift + drag
+Zoom     mouse wheel
+Reset 3D     double middle-click
+Profile     click HC Kill Cam
+Collapse     - or + by the name

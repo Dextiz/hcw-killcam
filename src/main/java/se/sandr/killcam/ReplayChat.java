@@ -1,8 +1,6 @@
 package se.sandr.killcam;
 
-import java.util.ArrayDeque;
-import java.util.Deque;
-import java.util.UUID;
+import java.util.*;
 import java.util.regex.Pattern;
 import net.runelite.api.ChatMessageType;
 import net.runelite.api.Client;
@@ -22,15 +20,12 @@ final class ReplayChat {
     final String player;
     final MessageNode node;
     final int nodeId;
-    String message;
-    String plain;
-    String announcement;
+    String message, plain, announcement;
     long broadcast, created;
     UUID id;
     long received, expires;
     int kind = ReplayDetails.HCW;
-    String pkKiller;
-    String suffix = "";
+    String pkKiller, suffix = "";
 
     Row(String player, MessageNode node, String message) {
       this.player = player;
@@ -40,9 +35,7 @@ final class ReplayChat {
       this.plain = DeathBroadcast.plain(message);
     }
 
-    boolean present() {
-      return node.getId() == nodeId && message.equals(node.getValue());
-    }
+    boolean present() { return node.getId() == nodeId && message.equals(node.getValue()); }
 
     void update(Client client, String replacement) {
       if (message.equals(replacement) || !present()) return;
@@ -71,7 +64,7 @@ final class ReplayChat {
   private Row add(Client client, String player, String message) {
     MessageNode node = client.addChatMessage(ChatMessageType.GAMEMESSAGE, "", message, null, false);
     if (node == null) return null;
-    Row row = new Row(player, node, message);
+    var row = new Row(player, node, message);
     if (rows.size() >= CAP) rows.removeFirst();
     rows.addLast(row);
     return row;

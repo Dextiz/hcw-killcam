@@ -2,18 +2,14 @@ package se.sandr.killcam;
 
 import com.google.gson.Gson;
 import java.io.Reader;
-import java.util.Arrays;
-import java.util.EnumMap;
-import java.util.Map;
+import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import javax.inject.Inject;
 import net.runelite.client.hiscore.HiscoreSkill;
 import net.runelite.client.hiscore.HiscoreSkillType;
-import okhttp3.HttpUrl;
-import okhttp3.OkHttpClient;
-import okhttp3.Request;
+import okhttp3.*;
 
 final class ReplayHiscores {
   private static final HttpUrl ENDPOINT = HttpUrl.get("https://hcw.sandr.se/api/killcam/hiscores");
@@ -49,41 +45,37 @@ final class ReplayHiscores {
   private ReplayStats read(Reader json) {
     Rows response = gson.fromJson(json, Rows.class);
     if (response == null || response.skills == null || response.activities == null) return null;
-    Map<HiscoreSkill, Row> entries = new EnumMap<>(HiscoreSkill.class);
-    for (Row row : response.skills) {
-      HiscoreSkill skill = SKILLS.get(row.name);
-      if (skill != null && skill.getType() != HiscoreSkillType.BOSS) entries.put(skill, row);
+    var entries = new EnumMap<HiscoreSkill, Row>(HiscoreSkill.class);
+    for (var row : response.skills) {
+      var key = SKILLS.get(row.name);
+      if (key != null && key.getType() != HiscoreSkillType.BOSS) entries.put(key, row);
     }
-    for (Row row : response.activities) {
-      HiscoreSkill skill = SKILLS.get(row.name);
-      if (skill != null && skill.getType() == HiscoreSkillType.BOSS && row.score > 0 && row.score <= Integer.MAX_VALUE)
-        entries.put(skill, row);
+    for (var row : response.activities) {
+      var key = SKILLS.get(row.name);
+      if (key != null && key.getType() == HiscoreSkillType.BOSS && row.score > 0 && row.score <= Integer.MAX_VALUE)
+        entries.put(key, row);
     }
-    Row overall = entries.get(HiscoreSkill.OVERALL), highest = null, best = null;
+
+    Row highest = EMPTY, best = EMPTY;
     HiscoreSkill skill = null, boss = null;
-    for (var entry : entries.entrySet()) {
-      Row row = entry.getValue();
-      switch (entry.getKey().getType()) {
-        case SKILL:
-          if (row.level > 0 && (highest == null || row.level > highest.level
-              || row.level == highest.level && row.xp > highest.xp)) {
-            skill = entry.getKey();
-            highest = row;
-          }
-          break;
-        case BOSS:
-          if (row.rank > 0 && (best == null || row.score > best.score || row.score == best.score && row.rank < best.rank)) {
-            boss = entry.getKey();
-            best = row;
-          }
-          break;
-        default:
-          break;
+    for (var key : entries.keySet()) {
+      var row = entries.get(key);
+      if (key.getType() == HiscoreSkillType.SKILL && row.level > 0
+          && (row.level > highest.level || row.level == highest.level && row.xp > highest.xp)) {
+        skill = key;
+        highest = row;
+      }
+      if (key.getType() == HiscoreSkillType.BOSS && row.rank > 0
+          && (row.score > best.score || row.score == best.score && row.rank < best.rank)) {
+        boss = key;
+        best = row;
       }
     }
-    return new ReplayStats(overall == null ? 0 : overall.level, highest == null ? 0 : highest.level,
-        skill, boss, best == null ? 0 : (int) best.score, best == null ? 0 : best.rank);
+    return new ReplayStats(entries.getOrDefault(HiscoreSkill.OVERALL, EMPTY).level, highest.level,
+        skill, boss, (int) best.score, best.rank);
   }
+
+  private static final Row EMPTY = new Row();
 
   private static final class Rows {
     Row[] skills, activities;

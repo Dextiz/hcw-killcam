@@ -2,7 +2,7 @@ package se.sandr.killcam;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
+import static java.nio.charset.StandardCharsets.US_ASCII;
 import lombok.AllArgsConstructor;
 
 @AllArgsConstructor
@@ -21,26 +21,23 @@ final class RecordedProfile {
   byte[] encode() throws IOException {
     validate();
     int length = boss == null ? 0 : boss.length();
-    ByteBuffer out = ByteBuffer.allocate(5 + (length == 0 ? 0 : length + 8));
+    var out = ByteBuffer.allocate(length == 0 ? 5 : 13 + length);
     out.putShort((short)total).put((byte)skill).put((byte)level).put((byte)length);
-    if (boss != null) out.put(boss.getBytes(StandardCharsets.US_ASCII)).putInt(kc).putInt(rank);
+    if (boss != null) out.put(boss.getBytes(US_ASCII)).putInt(kc).putInt(rank);
     return out.array();
   }
 
   static RecordedProfile read(ByteBuffer input) throws IOException {
-    if (input.remaining() < 5) throw new IOException("Short event profile");
+    ReplayCodec.check(input.remaining() >= 5, "Short event profile");
     int total = input.getShort() & 65535, skill = input.get(), level = input.get(), length = input.get() & 255;
-    String boss = null;
-    int kc = 0, rank = 0;
-    if (length != 0) {
-      if (length > 64 || input.remaining() < length + 8) throw new IOException("Bad boss entry");
+    RecordedProfile profile;
+    if (length == 0) profile = new RecordedProfile(total, skill, level, null, 0, 0);
+    else {
+      ReplayCodec.check(length <= 64 && input.remaining() >= length + 8, "Bad boss entry");
       byte[] name = new byte[length];
       input.get(name);
-      boss = new String(name, StandardCharsets.US_ASCII);
-      kc = input.getInt();
-      rank = input.getInt();
+      profile = new RecordedProfile(total, skill, level, new String(name, US_ASCII), input.getInt(), input.getInt());
     }
-    RecordedProfile profile = new RecordedProfile(total, skill, level, boss, kc, rank);
     profile.validate();
     return profile;
   }

@@ -1,1408 +1,749 @@
 package se.sandr.killcam;
 
 import java.awt.*;
-import static java.awt.event.MouseEvent.*;
-import static java.lang.Math.*;
-import java.awt.event.KeyEvent;
-import java.awt.event.MouseEvent;
-import java.awt.event.MouseWheelEvent;
+import java.awt.event.*;
 import java.awt.image.BufferedImage;
-import java.lang.ref.SoftReference;
+import java.awt.image.DataBufferInt;
 import java.nio.ByteBuffer;
-import java.util.UUID;
-import java.util.function.Consumer;
-import java.util.function.IntConsumer;
-import java.util.function.LongSupplier;
-import java.util.function.Supplier;
+import java.util.*;
+import java.util.List;
+import java.util.function.*;
 import net.runelite.api.Client;
-import net.runelite.client.game.ItemManager;
-import net.runelite.client.game.SpriteManager;
+import net.runelite.client.game.*;
 import net.runelite.client.input.KeyListener;
 import net.runelite.client.input.MouseListener;
 import net.runelite.client.input.MouseWheelListener;
-import net.runelite.client.ui.FontManager;
 import net.runelite.client.ui.overlay.Overlay;
 import net.runelite.client.ui.overlay.OverlayLayer;
 import net.runelite.client.ui.overlay.OverlayPosition;
 import se.sandr.killcam.KillCamConfig.ReplayStyle;
+import static java.lang.Math.*;
+import static java.awt.RenderingHints.*;
+import static java.awt.event.MouseEvent.*;
+import static se.sandr.killcam.KillCamConfig.ReplayStyle.*;
+import static se.sandr.killcam.PovPaint.*;
+import static se.sandr.killcam.ReplayProfileCard.*;
+import static se.sandr.killcam.ReplayWindow.Action.*;
 
 final class ReplayWindow extends Overlay implements KeyListener, MouseListener, MouseWheelListener {
   static final int WIDTH = 708, HEIGHT = 408;
-  private static final int AUTO_AREA = 20;
-  private static final long OPEN_CRT_MS = 420;
-  private static final int GRIP_SIZE = 16;
-  static final int MIN_DRAG_WIDTH = 144;
-  private static final String TITLE = KillCamPlugin.REPLAY_TITLE;
-  private static final Font TITLE_FONT = FontManager.getRunescapeBoldFont().deriveFont(24f);
+  private static final int TOP = 28, BAR = 30, PAD = 7;
+  private static final Font TITLE = BOLD.deriveFont(24f);
 
-  interface Controls {
-    void send(int id, char op, int a, int b);
+  interface Controls { void send(int scene, char operation, int a, int b); }
+
+  enum Action {
+    REAL(ReplayPlayback.REAL_VIEW), FREE(ReplayPlayback.REPLAY_3D), PK(ReplayPlayback.PK_CAM),
+    DEATH(ReplayPlayback.DEATH_CAM), SPLIT(ReplayPlayback.SPLIT_SCREEN),
+    INFO, HELP, CLOSE, PLAY, SEEK, MUTE, VOLUME, RESIZE, CAMERA, NOTICE, MOVE, RESET, TAB, INSPECT, BLOCK;
+
+    final int view;
+    Action() { this(0); }
+    Action(int view) { this.view = view; }
   }
 
-  private ReplayCamera camera;
-  synchronized boolean pointerOverReplay() {
-    return open && pointer != null && (bounds.contains(pointer) || guideBounds.contains(pointer)
-        || paintedInspection.contains(pointer));
-  }
+  private static final class Frame {
+    BufferedImage image, minimap;
+    ReplayTargets targets;
+    int time, flags, hp, maximum;
+    long clock;
+    boolean fresh;
 
-  @Override public synchronized void keyPressed(KeyEvent event) {
-    if (camera != null && event.getKeyCode() == KeyEvent.VK_ALT && !event.isAltGraphDown()) camera.alt(true);
-  }
-
-  @Override public synchronized void keyReleased(KeyEvent event) {
-    if (camera != null && event.getKeyCode() == KeyEvent.VK_ALT) camera.alt(false);
-  }
-
-  @Override public void keyTyped(KeyEvent event) {}
-
-  @Override public synchronized void focusLost() {
-    cancelVolume();
-    if (camera != null) camera.cancelPositioning();
-    if (moved && (action == Action.MOVE || action == Action.RESIZE)) {
-      replayLocation = dragLocation;
-      replayArea = dragArea;
+    void copy(ReplayRaster source, ByteBuffer header, long version) {
+      int w = source.width, h = source.height;
+      if (image == null || image.getWidth() != w || image.getHeight() != h)
+        image = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
+      int[] pixels = ((DataBufferInt) image.getRaster().getDataBuffer()).getData();
+      System.arraycopy(source.rgb, 0, pixels, 0, w * h);
+      ReplayTargets spare = targets;
+      if (spare == null || spare.pixels.length < source.rgb.length) spare = new ReplayTargets(source.rgb.length);
+      targets = source.targets;
+      source.targets = spare;
+      flags = header.get(4);
+      time = header.getShort(6) & 65535;
+      minimap = source.minimap;
+      hp = header.getShort(8);
+      maximum = header.getShort(10);
+      clock = version;
+      fresh = true;
     }
-    if (pressedButton != NOBUTTON) blockedButtons |= 1 << pressedButton;
-    pressedButton = clickedButton = NOBUTTON;
-    action = clickedAction = null;
-    pointer = null;
-    dismissInspection();
   }
 
-  synchronized void camera(ReplayCamera value, boolean enabled) {
-    camera = value;
-    camera.enabled(enabled);
-  }
-  synchronized void restoreCameraLocation(Point location) {
-    if (camera != null) camera.restore(location);
-  }
-
-  private enum Action {
-    NOTICE, CAMERA, PLAY, SEEK, MUTE, VOLUME, HELP, CLOSE, MOVE, RESET, RESIZE, PROFILE, INVENTORY, EQUIPMENT, STATS,
-    INSPECT, BLOCK, REAL_VIEW, PK_CAM, DEATH_CAM, REPLAY_3D, SPLIT_SCREEN;
-
-    boolean gesture() { return this == MOVE || this == RESET || this == RESIZE || this == SEEK || this == VOLUME; }
-    boolean view() { return this == REAL_VIEW || this == PK_CAM || this == DEATH_CAM || this == REPLAY_3D || this == SPLIT_SCREEN; }
-  }
-  private static final Action[] ITEM_TABS = {Action.INVENTORY, Action.EQUIPMENT, Action.STATS};
   static final class Track {
     final ReplayClip clip;
-    final String title;
-    final ReplayProfileCard profile;
-    final ReplayItemPanel items;
-    final PovHud pov;
-    private boolean viewed;
+    final ReplayProfileCard card;
+    final PovHud hud;
+    final boolean pk;
+    final Rectangle panel = new Rectangle(), world = new Rectangle();
+    Frame front = new Frame(), back = new Frame();
+    boolean viewed;
 
     Track(ReplayClip clip, ReplayStyle style) {
       this.clip = clip;
-      title = clip.kind != ReplayDetails.HCW ? TITLE + " · " + ReplayDetails.label(clip.kind)
-          : clip.pkVictim == null ? TITLE : TITLE + " · PK";
-      String name = clip.name.replace('\u00a0', ' ').strip();
-      profile = new ReplayProfileCard(name.isEmpty() ? "Player" : name, clip.stats, LocalBankValue.label(clip.bank));
-      items = new ReplayItemPanel(clip);
-      pov = clip.hasRealView() ? new PovHud(clip.pov, clip.levels, profile.name) : null;
-      if (pov != null) {
-        pov.roster(clip);
-        profile.minimized = style != ReplayStyle.REPLAY_3D_ONLY;
-      }
+      pk = clip.pkVictim != null;
+      card = new ReplayProfileCard(clip);
+      hud = clip.hasRealView() ? new PovHud(card) : null;
+      card.open = hud == null || style == REPLAY_3D_ONLY;
     }
 
-    ReplayEffects.Timeline sounds(int time) {
-      return clip.pov == null || clip.pov.total(PovTrack.SOUND) == 0 ? null
-          : new ReplayEffects.Timeline(clip, time);
+    void flip() {
+      Frame previous = front;
+      front = back;
+      back = previous;
+      world.setSize(0, 0);
+    }
+
+    boolean recorded() { return hud != null && (front.flags & 4) != 0; }
+
+    List<String> inspect(Point mouse) {
+      if (!world.contains(mouse) || recorded() && hud.covers(mouse.x - panel.x, mouse.y - panel.y, front.time))
+        return List.of();
+      return front.targets.inspect(mouse, world, front.image.getWidth(), front.image.getHeight(), clip, front.time);
     }
   }
 
-  private Track primary, alternate, track;
-  private Consumer<UUID> onViewed;
-  private volatile ReplayStyle replayStyle = ReplayStyle.BOTH;
-  private boolean showingPov;
-  private int renderedTime, presentedTime;
-  private long audioCommand, renderedCommand;
-  private boolean presentedPov;
-
-  private final Supplier<Dimension> canvasSize;
-  private final Controls controls;
+  private final Supplier<Dimension> size;
   private final Consumer<Point> saveLocation;
   private final IntConsumer saveArea;
-  private final LongSupplier animationClock;
-  private BufferedImage openingImage, crtNoise;
-  private int crtNoisePhase;
-  private long openingStart = Long.MIN_VALUE;
-  private boolean opening;
-  private final Rectangle canvas = new Rectangle();
-  private final Rectangle bounds = new Rectangle();
-  private final Rectangle guideBounds = new Rectangle();
-  private ReplayHelp guide;
-  private Frame displayed, spare, pending, companionSpare;
-  private SoftReference<SplitBuffers> parkedSplit;
-  private final Rectangle titleArea = new Rectangle();
-  private ReplayMenu inspection;
-  private ReplayMenuFont menuFont;
-  private ReplayTargets paintedTargets, companionTargets;
-  private final Rectangle inspectBounds = new Rectangle();
-  private final Rectangle paintedInspection = new Rectangle();
-  private boolean unpainted;
+  private final Controls commands;
+  private Consumer<UUID> viewed;
+  private IntConsumer saveVolume;
+  private volatile int renderWidth, volume = 100;
+  private volatile ReplayStyle style = BOTH;
   private volatile ReplayEffects.Timeline effects;
-  ReplayEffects.Timeline effects() { return effects; }
-  private volatile int replayVolume = 100;
-  private int audibleVolume = 100, savedVolume = 100;
-  private IntConsumer saveVolume = level -> {};
+  private ReplayCamera camera;
+  private Track primary, alternate, focus, second, queued, pending;
+  private int scene, start, end, time, audible = 100;
+  private boolean closed, playing, fixed;
+  private long clock, opened;
+  private double area;
+  private Point location;
 
-  int replayVolume() { return replayVolume; }
-  synchronized void onVolume(IntConsumer save) { saveVolume = save; }
-
-  synchronized void setReplayVolume(boolean enabled, int level) {
-    cancelVolume();
-    audibleVolume = max(1, min(100, level));
-    replayVolume = savedVolume = enabled ? audibleVolume : 0;
-  }
-
-  private void cancelVolume() {
-    if (action == Action.VOLUME || action == Action.MUTE) action = Action.BLOCK;
-    replayVolume = savedVolume;
-  }
-
-  private void volume(int level) {
-    replayVolume = max(0, min(100, level));
-    if (replayVolume == savedVolume) return;
-    savedVolume = replayVolume;
-    if (savedVolume > 0) audibleVolume = savedVolume;
-    saveVolume.accept(savedVolume);
-  }
-
-  private int inspectX, inspectY, inspectStart;
-
-  private Layout layout;
-  private Point replayLocation, dragLocation, pointer, anchor, lastPointer;
-  private Rectangle dragStart;
-  private Action action, clickedAction;
-  private int pressedButton, blockedButtons, blockedClicks, clickedButton, clickedSceneId;
-  private boolean moved;
-  private int sceneId, time, duration, availableFrom;
-  private double replayArea, dragArea;
-  private volatile int renderWidth;
-  private boolean fixed, open, closed, playing, hideHelp, helpOpen;
-
-  ReplayWindow(Supplier<Dimension> canvasSize, Point location, Consumer<Point> saveLocation,
-      IntConsumer saveArea, Controls controls) {
-    this(canvasSize, location, saveLocation, saveArea, controls, KillCamRuntime::now);
-  }
-
-  ReplayWindow(Supplier<Dimension> canvasSize, Point location, Consumer<Point> saveLocation,
-      IntConsumer saveArea, Controls controls, LongSupplier animationClock) {
-    this.canvasSize = canvasSize;
-    this.animationClock = animationClock;
-    this.replayLocation = location;
-    this.saveLocation = saveLocation;
-    this.saveArea = saveArea;
-    this.controls = controls;
-    setPosition(OverlayPosition.DYNAMIC);
+  ReplayWindow(Supplier<Dimension> size, Point location, Consumer<Point> move, IntConsumer resize, Controls commands) {
+    this.size = size;
+    this.location = location;
+    this.saveLocation = move;
+    this.saveArea = resize;
+    this.commands = commands;
     setLayer(OverlayLayer.ALWAYS_ON_TOP);
+    setPosition(OverlayPosition.DYNAMIC);
     setMovable(false);
     setPriority(Overlay.PRIORITY_HIGHEST);
   }
 
-  @Override
-  public synchronized Dimension render(Graphics2D graphics) {
-    if (!open && (camera == null || !camera.visible())) return null;
-    Dimension size = canvasSize.get();
-    canvas.setSize(size);
-    if (!open) {
-      Graphics2D badge = (Graphics2D) graphics.create();
-      badge.translate(-getBounds().x, -getBounds().y);
-      camera.paint(badge,canvas,null,pointer);
-      badge.dispose();
-      return null;
-    }
-    boolean split = displayed != null && displayed.companion != null;
-    PovLayout resized=displayed==null || split ? null : displayed.resized;
-    boolean gameFrame=displayed!=null && (split || displayed.fixed || resized!=null);
-    Rectangle next = split ? ReplaySplit.bounds(canvas, replayArea) : requestedBounds(gameFrame, resized);
-    if (replayLocation != null) {
-      next.setLocation(clampLocation(replayLocation, canvas, next.getSize()));
-    }
-    bounds.setBounds(next);
-    requestWidth(bounds, gameFrame, split);
-    if (bounds.isEmpty()) return null;
-    int bottom = !split && displayed != null && displayed.fixed
-        ? displayed.fixedBottom : ReplayResolution.FIXED_H;
-    if (layout == null || layout.width != bounds.width || layout.height != bounds.height
-        || layout.gameFrame!=gameFrame || layout.resized!=resized || (layout.split != null) != split
-        || layout.fixedBottom != bottom) {
-      layout = new Layout(bounds.width, bounds.height, hideHelp, gameFrame, resized,
-          alternate != null, replayStyle == ReplayStyle.BOTH, split, bottom);
-    }
-    // OverlayRenderer translates to prior location before render.
-    Graphics2D g = (Graphics2D) graphics.create();
-    g.translate(-getBounds().x, -getBounds().y);
-    g.clip(canvas);
-    Graphics2D replay = (Graphics2D) g.create(bounds.x, bounds.y, bounds.width, bounds.height);
-    boolean newFrame = unpainted;
-    paintOpening(replay);
-    replay.dispose();
-    if (newFrame && !unpainted && effects != null && action != Action.SEEK && renderedCommand == audioCommand)
-      effects.present(renderedTime, playing, KillCamRuntime.now());
-    if (inspection != null) inspection.paint(g, canvas, bounds.x + inspectX, bounds.y + inspectY,
-        pointer, inspectStart, inspectBounds);
-    paintedInspection.setBounds(inspectBounds);
-    if (camera != null && camera.visible()) camera.paint(g, canvas, bounds, pointer, headerEnd(),
-        min(layout.controls.y, layout.grip.y), track.items.panel);
-    if (helpOpen) paintGuide(g);
-    else guideBounds.setBounds(0,0,0,0);
-    g.dispose();
-    getBounds().setLocation(bounds.getLocation());
-    return bounds.getSize();
-  }
-
-  private void paintOpening(Graphics2D g) {
-    if (opening) {
-      if (openingStart == Long.MIN_VALUE) openingStart = animationClock.getAsLong();
-      float t = (animationClock.getAsLong() - openingStart) / (float) OPEN_CRT_MS;
-      if (t < 1) {
-        t = max(0, t);
-        int width = layout.width, height = layout.height;
-        double scale = min(1, sqrt(ReplayScale.MAX_PIXELS / ((double) width * height)));
-        int w = max(1, (int) (width * scale)), h = max(1, (int) (height * scale));
-        if (openingImage == null || openingImage.getWidth() != w || openingImage.getHeight() != h)
-          openingImage = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
-        Graphics2D layer = openingImage.createGraphics();
-        try {
-          layer.setRenderingHints(g.getRenderingHints());
-          layer.scale(w / (double) width, h / (double) height);
-          paintReplay(layer);
-        } finally { layer.dispose(); }
-        float spread = smooth(min(1f, t / .32f));
-        int sw = max(1, (int) (width * smooth(min(1f, t / .16f))));
-        int sh = min(height, max(2, (int) (height * spread)));
-        int sx = (width - sw) / 2, sy = (height - sh) / 2;
-        float signal = smooth(max(0f, min(1f, (t - .22f) / .78f)));
-        float visible = smooth(min(1f, t / .12f));
-        g.setComposite(AlphaComposite.SrcOver.derive(visible));
-        g.drawImage(openingImage, sx, sy, sw, sh, null);
-        int phase = (int) (t * OPEN_CRT_MS / 140);
-        if (crtNoise == null || phase != crtNoisePhase) {
-          if (crtNoise == null) crtNoise = new BufferedImage(256, 144, BufferedImage.TYPE_INT_RGB);
-          crtNoisePhase = phase;
-          int[] noise = ((java.awt.image.DataBufferInt) crtNoise.getRaster().getDataBuffer()).getData();
-          java.util.Random random = new java.util.Random(phase);
-          for (int i = 0; i < noise.length; i++) noise[i] = (58 + random.nextInt(96)) * 0x010101;
-        }
-        g.setComposite(AlphaComposite.SrcOver.derive((1f - signal) * visible));
-        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
-        g.drawImage(crtNoise, sx, sy, sw, sh, null);
-        g.setComposite(AlphaComposite.SrcOver.derive((1f - signal) * visible * .17f));
-        g.setColor(Color.BLACK);
-        for (int y = sy; y < sy + sh; y += 3) g.fillRect(sx, y, sw, 1);
-        return;
-      }
-      opening = false;
-      openingImage = crtNoise = null;
-    }
-    paintReplay(g);
-  }
-
-  private static float smooth(float t) { return t * t * (3 - 2 * t); }
-
-  synchronized void onViewed(Consumer<UUID> callback) { onViewed = callback; }
-
-  private void presented(Track view, Graphics2D g, int width, int height, boolean real) {
-    if (opening || helpOpen || view.viewed || onViewed == null || view.clip.playedId == null) return;
-    int inset = real ? 0 : 2;
-    if (!g.hitClip(inset, inset, width - 2 * inset, height - 2 * inset)) return;
-    view.viewed = true;
-    onViewed.accept(view.clip.playedId);
-  }
-
-  private void paintReplay(Graphics2D g) {
-    PovHud pov = track.pov;
-    ReplayProfileCard profile = track.profile;
-    int width = layout.width, height = layout.height;
-    g.setColor(Color.BLACK);
-    g.fillRect(0, 0, width, height);
-    boolean frameVisible = displayed != null && width > 4 && height > 4;
-    boolean realFrame = frameVisible && layout.gameFrame;
-    if (frameVisible) {
-      if (unpainted) {
-        paintedTargets = displayed.swapTargets(paintedTargets);
-        companionTargets = displayed.companion == null ? null : displayed.companion.swapTargets(companionTargets);
-        unpainted = false;
-        presentedTime = renderedTime;
-        presentedPov = showingPov;
-      }
-      if (realFrame) {
-        if (layout.split != null) {
-          paintPane(g, displayed, paintedTargets);
-          paintPane(g, displayed.companion, companionTargets);
-        } else displayed.drawGameFrame(g, width, height, pov, paintedTargets, renderedTime);
-      } else {
-        displayed.draw(g, width - 4, height - 4);
-        if (paintedTargets != null) paintedTargets.loot.paint(g, width - 4, height - 4,
-            paintedTargets.width, paintedTargets.height);
-        if (pov != null && showingPov) pov.paint(g, width - 4, height - 4, renderedTime);
-      }
-    }
-    boolean showProfile = !realFrame && !lockedRealView();
-    if (!showProfile) {
-      track.items.clearBounds();
-      profile.area.setBounds(0, 0, 0, 0);
-      profile.toggle.setBounds(0, 0, 0, 0);
-    }
-    boolean controls = showControls();
-    int header = 0;
-    if (!realFrame || controls) {
-      if (realFrame && layout.split == null) keepNameVisible(g);
-      ReplayFrame.crisp(g);
-      ReplayFrame.border(g, width, height);
-      header = paintHeader(g);
-      if (showProfile) paintProfile(g, header);
-      if (controls) paintPlayback(g);
-      paintGrip(g);
-    } else titleArea.setBounds(0, 0, 0, 0);
-    if (realFrame && layout.split == null) pov.mouseover(g, width, height, renderedTime, header);
-    if (frameVisible && layout.split == null) presented(displayed.view, g, width, height, realFrame);
-  }
-
-  private void paintPane(Graphics2D g, Frame frame, ReplayTargets targets) {
-    Track view = frame.view;
-    boolean pk = view.clip.pkVictim != null;
-    layout.split.caption(g, pk, view.profile.name, frame.hp, frame.maxHp);
-    boolean real = frame.fixed || frame.resized != null;
-    Rectangle box = layout.split.pane(pk, nativeWidth(real, frame.resized), nativeHeight(real, frame.resized));
-    if (box.width <= 4 || box.height <= 4) return;
-    Graphics2D layer = (Graphics2D) g.create(box.x, box.y, box.width, box.height);
-    try {
-      if (real) {
-        frame.drawGameFrame(layer, box.width, box.height, view.pov, targets, renderedTime);
-        view.pov.mouseover(layer, box.width, box.height, renderedTime, 0);
-      } else {
-        frame.draw(layer, box.width - 4, box.height - 4);
-        targets.loot.paint(layer, box.width - 4, box.height - 4, targets.width, targets.height);
-        view.pov.paint(layer, box.width - 4, box.height - 4, renderedTime);
-      }
-      presented(view, layer, box.width, box.height, real);
-    } finally { layer.dispose(); }
-    layout.rememberPane(box, real, frame.resized, targets, view);
-  }
-
-  private boolean showControls() {
-    return layout.split != null || pointer != null && bounds.contains(pointer)
-        || action == Action.SEEK || action == Action.VOLUME || action == Action.RESIZE || helpOpen;
-  }
-
-  private int paintHeader(Graphics2D g) {
-    ReplayFrame.button(g,layout.close,true,false,over(layout.close),action==Action.CLOSE);
-    if (!hideHelp) ReplayFrame.button(g,layout.help,false,helpOpen,over(layout.help),action==Action.HELP);
-    boolean switchable = canSwitchViews();
-    if (switchable || layout.gameFrame || lockedRealView()) {
-      titleArea.setBounds(0,0,0,0);
-      ReplayViewSwitch tabs=layout.views;
-      return switchable ? tabs.paint(g, showingPov, track.clip.pkVictim != null, layout.split != null,
-          over(tabs.real) || over(tabs.pk), over(tabs.death), over(tabs.threeD), over(tabs.split)) : 0;
-    }
-    Font font = TITLE_FONT;
-    String title = track.title;
-    int available = layout.headerWidth - 20;
-    while (font.getSize() > 12 && (g.getFontMetrics(font).stringWidth(title) > available
-        || g.getFontMetrics(font).getHeight() > layout.close.height-4)) {
-      font = font.deriveFont(font.getSize2D() - 4f);
-    }
-    g.setFont(font);
-    FontMetrics metrics = g.getFontMetrics();
-    titleArea.setBounds(2,layout.close.y,min(layout.headerWidth,metrics.stringWidth(title)+20),layout.close.height);
-    if (titleArea.isEmpty()) return 0;
-    Graphics2D caption = (Graphics2D)g.create(titleArea.x,titleArea.y,titleArea.width,titleArea.height);
-    try {
-      ReplayFrame.panel(caption,0,0,titleArea.width,titleArea.height);
-      int baseline = (titleArea.height - metrics.getHeight())/2 + metrics.getAscent();
-      PovHud.text(caption,title,10,baseline,ReplayFrame.LIGHT);
-    } finally { caption.dispose(); }
-    return titleArea.y + titleArea.height;
-  }
-
-  private int headerEnd() {
-    return canSwitchViews() ? layout.views.right : titleArea.x + titleArea.width;
-  }
-
-  private void paintProfile(Graphics2D graphics, int headerHeight) {
-    ReplayItemPanel itemPanel = track.items;
-    ReplayProfileCard profile = track.profile;
-    itemPanel.clearBounds();
-    int x = 8, y = headerHeight + 4;
-    int room = min(layout.height - min(42, layout.height / 4), layout.controls.y - 2) - y;
-    double scale = min(1.10, min((layout.width / 2. - x - 6) / (ReplayProfileCard.WIDTH + 32),
-        (double) room / ReplayProfileCard.HEIGHT));
-    if (profile.minimized && layout.width >= MIN_DRAG_WIDTH) scale = max(scale, ReplayProfileCard.MIN_SCALE);
-    else if (itemPanel.showInsteadOfCard(layout.width)) scale = 0;
-    int panelX = 6;
-    profile.layout(x, y, scale);
-    if (!profile.area.isEmpty()) {
-      Graphics2D g = (Graphics2D) graphics.create(x, y, profile.area.width, profile.area.height);
-      profile.paint(g, scale, over(profile.toggle));
-      g.dispose();
-      panelX = x + profile.area.width + 3;
-    }
-    if (profile.minimized) return;
-    itemPanel.time = presentedTime;
-    int hoverX = pointer == null ? -1 : pointer.x - bounds.x;
-    int hoverY = pointer == null ? -1 : pointer.y - bounds.y;
-    itemPanel.paint(graphics, panelX, y,
-        layout.width, layout.controls.y - 3, layout.help.x, headerEnd(), hoverX, hoverY);
-    if (!opening && !helpOpen && inspection == null && action == null)
-      profile.hover(graphics, hoverX, hoverY, layout.width, layout.controls.y, itemPanel);
-  }
-
-  private void keepNameVisible(Graphics2D g) {
-    Rectangle prompt = layout.prompt;
-    if (prompt != null) {
-      g.copyArea(prompt.x, prompt.y, prompt.width, prompt.height, 0,
-          layout.controls.y - prompt.y - prompt.height);
-    }
-  }
-
-  private void paintPlayback(Graphics2D g) {
-    if (layout.controls.isEmpty()) return;
-    Rectangle bar=layout.controls;
-    ReplayFrame.panel(g,bar.x,bar.y,bar.width,bar.height);
-    ReplayBar buttons = layout.bar;
-    ReplayFrame.play(g, buttons.play, playing, over(buttons.play), action == Action.PLAY);
-    ReplayFrame.timeline(g, buttons.trackStart, bar.y + bar.height / 2, buttons.trackWidth, bar.height,
-        buttons.offset(availableFrom, duration), buttons.offset(time, duration),
-        over(buttons.timeline) || action == Action.SEEK);
-    buttons.paintVolume(g, replayVolume, effects != null, over(buttons.speaker), action == Action.MUTE,
-        over(buttons.slider) || action == Action.VOLUME);
-  }
-
-  private void paintGrip(Graphics2D g) {
-    ReplayFrame.grip(g,layout.width,layout.height,over(layout.grip) || action==Action.RESIZE);
-  }
-
-  private boolean canSwitchViews() {
-    return track != null && track.pov != null && (replayStyle == ReplayStyle.BOTH
-        || alternate != null && replayStyle == ReplayStyle.REAL_VIEW_ONLY);
-  }
-  private boolean lockedRealView() {
-    return track != null && track.pov != null && (showingPov || replayStyle == ReplayStyle.REAL_VIEW_ONLY);
-  }
-
-  private void paintGuide(Graphics2D g) {
-    boolean free = !lockedRealView(), both = canSwitchViews(), icon = camera != null && camera.enabled();
-    if (guide == null || !guide.matches(free, both, track.profile.minimized, icon))
-      guide = new ReplayHelp(free, both, track.profile.minimized, icon, alternate != null);
-    guide.paint(g, canvas, bounds, layout.help, layout.controls, guideBounds);
-  }
-
-  private void hideGuide() {
-    helpOpen=false;
-    guide=null;
-    guideBounds.setBounds(0,0,0,0);
-  }
-
-  private boolean over(Rectangle local) {
-    return pointer != null && local.contains(pointer.x - bounds.x, pointer.y - bounds.y);
-  }
-
-  private Action hit(Point point, int button, boolean alt) {
-    boolean left = button == BUTTON1, right = button == BUTTON3;
-    if (guideBounds.contains(point)) return Action.BLOCK;
-    if (camera != null && camera.contains(point) && (left || right)) return Action.NOTICE;
-    if (!open) return null;
-    if (paintedInspection.contains(point)) return Action.BLOCK;
-    if (!bounds.contains(point)) return null;
-    if (layout == null || opening) return Action.BLOCK;
-    int x = point.x - bounds.x, y = point.y - bounds.y;
-    if (alt) {
-      if (left) return Action.MOVE;
-      if (right) return Action.RESET;
-    }
-    Action control = layout.controlAt(x, y, left, canSwitchViews());
-    if ((control == Action.MUTE || control == Action.VOLUME) && effects == null) return Action.BLOCK;
-    if (control != null) return control;
-    if (layout.split != null) return right && !layout.grip.contains(x,y) ? Action.INSPECT : Action.BLOCK;
-    if (!layout.worldAt(x, y)) return Action.BLOCK;
-    if (!right && (lockedRealView() || unpainted && presentedPov)) return Action.BLOCK;
-    ReplayItemPanel itemPanel = track.items;
-    ReplayProfileCard profile = track.profile;
-    int tab = itemPanel.tabAt(x, y);
-    if (tab > 0) return left ? ITEM_TABS[tab - 1] : Action.BLOCK;
-    if (itemPanel.panel.contains(x, y)) return Action.BLOCK;
-    if (profile.toggle.contains(x, y)) return left ? Action.PROFILE : Action.BLOCK;
-    if (!right) return Action.CAMERA;
-    if (profile.area.contains(x, y) || titleArea.contains(x, y) || layout.grip.contains(x, y)) return Action.BLOCK;
-    return Action.INSPECT;
-  }
-
-  @Override
-  public synchronized MouseEvent mousePressed(MouseEvent e) {
-    pointer = e.getPoint();
-    int button = e.getButton();
-    int mask = 1 << button;
-    blockedButtons &= ~mask;
-    blockedClicks &= ~mask;
-    if (pressedButton == button) {
-      cancelVolume();
-      pressedButton = NOBUTTON;
-      action = null;
-    }
-    if (pressedButton != NOBUTTON) {
-      if (pointerOverReplay()) {
-        blockedButtons |= mask;
-        e.consume();
-      }
-      return e;
-    }
-    Action target = hit(pointer, button, e.isAltDown());
-    dismissInspection();
-    if (target == null) {
-      hideGuide();
-      return e;
-    }
-    e.consume();
-    action = target;
-    if (target == Action.NOTICE) camera.press(pointer, e.isAltDown());
-    pressedButton = button;
-    anchor = lastPointer = pointer;
-    dragStart = new Rectangle(bounds);
-    dragLocation = replayLocation;
-    dragArea = replayArea;
-    moved = false;
-    if (action == Action.INSPECT && paintedTargets != null) {
-      inspectX = pointer.x - bounds.x;
-      inspectY = pointer.y - bounds.y;
-      inspectStart = 0;
-      inspection = layout.inspect(paintedTargets, inspectX, inspectY, track, menuFont, presentedTime, presentedPov);
-    }
-    if (action == Action.SEEK) seek(pointer);
-    if (action == Action.VOLUME) replayVolume = layout.bar.level(pointer.x - bounds.x);
-    return e;
-  }
-
-  @Override
-  public synchronized MouseEvent mouseDragged(MouseEvent e) {
-    followPointer(e);
-    if (pressedButton == NOBUTTON) {
-      for (int button = BUTTON1; blockedButtons != 0 && button <= BUTTON3; button++)
-        if ((blockedButtons & (1 << button)) != 0 && (e.getModifiersEx() & getMaskForButton(button)) != 0)
-          e.consume();
-      return e;
-    }
-    e.consume();
-    if (action == Action.NOTICE) {
-      if (pressedButton == BUTTON1) camera.drag(pointer,canvas);
-      return e;
-    }
-    if (!open || action == null) return e;
-    if (action == Action.MOVE) {
-      Point offset = new Point(dragStart.x + pointer.x - anchor.x, dragStart.y + pointer.y - anchor.y);
-      replayLocation = clampLocation(offset, canvas, dragStart.getSize());
-      moved |= !replayLocation.equals(dragStart.getLocation());
-    } else if (action == Action.RESIZE) {
-      resize(pointer);
-    } else if (action == Action.SEEK) {
-      seek(pointer);
-    } else if (action == Action.VOLUME) {
-      replayVolume = layout.bar.level(pointer.x - bounds.x);
-    } else if (action == Action.CAMERA) {
-      int dx = cameraDelta(pointer.x, lastPointer.x, anchor.x, WIDTH, dragStart.width);
-      int dy = cameraDelta(pointer.y, lastPointer.y, anchor.y, HEIGHT, dragStart.height);
-      if (dx != 0 || dy != 0) command(e.isShiftDown() ? 'm' : 'o', dx, dy);
-    }
-    lastPointer = pointer;
-    return e;
-  }
-
-  private static int cameraDelta(int current, int last, int start, int nativeSize, int windowSize) {
-    double scale = (double) nativeSize / max(1, windowSize);
-    return (int) (round((current - start) * scale) - round((last - start) * scale));
-  }
-
-  @Override
-  public synchronized MouseEvent mouseReleased(MouseEvent e) {
-    followPointer(e);
-    int mask = 1 << e.getButton();
-    if ((blockedButtons & mask) != 0) {
-      blockedButtons &= ~mask;
-      blockedClicks |= mask;
-      e.consume();
-      return e;
-    }
-    if (pressedButton == NOBUTTON || e.getButton() != pressedButton) return e;
-    e.consume();
-    blockedClicks |= mask;
-    Action released = action;
-    clickedButton = pressedButton;
-    clickedAction = released;
-    clickedSceneId = sceneId;
-    pressedButton = NOBUTTON;
-    action = null;
-    if (released == Action.NOTICE && camera != null) {
-      camera.release(pointer, e.getButton() == BUTTON3);
-      return e;
-    }
-    if (!open || released == null || !released.gesture() && released != hit(pointer, e.getButton(), e.isAltDown()))
-      return e;
-    switch (released) {
-      case MOVE:
-      case RESIZE:
-        if (moved) {
-          if (released == Action.RESIZE) saveArea.accept(savedArea());
-          saveLocation.accept(replayLocation);
-        }
-        break;
-      case RESET:
-        replayLocation = null;
-        saveLocation.accept(null);
-        break;
-      case SEEK:
-        seek(pointer);
-        break;
-      case MUTE:
-        volume(replayVolume > 0 ? 0 : audibleVolume);
-        break;
-      case VOLUME:
-        volume(layout.bar.level(pointer.x - bounds.x));
-        break;
-      case PLAY:
-        command('p', 0, 0);
-        break;
-      case REAL_VIEW:
-      case REPLAY_3D:
-        command('v', released == Action.REAL_VIEW ? ReplayPlayback.REAL_VIEW : ReplayPlayback.REPLAY_3D, presentedTime);
-        break;
-      case PK_CAM:
-      case DEATH_CAM:
-        command('v', released == Action.PK_CAM ? ReplayPlayback.PK_CAM : ReplayPlayback.DEATH_CAM, presentedTime);
-        break;
-      case SPLIT_SCREEN:
-        command('v', ReplayPlayback.SPLIT_SCREEN, presentedTime);
-        break;
-      case PROFILE:
-        track.profile.minimized = !track.profile.minimized;
-        if (track.profile.minimized) track.items.clearBounds();
-        break;
-      case INVENTORY:
-      case EQUIPMENT:
-      case STATS:
-        for (int i = 0; i < ITEM_TABS.length; i++) if (ITEM_TABS[i] == released) track.items.select(i + 1);
-        break;
-      case HELP:
-        if (helpOpen) hideGuide();
-        else helpOpen = true;
-        break;
-      case CLOSE:
-        command('x', 0, 0);
-        end();
-        break;
-      default:
-        break;
-    }
-    return e;
-  }
-
-  @Override
-  public synchronized MouseEvent mouseClicked(MouseEvent e) {
-    int mask = 1 << e.getButton();
-    if ((blockedClicks & mask) == 0) return e;
-    e.consume();
-    blockedClicks &= ~mask;
-    if (clickedButton == e.getButton()) {
-      if (open && sceneId == clickedSceneId && clickedAction == Action.CAMERA && !lockedRealView()
-          && clickedButton == BUTTON2 && e.getClickCount() == 2) {
-        command('r', 0, 0);
-      }
-      clickedButton = NOBUTTON;
-    }
-    return e;
-  }
-
-  @Override
-  public synchronized MouseWheelEvent mouseWheelMoved(MouseWheelEvent e) {
-    followPointer(e);
-    if (action == Action.VOLUME) {
-      e.consume();
-      return e;
-    }
-    if (guide != null && guideBounds.contains(pointer)) {
-      guide.scroll(e.getWheelRotation());
-      e.consume();
-      return e;
-    }
-    if (inspection != null) {
-      int last = inspection.rows.size() - ReplayMenu.pageSize(canvas.height);
-      inspectStart = max(0, min(last, inspectStart + e.getWheelRotation()));
-      e.consume();
-      return e;
-    }
-    Action target = hit(pointer, BUTTON1, false);
-    if (target != null) {
-      e.consume();
-      if (action == null && (target == Action.MUTE || target == Action.VOLUME))
-        volume(replayVolume - 5 * e.getWheelRotation());
-      if (target == Action.CAMERA) command('z', e.getWheelRotation(), 0);
-    }
-    return e;
-  }
-
-  private boolean nearInspection(Point p) {
-    if (inspectBounds.isEmpty()) return abs(p.x - bounds.x - inspectX) <= 12
-        && abs(p.y - bounds.y - inspectY) <= 12;
-    return inspectBounds.intersects(p.x - 12, p.y - 12, 25, 25);
-  }
-
-  private void dismissInspection() {
-    inspection = null;
-    inspectBounds.setBounds(0, 0, 0, 0);
-  }
-
-  private void followPointer(MouseEvent e) {
-    pointer = e.getPoint();
-    if (inspection != null && !nearInspection(pointer)) dismissInspection();
-  }
-
-  @Override public synchronized MouseEvent mouseMoved(MouseEvent e) {
-    followPointer(e);
-    return e;
-  }
-  @Override public MouseEvent mouseEntered(MouseEvent e) { return mouseMoved(e); }
-  @Override public synchronized MouseEvent mouseExited(MouseEvent e) {
-    pointer = null;
-    dismissInspection();
-    return e;
-  }
-
-  private void seek(Point point) {
-    int next = max(availableFrom, layout.bar.timeAt(point.x - bounds.x, duration));
-    if (next != time || playing) {
-      time = next;
-      playing = false;
-      command('t', time, 0);
-    }
-  }
-
-  private void resize(Point point) {
-    double dx = point.x - anchor.x;
-    double ratio = layout.aspect();
-    double dy = (point.y - anchor.y)*ratio;
-    double change = abs(dx) >= abs(dy) ? dx : dy;
-    if (!moved && abs(change) < 3) return;
-    double width = max(MIN_DRAG_WIDTH, dragStart.width + change);
-    double height = layout.split == null ? width / ratio : ReplaySplit.heightFor((int) round(width));
-    double area = 100. * width * height / (canvas.width * (double) canvas.height);
-    double percent = min(100., area);
-    Rectangle size = layout.split != null ? ReplaySplit.bounds(canvas, percent)
-        : layout.gameFrame ? clientBounds(canvas,percent,layout.resized) : replayBounds(canvas, fixed, percent);
-    if (!moved && size.getSize().equals(bounds.getSize())) return;
-    replayLocation = clampLocation(dragStart.getLocation(), canvas, size.getSize());
-    replayArea = percent;
-    requestWidth(size, layout.gameFrame, layout.split != null);
-    moved = true;
-  }
-
-  private Rectangle requestedBounds(boolean gameFrame, PovLayout resized) {
-    double area = !gameFrame && track.pov != null && replayArea == 0 ? 65 : replayArea;
-    if (!canvas.isEmpty() && (area > 0 || !gameFrame)) {
-      double height = MIN_DRAG_WIDTH * (double) nativeHeight(gameFrame, resized) / nativeWidth(gameFrame, resized);
-      double minimum = 100. * MIN_DRAG_WIDTH * height / canvas.width / canvas.height;
-      if (minimum > (area == 0 ? AUTO_AREA : area)) area = minimum;
-    }
-    return gameFrame ? clientBounds(canvas, area, resized) : replayBounds(canvas, fixed, area);
-  }
-
-  private void requestWidth(Rectangle size, boolean real, boolean split) {
-    if (split) {
-      renderWidth = primary.pov.loaded() && alternate.pov.loaded()
-          ? ReplaySplit.panelWidth(size.width) : 0;
-    } else renderWidth = real ? (track.pov.loaded() ? size.width : 0) : Math.max(0, size.width - 4);
-  }
-
-  private static Point clampLocation(Point offset, Rectangle canvasBounds, Dimension size) {
-    return new Point(
-        max(0, min(offset.x, canvasBounds.width - size.width)),
-        max(0, min(offset.y, canvasBounds.height - size.height)));
-  }
-
-  static int toNative(int pixel,int size,int logical){
-    return (int)((2L*pixel+1)*logical / (2L*max(1,size)));
-  }
-  static Rectangle fixedBounds(Rectangle canvas,int customArea){
-    return clientBounds(canvas,customArea,null);
-  }
-  static Rectangle clientBounds(Rectangle canvas, double customArea, PovLayout resized) {
-    return windowBounds(canvas, customArea, nativeWidth(true, resized), nativeHeight(true, resized), true, false);
-  }
-
-  static Rectangle replayBounds(Rectangle canvas, boolean fixed, double customArea) {
-    return windowBounds(canvas, customArea, WIDTH, HEIGHT, false, fixed);
-  }
-
-  private static Rectangle windowBounds(Rectangle canvas, double customArea, int w, int h,
-      boolean gameFrame, boolean fixed) {
-    int margin = !gameFrame && canvas.width > 50 && canvas.height > 50 ? 8 : 0;
-    double fit = min((canvas.width - 2. * margin) / w, (canvas.height - 2. * margin) / h);
-    double area = customArea > 0 ? min(customArea, 100) : gameFrame ? fit <= 1 ? 100 : 65 : AUTO_AREA;
-    double preferred = gameFrame || customArea > 0 ? fit : fixed ? .5 : 1.;
-    double scale = min(preferred, min(fit, sqrt((double) canvas.width * canvas.height * area / (100. * w * h))));
-    if (gameFrame && customArea == 0 && fit >= 1 && scale < 1) scale = 1;
-    int width = gameFrame ? (int) round(w * scale) : (int) (w * scale + 1e-7);
-    int height = gameFrame ? (int) round(h * scale) : (int) (h * scale + 1e-7);
-    return new Rectangle(canvas.x + canvas.width - width - margin, canvas.y + margin, width, height);
-  }
-
-  synchronized void setFixed(boolean fixed) { this.fixed = fixed; }
-  private int savedArea() { return replayArea <= 0 ? 0 : max(1, (int) round(replayArea)); }
-  synchronized void setReplayArea(int area) { if (area != savedArea()) replayArea = area; }
   int replayWidth() { return renderWidth; }
+  int replayVolume() { return volume; }
+  ReplayStyle replayStyle() { return style; }
+  ReplayEffects.Timeline effects() { return effects; }
+  synchronized void setFixed(boolean value) { fixed = value; }
+  synchronized void onViewed(Consumer<UUID> listener) { viewed = listener; }
+  synchronized void onVolume(IntConsumer save) { saveVolume = save; }
+  synchronized void setReplayArea(int percent) { area = max(0, min(100, percent)); }
 
-  ReplayStyle replayStyle() { return replayStyle; }
-
-  synchronized void setReplayStyle(ReplayStyle style) {
-    if (style == replayStyle) return;
-    replayStyle = style;
-    if (style == ReplayStyle.REPLAY_3D_ONLY) discardSplit();
-    if (lockedRealView() && action == Action.CAMERA) action = Action.BLOCK;
-    refreshViews();
-    dismissInspection();
+  synchronized void camera(ReplayCamera value, boolean enabled) {
+    camera = value;
+    camera.enabled = enabled;
+    if (!enabled) camera.cancel();
   }
 
-  synchronized void setHelpHidden(boolean hidden) {
-    if (hidden == hideHelp) return;
-    hideHelp = hidden;
-    refreshViews();
-    if (hidden) hideGuide();
+  synchronized void restoreCameraLocation(Point p) { if (camera != null) camera.restore(p); }
+
+  synchronized void setReplayVolume(boolean enabled, int level) {
+    if (drag == VOLUME || drag == MUTE) drag = BLOCK;
+    audible = max(1, min(100, level));
+    volume = enabled ? audible : 0;
   }
 
-  private void refreshViews() {
-    if (action != null && action.view()) action = Action.BLOCK;
-    guide = null;
-    if (layout != null) layout = new Layout(layout.width, layout.height, hideHelp, layout.gameFrame,
-        layout.resized, alternate != null, replayStyle == ReplayStyle.BOTH, layout.split != null, layout.fixedBottom);
-  }
-
-  synchronized Track perspective(int id, ReplayClip clip) {
-    if (!currentScene(id)) return null;
-    if (alternate != null) {
-      dismissInspection();
-      if (paintedTargets != null) paintedTargets.repeat();
-      if (unpainted && displayed != null && displayed.targets != null) displayed.targets.repeat();
-      discardSplit();
-      spare = null;
-      boolean clearImage = track == alternate || displayed != null && displayed.partnerIcons;
-      if (track == alternate) {
-        if (effects != null) effects.stop();
-        track = primary;
-        effects = track.sounds(time);
-        availableFrom = track.clip.availableFrom;
-        duration = track.clip.availableUntil();
-      }
-      if (clearImage) {
-        displayed = null;
-        paintedTargets = null;
-        unpainted = false;
-        clearLayout();
-      }
+  synchronized void setReplayStyle(ReplayStyle value) {
+    if (style == value) return;
+    style = value;
+    if (value == REPLAY_3D_ONLY) {
+      pending = queued = null;
+      if (second != null) select(focus, null, time);
     }
-    alternate = clip == null ? null : new Track(clip, replayStyle);
-    refreshViews();
-    return alternate;
+    cancel();
+    dismiss();
+    buttons.clear();
   }
 
-  private void discardSplit() {
-    parkedSplit = null;
-    pending = companionSpare = null;
-    companionTargets = null;
-    if (displayed != null) displayed.companion = null;
-    if (layout != null && layout.split != null) clearLayout();
-    availableFrom = track == null ? 0 : track.clip.availableFrom;
-    if (track != null) duration = track.clip.availableUntil();
-    if (effects != null) effects.range(availableFrom, duration);
-  }
-
-  private void clearLayout() {
-    cancelVolume();
-    layout = null;
-    dismissInspection();
-    if (action != Action.NOTICE) action = null;
-  }
-
-  synchronized Track open(int id, ReplayClip clip) {
-    if (closed) return null;
-    end();
-    sceneId = id;
-    primary = track = new Track(clip, replayStyle);
-    showingPov = track.pov != null && replayStyle != ReplayStyle.REPLAY_3D_ONLY;
-    duration = clip.availableUntil();
-    time = presentedTime = availableFrom = clip.availableFrom;
-    effects = track.sounds(time);
-    playing = true;
-    opening = true;
-    openingStart = Long.MIN_VALUE;
-    open = true;
-    return track;
-  }
-
-  private boolean currentScene(int id) { return open && sceneId == id; }
-
-  private boolean current(Track view) { return open && view != null && (view == primary || view == alternate); }
+  private boolean current(Track view) { return view != null && (view == primary || view == alternate); }
 
   synchronized void setProfile(Track view, BufferedImage skill, BufferedImage boss) {
     if (!current(view)) return;
-    view.profile.skillIcon = skill;
-    view.profile.bossIcon = boss;
+    view.card.icons[0] = skill;
+    view.card.icons[1] = boss;
   }
 
-  synchronized void loadMenuFont(net.runelite.api.Client client) {
-    if (menuFont != null || closed) return;
-    try {
-      menuFont = ReplayMenuFont.load(client);
-    } catch (RuntimeException unavailable) {
-      org.slf4j.LoggerFactory.getLogger(ReplayWindow.class).debug("Replay menu font unavailable", unavailable);
-    }
-  }
-
-  synchronized void configureItems(Track view, SpriteManager sprites, Runnable load) {
-    if (current(view)) {
-      view.items.configure(sprites, load);
-      if (view.pov != null) load.run();
-    }
+  synchronized void setCoinIcon(Track view, BufferedImage coins) {
+    if (current(view)) view.card.icons[2] = coins;
   }
 
   synchronized boolean loadItems(Track view, SpriteManager sprites, ItemManager items, Client client) {
     if (!current(view)) return true;
     int count = client.getItemCount();
-    return (view.pov == null || view.pov.load(sprites,items,count,client)) && view.items.loadBatch(sprites, items, count);
+    boolean ready = view.card.load(sprites, items, count);
+    return (view.hud == null || view.hud.options.load(client, count)) && ready;
   }
 
-  synchronized void setCoinIcon(Track view, BufferedImage coins) {
-    if (current(view)) view.profile.coinIcon = coins;
+  synchronized Track open(int id, ReplayClip clip) {
+    if (closed) return null;
+    end();
+    scene = id;
+    primary = new Track(clip, style);
+    playing = true;
+    time = clip.availableFrom;
+    select(primary, null, time);
+    return primary;
   }
 
-  void frame(byte[] bytes, ReplayRaster source) {
-    if (bytes.length != 12) return;
-    ByteBuffer frame = ByteBuffer.wrap(bytes);
-    int id = frame.getInt();
-    int flags = frame.get() & 255;
-    frame.get();
-    int frameTime = frame.getShort() & 65535;
-    int hp = frame.getShort(), maxHp = frame.getShort();
-    boolean split = source.pass != ReplayRaster.Pass.SINGLE;
-    boolean first = source.pass == ReplayRaster.Pass.COMPANION;
-    long command;
-    Frame next;
-    int width, height;
-    boolean gameFrame;
-    PovLayout resized;
-    PovHud loadedHud;
-    Track nextTrack;
-    synchronized (this) {
-      if (!currentScene(id)) return;
-      command = source.pendingClockCommands.get() == 0 ? audioCommand : -1;
-      nextTrack = source.alternate ? alternate : primary;
-      if (nextTrack == null || split && !canSplit()) return;
-      PovHud pov = nextTrack.pov;
-      if (first) {
-        var parked = parkedSplit == null ? null : parkedSplit.get();
-        parkedSplit = null;
-        next = parked == null ? companionSpare : parked.front;
-        companionSpare = parked == null ? null : parked.back;
-        if (parked != null) companionTargets = parked.targets;
-        pending = null;
-      } else {
-        next = spare;
-        spare = null;
-      }
-      gameFrame=(flags&4)!=0 && pov!=null && pov.fixedAt(frameTime);
-      resized=(flags&4)!=0 && pov!=null?pov.resizeAt(frameTime):null;
-      boolean real = gameFrame || resized != null;
-      Rectangle target;
-      if (split) {
-        Rectangle size = ReplaySplit.bounds(canvas, replayArea);
-        target = new ReplaySplit(size.width, size.height).pane(nextTrack.clip.pkVictim != null,
-            nativeWidth(real, resized), nativeHeight(real, resized));
-      } else target = source.resolution != null && !canvas.isEmpty()
-          ? requestedBounds(real, resized) : bounds;
-      width = target.width - (real ? 0 : 4);
-      height = target.height - (real ? 0 : 4);
-      if (action == Action.RESIZE && source.resolution == null) height = 0;
-      loadedHud = real && pov.loaded() ? pov : null;
+  synchronized Track perspective(int id, ReplayClip clip) {
+    if (primary == null || scene != id) return null;
+    if (alternate != null) {
+      if (focus == alternate || second != null) select(primary, null, time);
+      queued = pending = null;
+      primary.world.setSize(0, 0);
+      primary.front.image = null;
+      dismiss();
+      cancel();
+      buttons.clear();
     }
-    if (next == null) next = new Frame();
-    next.prepare(source, width, height,gameFrame,resized,loadedHud,frameTime);
-    synchronized (this) {
-      if (!currentScene(id) || !current(nextTrack) || split && !canSplit()) return;
-      next.view = nextTrack;
-      next.time = frameTime;
-      next.hp = hp;
-      next.maxHp = maxHp;
-      ReplayTargets recycled = next.swapTargets(source.targets);
-      source.targets = recycled == null || recycled.pixels.length < source.rgb.length
-          ? new ReplayTargets(source.rgb.length) : recycled;
-      if (first) {
-        pending = next;
-        return;
-      }
-      if (split && (pending == null || pending.view == nextTrack
-          || !current(pending.view) || pending.time != frameTime)) {
-        pending = null;
-        return;
-      }
-      next.companion = split ? pending : null;
+    alternate = clip == null ? null : new Track(clip, style);
+    return alternate;
+  }
+
+  private void select(Track main, Track side, int at) {
+    if (focus != main) {
+      if (effects != null) effects.stop();
+      focus = main;
+      var pov = main.clip.pov;
+      effects = pov == null || pov.total(PovTrack.SOUND) == 0 ? null : new ReplayEffects.Timeline(main.clip, at);
+    }
+    second = side;
+    start = focus.clip.availableFrom;
+    end = focus.clip.availableUntil();
+    if (side != null) {
+      start = max(start, side.clip.availableFrom);
+      end = min(end, side.clip.availableUntil());
+    }
+    if (effects != null) effects.range(start, end);
+  }
+
+  synchronized void end() {
+    if (effects != null) effects.stop();
+    effects = null;
+    primary = alternate = focus = second = pending = queued = null;
+    renderWidth = 0;
+    opened = 0;
+    box.setSize(0, 0);
+    body.setSize(0, 0);
+    buttons.clear();
+    dismiss();
+    if (drag != NOTICE) cancel();
+  }
+
+  synchronized void close() {
+    focusLost();
+    end();
+    closed = true;
+    camera = null;
+    viewed = null;
+    saveVolume = null;
+  }
+
+  // A pair reaches the screen only after both passes agree on time and command generation.
+  synchronized void frame(byte[] bytes, ReplayRaster source) {
+    if (primary == null || bytes.length != 12) return;
+    var header = source.header.array() == bytes ? source.header : ByteBuffer.wrap(bytes);
+    if (header.getInt(0) != scene) return;
+    var track = source.alternate ? alternate : primary;
+    if (track == null) return;
+    long version = source.pendingClockCommands.get() == 0 ? clock : -1;
+    var pass = source.pass;
+    if (pass != ReplayRaster.Pass.SINGLE && (alternate == null || style == REPLAY_3D_ONLY)) return;
+    if (pass == ReplayRaster.Pass.FOCUS && (pending == null || pending == track
+        || pending.back.time != (header.getShort(6) & 65535) || pending.back.clock != version)) {
       pending = null;
-      boolean wasSplit = displayed != null && displayed.companion != null;
-      boolean changed = nextTrack != track;
-      if (changed) {
-        if (effects != null) effects.stop();
-        track = nextTrack;
-        effects = track.sounds(frameTime);
-      }
-      availableFrom = split ? max(primary.clip.availableFrom, alternate.clip.availableFrom) : track.clip.availableFrom;
-      duration = split ? min(primary.clip.availableUntil(), alternate.clip.availableUntil()) : track.clip.availableUntil();
-      if (split != wasSplit || changed) {
-        if (effects != null) effects.range(availableFrom, duration);
-        if (paintedTargets != null) paintedTargets.repeat();
-        if (companionTargets != null) companionTargets.repeat();
-        clearLayout();
-      }
-      unpainted = true;
-      spare = displayed;
-      if (wasSplit) {
-        if (split) companionSpare = spare.companion;
-        else {
-          parkedSplit = new SoftReference<>(new SplitBuffers(spare.companion, companionSpare, companionTargets));
-          companionSpare = null;
-          companionTargets = null;
-        }
-        spare.companion = null;
-      }
-      if (!split && next.pixels.length > ReplayScale.MAX_PIXELS / 2) parkedSplit = null;
-      displayed = next;
-      renderedTime=frameTime;
-      renderedCommand = command;
-      showingPov=track.pov!=null && (flags & 2)==0;
-      if (lockedRealView() && action == Action.CAMERA) action = Action.BLOCK;
-      if (action != Action.SEEK) {
-        time = frameTime;
-        playing = (flags & 1) != 0;
-      }
+      return;
     }
-  }
-
-  private boolean canSplit() {
-    return alternate != null && alternate.pov != null && primary.pov != null
-        && replayStyle != ReplayStyle.REPLAY_3D_ONLY;
-  }
-
-  private static final class SplitBuffers {
-    final Frame front, back;
-    final ReplayTargets targets;
-
-    SplitBuffers(Frame front, Frame back, ReplayTargets targets) {
-      this.front = front;
-      this.back = back;
-      this.targets = targets;
-    }
-  }
-
-  private static final class Frame {
-    private Track view;
-    private int time, hp, maxHp;
-    private Frame companion;
-    private ReplayTargets targets;
-    private BufferedImage raw;
-    private int[] pixels;
-    private BufferedImage chrome;
-    private boolean fixed, separateWorld, composed, partnerIcons;
-    private int fixedBottom;
-    private PovLayout resized;
-    private int hudVersion;
-
-    ReplayTargets swapTargets(ReplayTargets replacement) {
-      ReplayTargets previous = targets;
-      targets = replacement;
-      return previous;
-    }
-
-    void prepare(ReplayRaster source, int width, int height,boolean gameFrame,PovLayout layout,
-        PovHud hud, int time) {
-      int rw=source.width, rh=source.height;
-      partnerIcons = source.partnerIcons;
-      int capacity=Math.min(source.rgb.length, ReplayScale.capacity(rw*rh));
-      fixed=gameFrame;
-      fixedBottom=source.targets.fixedBottom;
-      resized=layout;
-      composed = source.resolution != null && width > 0 && height > 0
-          && (hud != null || (!fixed && resized == null));
-      if (composed) {
-        int limit = source.pass == ReplayRaster.Pass.SINGLE ? ReplayScale.MAX_PIXELS : ReplayScale.MAX_PIXELS / 2;
-        double fit = Math.min(Math.min(1, 16384.0 / Math.max(width,height)),
-            Math.sqrt(limit / ((double)width*height)));
-        rw=Math.max(1,(int)(width*fit));
-        rh=Math.max(1,(int)(height*fit));
-        capacity=Math.min(limit, ReplayScale.capacity(rw*rh));
-      }
-      if(pixels==null || pixels.length<capacity || composed && source.pass != ReplayRaster.Pass.SINGLE
-          && pixels.length > ReplayScale.MAX_PIXELS / 2){
-        pixels=new int[capacity];raw=null;
-      }
-      if(raw==null || raw.getWidth()!=rw || raw.getHeight()!=rh){
-        raw=ReplayScale.packedImage(pixels,rw,rh,false);
-      }
-      source.targets.composedWidth = composed ? rw : 0;
-      source.targets.composedHeight = composed ? rh : 0;
-      if (composed) {
-        chrome=null;
-        source.output.compose(source,raw,pixels,hud,layout,time);
-        return;
-      }
-      System.arraycopy(source.rgb, 0, pixels, 0, rw*rh);
-      source.hits.paint(source, pixels, rw, rw, rh);
-      separateWorld = gameFrame && source.fixedWorld && rw > ReplayResolution.FIXED_W;
-      hudVersion=-1;
-      if(fixed){
-        int type=separateWorld?BufferedImage.TYPE_INT_ARGB_PRE:BufferedImage.TYPE_INT_RGB;
-        if(chrome==null || chrome.getType()!=type)
-          chrome=new BufferedImage(PovProjection.FIXED_WIDTH,PovProjection.FIXED_HEIGHT,type);
-      } else chrome=null;
-    }
-
-    void draw(Graphics2D g, int width, int height) {
-      scale(g, 2, 2, width, height);
-    }
-
-    void drawGameFrame(Graphics2D g, int width, int height, PovHud hud, ReplayTargets targets, int t) {
-      if (composed) {
-        scale(g, 0, 0, width, height);
-        return;
-      }
-      if (resized != null) {
-        if (hudVersion < 0 && raw.getWidth() == resized.width() && raw.getHeight() == resized.height() && hud.loaded()) {
-          Graphics2D layer = raw.createGraphics();
-          try { hud.paintResizable(layer, raw.getWidth(), raw.getHeight(), t, targets, resized); }
-          finally { layer.dispose(); }
-          hudVersion = hud.assetVersion();
-        }
-        drawPixelArt(g, raw, width, height);
-        if (hudVersion < 0) hud.paintResizable(g, width, height, t, targets, resized);
-      } else {
-        if (hudVersion != hud.assetVersion()) {
-          hud.composeFixed(chrome, separateWorld ? null : raw, targets, t);
-          hudVersion = hud.assetVersion();
-        }
-        if (separateWorld) scale(g, 0, 0, ReplayScale.fixedWidth(width), ReplayScale.fixedHeight(height, fixedBottom));
-        drawPixelArt(g, chrome, width, height);
-      }
-    }
-
-    private static void drawPixelArt(Graphics2D g, BufferedImage image, int width, int height) {
-      boolean integer = width % image.getWidth() == 0 && height % image.getHeight() == 0;
-      g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, integer
-          ? RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR : RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-      g.drawImage(image, 0, 0, width, height, null);
-    }
-
-    private void scale(Graphics2D g, int x, int y, int width, int height) {
-      if (width==raw.getWidth() && height==raw.getHeight()) {
-        g.drawImage(raw,x,y,null);
-        return;
-      }
-      g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, composed ?
-          RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR:RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-      g.drawImage(raw, x, y, width, height, null);
+    track.back.copy(source, header, version);
+    if (pass == ReplayRaster.Pass.COMPANION) {
+      pending = track;
+      queued = null;
+    } else {
+      queued = track;
+      if (pass == ReplayRaster.Pass.SINGLE) pending = null;
     }
   }
 
   private void command(char op, int a, int b) {
-    if (effects != null && (op == 't' || op == 'p' || op == 'd')) {
-      audioCommand++;
-      effects.control(op, a, playing, time);
+    if (op == 't' || op == 'p') {
+      clock++;
+      if (effects != null) effects.control(op, a, playing, time);
     }
-    if (open) controls.send(sceneId, op, a, b);
+    commands.send(scene, op, a, b);
   }
 
-  synchronized void end() {
-    cancelVolume();
-    if (effects != null) effects.stop();
-    effects = null;
-    renderWidth = 0;
-    paintedTargets = companionTargets = null;
-    unpainted = false;
-    dismissInspection();
-    paintedInspection.setBounds(0, 0, 0, 0);
-    open = false;
-    opening = false;
-    openingImage = crtNoise = null;
-    hideGuide();
-    displayed = spare = pending = companionSpare = null;
-    parkedSplit = null;
-    titleArea.setBounds(0,0,0,0);
-    layout=null;
-    if (action != Action.NOTICE) action = null;
-    bounds.setBounds(0, 0, 0, 0);
-    primary = alternate = track = null;
-    showingPov=false;
+  private final Rectangle box = new Rectangle(), body = new Rectangle(), popup = new Rectangle();
+  private final EnumMap<Action, Rectangle> buttons = new EnumMap<>(Action.class);
+  private Point mouse, menuOrigin;
+  private List<String> menu = List.of();
+  private int first;
+  private static final List<String> GUIDE = List.of(PovLabels.load("controls", 14));
+
+  private double aspect() {
+    if (second != null) return 2 * 765.0 / 503;
+    if (focus.recorded()) {
+      int[] camera = focus.clip.pov.at(PovTrack.CAM, focus.front.time);
+      if (camera.length >= 12 && camera[10] > 0 && camera[11] > 0) return camera[10] / (double) camera[11];
+    }
+    return WIDTH / (double) HEIGHT;
   }
 
-  synchronized void close() {
-    closed = true;
-    onViewed = null;
-    if (camera != null) camera.enabled(false);
-    end();
+  private void position(Dimension canvas) {
+    double ratio = aspect();
+    int trim = TOP + BAR, limit = min(canvas.width, (int) ((canvas.height - trim) * ratio));
+    double half = trim * ratio / 2;
+    double desired = area == 0 ? second != null ? 1540 : focus.recorded() ? 765 : fixed ? WIDTH / 2 : WIDTH
+        : sqrt(half * half + area * .01 * canvas.width * canvas.height * ratio) - half;
+    int w = max(1, min(limit, max(168, (int) round(desired))));
+    int h = min(canvas.height, trim + (int) round(w / ratio));
+    Point at = location != null ? location : new Point(canvas.width - w - 6, 6);
+    box.setSize(w, h);
+    box.setLocation(ReplayCamera.clamp(at, canvas, w, h));
+    body.setBounds(box.x, box.y + TOP, w, h - trim);
+    renderWidth = second != null ? w / 2 : w;
   }
 
-  private static int nativeWidth(boolean gameFrame, PovLayout resized) {
-    return resized != null ? resized.width() : gameFrame ? PovProjection.FIXED_WIDTH : WIDTH;
-  }
-
-  private static int nativeHeight(boolean gameFrame, PovLayout resized) {
-    return resized != null ? resized.height() : gameFrame ? PovProjection.FIXED_HEIGHT : HEIGHT;
-  }
-
-  private static final class Layout {
-    final int width, height, headerWidth, fixedBottom;
-    final boolean gameFrame;
-    final PovLayout resized;
-    final ReplaySplit split;
-    private Pane left, right;
-    final ReplayViewSwitch views;
-    final ReplayBar bar;
-    final Rectangle close, help, grip, controls, prompt;
-    private static final Action[] BUTTONS = {Action.HELP, Action.CLOSE, Action.RESIZE, Action.PLAY, Action.SEEK,
-        Action.MUTE, Action.VOLUME, Action.BLOCK,
-        Action.REAL_VIEW, Action.PK_CAM, Action.DEATH_CAM, Action.REPLAY_3D, Action.SPLIT_SCREEN};
-    private final Rectangle[] buttonBounds;
-
-    Layout(int width, int height, boolean hideHelp, boolean gameFrame, PovLayout resized,
-        boolean paired, boolean show3D, boolean sideBySide, int fixedBottom) {
-      this.fixedBottom = fixedBottom;
-      this.gameFrame=gameFrame;
-      this.resized=resized;
-      split = sideBySide ? new ReplaySplit(width, height) : null;
-      this.width = width;
-      this.height = height;
-      int margin = height >= 60 && width >= 80 ? 8 : 2;
-      if(gameFrame)margin=min(margin,8*width/nativeWidth());
-      int edge = width<200 ? 24 : width<280 ? 28 : 34;
-      int corner = max(0,min(edge,width-4));
-      int keyHeight = max(0,min(min(edge,30),sideBySide ? height/3-2 : height/2));
-      int helpWidth = hideHelp ? 0 : min(corner,max(0,width-4-corner));
-      close = new Rectangle(width-2-corner,2,corner,keyHeight);
-      help = new Rectangle(close.x-helpWidth,2,helpWidth,keyHeight);
-      headerWidth=max(0,help.x-2);
-      int barHeight = min(width < 480 ? 30 : 36, max(0, height - 2 * margin));
-      if(gameFrame)barHeight=min(barHeight,max(12,height/8-margin));
-      barHeight = min(barHeight, max(0, height - margin - keyHeight - 4));
-      controls = sideBySide ? split.controls
-          : new Rectangle(margin, height-margin-barHeight, max(0,width-2*margin), barHeight);
-      prompt=gameFrame && !sideBySide && fixedBottom == ReplayResolution.FIXED_H
-          ? coveredPrompt(width,height,resized,controls) : null;
-      views=new ReplayViewSwitch(2,2,headerWidth,max(0,min(keyHeight,controls.y-4)), paired, show3D);
-      int gripSize = min(GRIP_SIZE, min(width, max(0, height - keyHeight - 2)));
-      grip = new Rectangle(width - gripSize, height - gripSize, gripSize, gripSize);
-      bar = new ReplayBar(controls, grip);
-      buttonBounds = new Rectangle[]{help, close, grip, bar.play, bar.timeline, bar.speaker, bar.slider, bar.label,
-          views.real, views.pk, views.death, views.threeD, views.split};
-    }
-
-    private static Rectangle coveredPrompt(int width,int height,PovLayout layout,Rectangle bar) {
-      if (layout != null && !layout.shows(PovLayout.CHAT)) return null;
-      Rectangle chat=layout==null?new Rectangle(0,338,519,142):layout.bounds(PovLayout.CHAT);
-      if(chat.width<48 || chat.height<42)return null;
-      double sx=width/(double)ReplayWindow.nativeWidth(true, layout);
-      double sy=height/(double)ReplayWindow.nativeHeight(true, layout);
-      int left=max(0,(int)round((chat.x+8)*sx));
-      int right=min(width,(int)round((chat.x+chat.width-9)*sx));
-      int top=(int)round((chat.y+chat.height-PovFixed.NAME_ROW)*sy);
-      int bottom=(int)round((chat.y+chat.height-4)*sy);
-      if(bottom<=bar.y || bottom>height || top<0 || left>=right || bottom<=top)return null;
-      return new Rectangle(left,top,right-left,bottom-top);
-    }
-
-    int nativeWidth() { return ReplayWindow.nativeWidth(gameFrame, resized); }
-    int nativeHeight() { return ReplayWindow.nativeHeight(gameFrame, resized); }
-    double aspect() { return split != null ? width / (double) height
-        : nativeWidth() / (double) nativeHeight(); }
-    int nativeX(int x) { return toNative(x, width, nativeWidth()); }
-    int nativeY(int y) { return toNative(y, height, nativeHeight()); }
-
-    private boolean worldAt(int x, int y) {
-      if (!gameFrame) return true;
-      int u = nativeX(x), v = nativeY(y);
-      return resized != null ? !resized.covers(u, v) : u >= 4 && u < 516 && v >= 4 && v < fixedBottom;
-    }
-
-    void rememberPane(Rectangle box, boolean real, PovLayout layout, ReplayTargets targets, Track view) {
-      Pane pane = new Pane(box, real, layout, targets, view);
-      if (view.clip.pkVictim != null) left = pane;
-      else right = pane;
-    }
-
-    ReplayMenu inspect(ReplayTargets targets, int x, int y, Track view, ReplayMenuFont font, int time, boolean pov) {
-      Pane pane = split == null ? new Pane(new Rectangle(width, height), gameFrame, resized, targets, view)
-          : x < width / 2 ? left : right;
-      return pane == null ? null : pane.inspect(x, y, font, time, pov);
-    }
-
-    private static final class Pane {
-      final Rectangle box;
-      final boolean real;
-      final PovLayout resized;
-      final ReplayTargets targets;
-      final Track view;
-
-      Pane(Rectangle box, boolean real, PovLayout resized, ReplayTargets targets, Track view) {
-        this.box = box;
-        this.real = real;
-        this.resized = resized;
-        this.targets = targets;
-        this.view = view;
-      }
-
-      private static int fromBlit(int pixel, int extent, int source) {
-        return (int)(((2L * pixel + 1) * source - 1) / (2L * extent));
-      }
-
-      ReplayMenu inspect(int x, int y, ReplayMenuFont font, int time, boolean pov) {
-        if (!box.contains(x,y)) return null;
-        x -= box.x;
-        y -= box.y;
-        String name = view.profile.name;
-        int combat = ReplayMenu.combat(view.clip.displayLevels(time)), w = box.width, h = box.height;
-        if (!real) {
-          if (pov && view.pov != null && view.pov.coversWorld(x - 2, y - 2, w - 4, h - 4, time)) return null;
-          x -= 2; y -= 2; w -= 4; h -= 4;
-          if (targets.composedWidth == 0 || x < 0 || y < 0 || x >= w || y >= h)
-            return targets.menu(x, y, w, h, name, combat, font);
-          return targets.menuAt(fromBlit(x, w, targets.composedWidth), fromBlit(y, h, targets.composedHeight),
-              targets.composedWidth, targets.composedHeight, x, y, name, combat, font);
+  @Override public synchronized Dimension render(Graphics2D graphics) {
+    if (primary == null && (camera == null || !camera.visible())) return null;
+    Dimension canvas = size.get();
+    Graphics2D g = (Graphics2D) graphics.create();
+    try {
+      g.translate(-getBounds().x, -getBounds().y);
+      g.clipRect(0, 0, canvas.width, canvas.height);
+      g.setRenderingHint(KEY_INTERPOLATION, VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
+      if (primary != null && canvas.width > 0 && canvas.height > TOP + BAR) {
+        if (queued != null && (body.isEmpty() || g.hitClip(body.x, body.y, body.width, body.height))) {
+          if (focus != queued || second != pending) {
+            select(queued, pending, queued.back.time);
+            dismiss();
+            cancel();
+          }
+          focus.flip();
+          if (second != null) second.flip();
+          queued = pending = null;
+          if (drag != SEEK) {
+            time = focus.front.time;
+            playing = (focus.front.flags & 1) != 0;
+          }
         }
-        if (targets.composedWidth != 0) {
-          x = fromBlit(x, w, targets.composedWidth);
-          y = fromBlit(y, h, targets.composedHeight);
-          w = targets.composedWidth;
-          h = targets.composedHeight;
+        position(canvas);
+        if (g.hitClip(box.x, box.y, box.width, box.height)) {
+          long now = KillCamRuntime.now();
+          if (opened == 0 && focus.front.image != null) opened = now;
+          fill(g, Color.BLACK, box.x, box.y, box.width, box.height);
+          int left = body.x, right = left + body.width / 2;
+          int width = second == null ? body.width : body.width / 2;
+          paint(g, focus, second == null || focus.pk ? left : right, width, now);
+          if (second != null) paint(g, second, second.pk ? left : right, width, now);
+          focus.card.paint(g, focus.panel, mouse, focus.front.time, second == null ? 0 : 18);
+          if (opened != 0 && now - opened < 240)
+            fill(g, new Color(0, 0, 0, (int) max(0, min(190, 190 - (now - opened) * 190 / 240))),
+                body.x, body.y, body.width, body.height);
+          bars(g);
         }
-        int u = toNative(x, w, ReplayWindow.nativeWidth(true, resized));
-        int v = toNative(y, h, ReplayWindow.nativeHeight(true, resized));
-        if (view.pov.coversWorld(u, v, time)) return null;
-        if (resized != null) return resized.covers(u, v) ? null
-            : targets.menuAt(x, y, w, h, u, v, name, combat, font);
-        if (u < 4 || u >= 516 || v < 4 || v >= targets.fixedBottom) return null;
-        if (targets.composedWidth == 0 && targets.fixedWorld && targets.width <= ReplayResolution.FIXED_W)
-          return targets.menu(u, v, targets.width, targets.height, name, combat, font);
-        return targets.fixedWorld ? targets.menuAt(x, y, ReplayScale.fixedWidth(w),
-            ReplayScale.fixedHeight(h, targets.fixedBottom),
-            u, v, name, combat, font) : targets.menu(u, v, WIDTH, HEIGHT, name, combat, font);
+        drawMenu(g, canvas);
+        getBounds().setLocation(box.getLocation());
+      }
+      if (camera != null) camera.draw(g, canvas, box, mouse);
+      return primary == null ? null : box.getSize();
+    } finally { g.dispose(); }
+  }
+
+  private void paint(Graphics2D g, Track view, int x, int w, long now) {
+    Rectangle pane = view.panel;
+    pane.setBounds(x, body.y, w, body.height);
+    Frame frame = view.front;
+    if (frame.image == null || pane.isEmpty() || !g.hitClip(x, pane.y, w, pane.height)) return;
+    var world = view.world;
+    world.setBounds(view.recorded() ? view.hud.viewport(w, pane.height, frame.time) : new Rectangle(w, pane.height));
+    world.translate(x, pane.y);
+    boolean visible = !world.isEmpty() && g.hitClip(world.x, world.y, world.width, world.height);
+    g.setRenderingHint(KEY_INTERPOLATION, VALUE_INTERPOLATION_BILINEAR);
+    g.drawImage(frame.image, world.x, world.y, world.width, world.height, null);
+    var layer = frame.targets;
+    if (visible && !layer.labels.isEmpty()) {
+      var overlay = (Graphics2D) g.create(world.x, world.y, world.width, world.height);
+      try {
+        float ratio = (float) world.width / layer.width, scale = max(.75f, min(4, ratio));
+        if (abs(scale - round(scale)) <= round(scale) * .125f) scale = round(scale);
+        overlay.scale(scale, scale);
+        overlay.setRenderingHint(KEY_INTERPOLATION, VALUE_INTERPOLATION_BICUBIC);
+        for (var label : layer.labels) label.paint(overlay, ratio / scale);
+      } finally { overlay.dispose(); }
+    }
+    g.setRenderingHint(KEY_INTERPOLATION, VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
+    if (view.recorded()) {
+      var hud = (Graphics2D) g.create(x, pane.y, w, pane.height);
+      try { view.hud.paint(hud, w, pane.height, frame.time, frame.minimap); }
+      finally { hud.dispose(); }
+    }
+    if (second != null) {
+      String health = frame.maximum > 0 ? "   " + frame.hp + "/" + frame.maximum : "";
+      g.setFont(COMPACT);
+      String label = (view.pk ? "PK  " : "Death  ") + view.clip.name + health;
+      if (g.getFontMetrics().stringWidth(label) + 10 > w) label = view.pk ? "PK" : "Death";
+      fill(g, SHADOW, x, pane.y, g.getFontMetrics().stringWidth(label) + 10, 18);
+      text(g, label, x + 5, pane.y + 14, LIGHT);
+    }
+    if (!visible) return;
+    if (frame.fresh && view == focus && effects != null && drag != SEEK && frame.clock == clock)
+      effects.present(frame.time, playing, now);
+    frame.fresh = false;
+    if (!view.viewed && menu != GUIDE && viewed != null && view.clip.playedId != null) {
+      view.viewed = true;
+      viewed.accept(view.clip.playedId);
+    }
+  }
+
+  private void button(Graphics2D g, Action action, String label, int x, int y, int w, int h, boolean active) {
+    if (w < 1) return;
+    var r = new Rectangle(x, y, w, h);
+    buttons.put(action, r);
+    boolean hot = drag == action || mouse != null && r.contains(mouse);
+    int cx = x + w / 2, cy = y + h / 2;
+    Color ink = hot ? Color.WHITE : active ? LIGHT : IVORY;
+    if (action == INFO) {
+      fill(g, SHADOW, x + 1, y + 1, w - 2, h - 2);
+      g.setFont(TITLE);
+      centerText(g, label, cx, cy + 9, hot ? LIGHT : IVORY);
+      g.setFont(COMPACT);
+    } else if (action == RESIZE) {
+      for (int d = 4; d <= 14; d += 4) line(g, hot ? LIGHT : LIP, x + w - d - 2, y + h - 3, x + w - 3, y + h - d - 2);
+    } else if (action == SEEK || action == VOLUME) {
+      int span = max(1, w - 2 * PAD), from = x + PAD;
+      boolean seek = action == SEEK;
+      int range = seek ? max(1, end) : 100;
+      int low = from + (seek ? span * start / range : 0);
+      int head = from + span * (seek ? time : volume) / range;
+      inset(g, from - 2, cy - 5, span + 5, 11, Color.BLACK, SHADOW, LIP);
+      fill(g, HOVER, low, cy - 3, from + span - low + 1, 7);
+      fill(g, GOLD, low, cy - 3, head - low, 6);
+      fill(g, LIGHT, low, cy - 3, head - low, 1);
+      for (int i = -7; i <= 7; i++) {
+        int d = 7 - abs(i);
+        line(g, Color.BLACK, head - d, cy + i, head + d, cy + i);
+        if (d > 0) line(g, GOLD, head - d + 1, cy + i, head + d - 1, cy + i);
+        if (d > 2) line(g, hot ? Color.WHITE : LIGHT, head - d + 3, cy + i, head + d - 3, cy + i);
+      }
+    } else {
+      keycap(g, x + 1, y + 1, w - 2, h - 2, active, hot, action == CLOSE);
+      g.setColor(action == MUTE && effects == null ? Color.GRAY : ink);
+      if (action == MUTE) {
+        g.fillRect(cx-8, cy-3, 5, 6);
+        g.fillPolygon(new int[]{cx-4, cx+1, cx+1}, new int[]{cy, cy-7, cy+7}, 3);
+        if (volume == 0 || effects == null) g.drawLine(cx-6, cy-7, cx+7, cy+7);
+        else {
+          g.drawArc(cx, cy-4, 9, 8, -58, 116);
+          g.drawArc(cx-3, cy-7, 16, 14, -54, 108);
+        }
+      } else if (action == PLAY) {
+        if (playing) {
+          g.fillRect(cx-5, cy-6, 4, 12);
+          g.fillRect(cx+2, cy-6, 4, 12);
+        } else g.fillPolygon(new int[]{cx-4, cx-4, cx+7}, new int[]{cy-7, cy+7, cy}, 3);
+      } else if (action == CLOSE) {
+        for (int i = -6; i <= 6; i++) {
+          g.fillRect(cx + i - 1, cy + i, 3, 1);
+          g.fillRect(cx - i - 1, cy + i, 3, 1);
+        }
+      } else if (g.getFontMetrics().stringWidth(label) <= w - 3) centerText(g, label, cx, cy + 5, ink);
+    }
+  }
+
+  private void bars(Graphics2D g) {
+    buttons.clear();
+    g.setFont(COMPACT);
+    noTextAA(g);
+    int w = box.width, x = box.x, y = box.y, right = x + w;
+    int size = max(1, min(30, w / 7));
+    inset(g, x, y, w, TOP, STONE, LIP, SHADOW);
+    boolean pair = focus.hud != null && alternate != null && style != REPLAY_3D_ONLY;
+    boolean free = focus.hud != null && style == BOTH;
+    int title = (pair || free) && w < (pair ? 390 : 274) ? 36 : 122;
+    button(g, INFO, title == 36 ? "HC" : "HC Kill Cam", x, y, title, TOP, false);
+    x += title;
+    int tab = min(88, (right - size - x) / (pair ? free ? 4 : 3 : 2));
+    if (pair) {
+      boolean single = second == null && locked();
+      button(g, PK, tab < 54 ? "PK" : "PK Cam", x, y, tab, TOP, single && focus.pk);
+      button(g, DEATH, tab < 42 ? "D" : tab < 72 ? "Death" : "Death Cam", x += tab, y, tab, TOP, single && !focus.pk);
+      button(g, SPLIT, tab < 34 ? "S" : tab < 86 ? "Split" : "Split Screen", x += tab, y, tab, TOP, second != null);
+      x += tab;
+    } else if (free) {
+      button(g, REAL, tab < 64 ? "Real" : "Real View", x, y, tab, TOP, locked());
+      x += tab;
+    }
+    if (free) button(g, FREE, tab < 70 ? "3D" : "3D Replay", x, y, tab, TOP, !locked());
+    button(g, CLOSE, "", right - size, y, size, TOP, false);
+
+    y = body.y + body.height;
+    inset(g, box.x, y, w, BAR, STONE, LIP, SHADOW);
+    int grip = min(20, w / 9), slider = effects == null ? 0 : min(88, w / 5);
+    int audio = right - grip - size - slider;
+    button(g, PLAY, "", box.x, y, size, BAR, false);
+    button(g, SEEK, "", box.x + size, y, audio - box.x - size, BAR, false);
+    button(g, MUTE, "", audio, y, size, BAR, false);
+    button(g, VOLUME, "", audio + size, y, slider, BAR, false);
+    button(g, RESIZE, "", right - grip, y, grip, BAR, false);
+  }
+
+  private void dismiss() {
+    menu = List.of();
+    first = 0;
+    popup.setSize(0, 0);
+  }
+
+  private void drawMenu(Graphics2D g, Dimension canvas) {
+    if (menu.isEmpty()) return;
+    g.setFont(COMPACT);
+    int w = popup.width;
+    if (w == 0) {
+      w = 144;
+      for (String line : menu) w = max(w, g.getFontMetrics().stringWidth(line) + 12);
+    }
+    int n = min(menu.size(), max(1, (canvas.height - 25) / 16));
+    first = min(first, menu.size() - n);
+    popup.setSize(w, n * 16 + 23);
+    popup.setLocation(ReplayCamera.clamp(menuOrigin, canvas, w, popup.height));
+    String title = menu == GUIDE ? "Replay controls" : "Choose Option";
+    if (n < menu.size()) title += "   " + (first + 1) + "/" + menu.size();
+    menuFrame(g, popup.x, popup.y, w, popup.height, title);
+    for (int i = 0; i < n; i++) {
+      int y = popup.y + i * 16 + 33;
+      boolean hover = mouse != null && popup.contains(mouse) && mouse.y >= y - 13 && mouse.y < y + 3;
+      text(g, menu.get(first + i), popup.x + 5, y, hover ? Color.YELLOW : Color.WHITE);
+    }
+  }
+
+  private Action drag;
+  private int held, clicks, blocked, previousVolume;
+  private Point anchor, previousLocation, last;
+  private Rectangle origin;
+  private double previousArea;
+
+  synchronized boolean pointerOverReplay() {
+    return primary != null && mouse != null && (box.contains(mouse) || popup.contains(mouse));
+  }
+
+  private boolean locked() {
+    return focus.hud != null && (style == REAL_VIEW_ONLY || second != null || (focus.front.flags & 2) == 0);
+  }
+
+  private Action hit(int button, boolean alt) {
+    boolean left = button == BUTTON1, right = button == BUTTON3;
+    if ((left || right) && camera != null && camera.contains(mouse)) return NOTICE;
+    if (!pointerOverReplay()) return null;
+    if (popup.contains(mouse)) return BLOCK;
+    if (alt && (left || right)) return left ? MOVE : RESET;
+    if (right && mouse.y < body.y) return HELP;
+    for (var entry : buttons.entrySet()) if (entry.getValue().contains(mouse)) {
+      var key = entry.getKey();
+      return left && (effects != null || key != MUTE && key != VOLUME) ? key : BLOCK;
+    }
+    if (focus.card.contains(mouse)) return left ? TAB : BLOCK;
+    if (!body.contains(mouse)) return left ? MOVE : BLOCK;
+    return right ? INSPECT : locked() ? BLOCK : CAMERA;
+  }
+
+  private void cancel() {
+    if (drag == NOTICE && camera != null) camera.cancel();
+    if (drag == VOLUME) volume = previousVolume;
+    if (drag == MOVE || drag == RESIZE) {
+      area = previousArea;
+      location = previousLocation;
+    }
+    drag = null;
+  }
+
+  private void saveSound(int level) {
+    volume = max(0, min(100, level));
+    if (volume > 0) audible = volume;
+    if (saveVolume != null) saveVolume.accept(volume);
+  }
+
+  private void slide() {
+    if (drag != VOLUME && drag != SEEK) return;
+    var slider = buttons.get(drag);
+    if (slider == null) return;
+    double fraction = max(0., min(1., (mouse.x - slider.x - PAD) / (double) max(1, slider.width - 2 * PAD)));
+    if (drag == VOLUME) volume = (int) round(fraction * 100);
+    else {
+      int position = max(start, (int) round(fraction * end));
+      if (playing || position != time) command('t', position, 0);
+      playing = false;
+      time = position;
+    }
+  }
+
+  @Override public synchronized MouseEvent mousePressed(MouseEvent e) {
+    mouse = e.getPoint();
+    int button = e.getButton();
+    if (button == NOBUTTON) return e;
+    int mask = getMaskForButton(button);
+    clicks &= ~mask;
+    blocked &= ~mask;
+    if (held != 0 && held != mask) {
+      if (pointerOverReplay()) {
+        blocked |= mask;
+        e.consume();
+      }
+      return e;
+    }
+    cancel();
+    drag = hit(button, e.isAltDown());
+    if (drag != HELP) dismiss();
+    held = drag == null ? 0 : mask;
+    if (drag == null) return e;
+    e.consume();
+    anchor = mouse;
+    last = new Point();
+    previousLocation = location;
+    previousArea = area;
+    previousVolume = volume;
+    origin = new Rectangle(box);
+    if (drag == NOTICE) camera.press(mouse, e.isAltDown());
+    if (drag == INSPECT) {
+      Track view = second != null && second.panel.contains(mouse) ? second : focus;
+      menu = view.inspect(mouse);
+      menuOrigin = mouse;
+    }
+    slide();
+    return e;
+  }
+
+  @Override public synchronized MouseEvent mouseDragged(MouseEvent e) {
+    mouse = e.getPoint();
+    if (held == 0) {
+      if ((blocked & e.getModifiersEx()) != 0) e.consume();
+      return e;
+    }
+    e.consume();
+    int dx = mouse.x - anchor.x, dy = mouse.y - anchor.y;
+    if (drag == NOTICE && held == BUTTON1_DOWN_MASK) camera.drag(mouse, size.get());
+    else if (drag == RESIZE || drag == MOVE) {
+      var canvas = size.get();
+      if (drag == RESIZE) {
+        double ratio = aspect();
+        double width = max(168, origin.width + (abs(dx) >= abs(dy * ratio) ? dx : dy * ratio));
+        area = min(100, 100 * width * (TOP + BAR + width / ratio) / max(1, canvas.width) / max(1, canvas.height));
+        location = origin.getLocation();
+      } else location = ReplayCamera.clamp(new Point(origin.x + dx, origin.y + dy), canvas, origin.width, origin.height);
+    } else if (drag == CAMERA && !locked()) {
+      int x = (int) round(dx * (double) WIDTH / max(1, origin.width));
+      int y = (int) round(dy * (double) HEIGHT / max(1, origin.height - TOP - BAR));
+      if (x != last.x || y != last.y) command(e.isShiftDown() ? 'm' : 'o', x - last.x, y - last.y);
+      last.setLocation(x, y);
+    } else slide();
+    return e;
+  }
+
+  @Override public synchronized MouseEvent mouseReleased(MouseEvent e) {
+    mouse = e.getPoint();
+    int button = e.getButton();
+    if (button == NOBUTTON) return e;
+    int mask = getMaskForButton(button);
+    if ((blocked & mask) == 0 && held != mask) return e;
+    e.consume();
+    clicks |= mask;
+    blocked &= ~mask;
+    if (held != mask) return e;
+    held = 0;
+    slide();
+    Action action = drag;
+    drag = null;
+    if (action == NOTICE) camera.release(mouse, button == BUTTON3);
+    else if (focus != null && action != null) {
+      if (action == VOLUME) {
+        if (volume != previousVolume) saveSound(volume);
+      } else if (action == RESIZE || action == MOVE) {
+        if (action == RESIZE && area != previousArea) saveArea.accept(max(1, (int) round(area)));
+        if (location != previousLocation) saveLocation.accept(location);
+      } else if (action == RESET) saveLocation.accept(location = null);
+      else if (action == hit(button, e.isAltDown())) {
+        if (action.view != 0) command('v', action.view, focus.front.time);
+        else if (action == PLAY) command('p', 0, 0);
+        else if (action == MUTE) saveSound(volume == 0 ? audible : 0);
+        else if (action == TAB) focus.card.click(mouse);
+        else if (action == INFO) focus.card.open = !focus.card.open;
+        else if (action == HELP) {
+          if (menu == GUIDE) dismiss();
+          else {
+            dismiss();
+            menu = GUIDE;
+            menuOrigin = new Point(box.x, body.y);
+          }
+        } else if (action == CLOSE) {
+          command('x', 0, 0);
+          end();
+        }
       }
     }
+    return e;
+  }
 
-    Action controlAt(int x, int y, boolean left, boolean switchable) {
-      for (int i = 0; i < BUTTONS.length; i++) {
-        Action action = BUTTONS[i];
-        if (!switchable && action.view()) continue;
-        if ((left || action != Action.RESIZE) && buttonBounds[i].contains(x, y))
-          return left ? action : Action.BLOCK;
-      }
-      return null;
+  @Override public synchronized MouseEvent mouseClicked(MouseEvent e) {
+    int button = e.getButton();
+    if (button != NOBUTTON && (clicks & getMaskForButton(button)) != 0) {
+      clicks &= ~getMaskForButton(button);
+      e.consume();
+      mouse = e.getPoint();
+      if (button == BUTTON2 && e.getClickCount() == 2 && hit(button, false) == CAMERA) command('r', 0, 0);
     }
+    return e;
+  }
 
+  @Override public synchronized MouseWheelEvent mouseWheelMoved(MouseWheelEvent e) {
+    mouse = e.getPoint();
+    Action target = hit(BUTTON1, false);
+    if (target == null) return e;
+    e.consume();
+    int steps = e.getWheelRotation();
+    if (!menu.isEmpty()) first = max(0, min(menu.size() - 1, first + steps));
+    else if (drag == null && (target == VOLUME || target == MUTE)) saveSound(volume - 5 * steps);
+    else if (target == CAMERA && drag != VOLUME) command('z', steps, 0);
+    return e;
+  }
+
+  @Override public synchronized MouseEvent mouseMoved(MouseEvent e) {
+    mouse = e.getPoint();
+    if (menu != GUIDE && !popup.isEmpty() && !popup.intersects(mouse.x - 10, mouse.y - 10, 21, 21)) dismiss();
+    return e;
+  }
+
+  @Override public MouseEvent mouseEntered(MouseEvent e) { return mouseMoved(e); }
+  @Override public synchronized MouseEvent mouseExited(MouseEvent e) {
+    mouse = null;
+    if (menu != GUIDE) dismiss();
+    return e;
+  }
+
+  @Override public synchronized void keyPressed(KeyEvent e) {
+    if (camera != null && e.getKeyCode() == KeyEvent.VK_ALT && !e.isAltGraphDown()) camera.alt = true;
+  }
+
+  @Override public synchronized void keyReleased(KeyEvent e) {
+    if (camera != null && e.getKeyCode() == KeyEvent.VK_ALT) camera.alt = false;
+  }
+
+  @Override public void keyTyped(KeyEvent e) {}
+
+  @Override public synchronized void focusLost() {
+    cancel();
+    dismiss();
+    blocked |= held;
+    held = 0;
+    mouse = null;
+    if (camera != null) camera.cancel();
   }
 }

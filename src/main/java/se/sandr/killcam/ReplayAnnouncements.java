@@ -1,57 +1,50 @@
 package se.sandr.killcam;
 
 import java.util.LinkedHashMap;
-import java.util.Map;
-import java.util.concurrent.TimeUnit;
 import lombok.AllArgsConstructor;
+import static se.sandr.killcam.RecentDeaths.playerKey;
 
 final class ReplayAnnouncements<T> {
-  private static final long REPLAY_WAIT = TimeUnit.SECONDS.toMillis(15);
-  private static final long ANNOUNCEMENT_WAIT = TimeUnit.SECONDS.toMillis(90);
-  private static final int CAPACITY = 128;
-  private final Map<String, Announcement> announcements = new LinkedHashMap<>();
-  private final Map<String, Waiting<T>> waiting = new LinkedHashMap<>();
+  private final Buffer<Announcement> announcements = new Buffer<>();
+  private final Buffer<Waiting<T>> waiting = new Buffer<>();
 
   Match<T> receive(String player, String claimedKiller, long now, T replay) {
     expire(now);
-    String key = RecentDeaths.playerKey(player);
-    Announcement announcement = announcements.get(key);
-    if (announcement != null) {
-      if (claimedKiller != null) {
-        if (announcement.pkUsed || !announcement.death.killedBy(claimedKiller)) return null;
-        announcement.pkUsed = true;
-      } else {
-        if (announcement.deathUsed) return null;
-        announcement.deathUsed = true;
-      }
-      return new Match<>(announcement.death, replay, null);
+    String victim = playerKey(player);
+    var announcement = announcements.get(victim);
+    if (announcement == null) {
+      String key = claimedKiller == null ? victim : pair(victim, claimedKiller);
+      if (!waiting.containsKey(key)) waiting.put(key, new Waiting<>(now + 15_000, replay));
+      return null;
     }
-    String candidate = waitingKey(key, claimedKiller);
-    if (!waiting.containsKey(candidate)) put(waiting, candidate, new Waiting<>(now + REPLAY_WAIT, replay));
-    return null;
+    if (claimedKiller == null) {
+      if (announcement.deathUsed) return null;
+      announcement.deathUsed = true;
+    } else {
+      if (announcement.pkUsed || !announcement.death.killedBy(claimedKiller)) return null;
+      announcement.pkUsed = true;
+    }
+    return new Match<>(announcement.death, replay, null);
   }
 
   Match<T> announce(DeathBroadcast.Death death, int messageTime, long now) {
     expire(now);
-    String key = RecentDeaths.playerKey(death.player);
-    Announcement previous = announcements.get(key);
+    String key = playerKey(death.player);
+    var previous = announcements.get(key);
     if (previous != null && messageTime <= previous.messageTime) return null;
-    Waiting<T> deathClip = waiting.remove(key);
-    Waiting<T> pkClip = death.killer == null ? null : waiting.remove(waitingKey(key, death.killer));
-    Waiting<T> match = pkClip == null ? deathClip : pkClip;
-    put(announcements, key, new Announcement(death, messageTime, now + ANNOUNCEMENT_WAIT,
-        deathClip != null, pkClip != null));
-    return match == null ? null : new Match<>(death, match.replay,
-        pkClip != null && deathClip != null ? deathClip.replay : null);
+    if (previous != null) announcements.remove(key);
+    var victim = waiting.remove(key);
+    var killer = death.killer == null ? null : waiting.remove(pair(key, death.killer));
+    announcements.put(key, new Announcement(death, messageTime, now + 90_000, victim != null, killer != null));
+    if (killer != null) return new Match<>(death, killer.replay, victim == null ? null : victim.replay);
+    return victim == null ? null : new Match<>(death, victim.replay, null);
   }
 
-  private static String waitingKey(String victim, String killer) {
-    return killer == null ? victim : victim + '|' + RecentDeaths.playerKey(killer);
-  }
+  private static String pair(String victim, String killer) { return victim + '|' + playerKey(killer); }
 
   void expire(long now) {
-    announcements.values().removeIf(announcement -> announcement.expiresAt <= now);
-    waiting.values().removeIf(replay -> replay.expiresAt <= now);
+    announcements.values().removeIf(item -> item.expiresAt <= now);
+    waiting.values().removeIf(item -> item.expiresAt <= now);
   }
 
   void clear() {
@@ -59,10 +52,10 @@ final class ReplayAnnouncements<T> {
     waiting.clear();
   }
 
-  private static <T> void put(Map<String, T> map, String player, T value) {
-    map.remove(player);
-    if (map.size() >= CAPACITY) map.remove(map.keySet().iterator().next());
-    map.put(player, value);
+  private static final class Buffer<V> extends LinkedHashMap<String, V> {
+    @Override protected boolean removeEldestEntry(java.util.Map.Entry<String, V> eldest) {
+      return size() > 128;
+    }
   }
 
   @AllArgsConstructor
@@ -71,20 +64,17 @@ final class ReplayAnnouncements<T> {
     final int messageTime;
     final long expiresAt;
     boolean deathUsed, pkUsed;
-
   }
 
   @AllArgsConstructor
   static final class Match<T> {
     final DeathBroadcast.Death death;
     final T replay, also;
-
   }
 
   @AllArgsConstructor
   private static final class Waiting<T> {
     final long expiresAt;
     final T replay;
-
   }
 }

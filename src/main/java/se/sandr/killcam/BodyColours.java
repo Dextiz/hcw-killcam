@@ -1,33 +1,23 @@
 package se.sandr.killcam;
 
-import java.io.IOException;
-import java.io.InputStream;
-import java.util.Properties;
 import net.runelite.api.ModelData;
 
 /** Player design palettes from Creators Kit, licensed in META-INF/THIRD-PARTY-NOTICES.txt. */
 final class BodyColours {
   private BodyColours() {}
 
-  private static final short[][] PALETTE = load(BodyColours.class.getResourceAsStream("body-colours.properties"));
-
-  static short[][] load(InputStream input) {
+  private static final short[][] PALETTE;
+  static {
+    var data = KillCamPlugin.table("body-colours.properties");
     String[] names = {"hair", "torso", "legs", "feet", "skin", "hair.secondary", "torso.secondary"};
     int[] choices = {30, 29, 29, 6, 14, 30, 29};
-    short[][] rows = new short[names.length][];
-    try (input) {
-      if (input == null) throw new IllegalStateException("Missing body-colours.properties");
-      Properties data = new Properties();
-      data.load(input);
-      for (int i = 0; i < names.length; i++) {
-        String[] parts = data.getProperty(names[i], "").split(",", -1);
-        if (parts.length != choices[i] + 1) throw new IllegalArgumentException("Invalid palette: " + names[i]);
-        rows[i] = new short[parts.length];
-        for (int j = 0; j < parts.length; j++) rows[i][j] = Short.parseShort(parts[j].trim());
-      }
-      return rows;
-    } catch (IOException e) {
-      throw new IllegalStateException("Cannot read body-colours.properties", e);
+    PALETTE = new short[names.length][];
+    for (int i = 0; i < names.length; i++) {
+      var parts = data.getString(names[i]).split(",", -1);
+      if (parts.length != choices[i] + 1) throw new IllegalArgumentException("Invalid palette: " + names[i]);
+      short[] row = new short[parts.length];
+      PALETTE[i] = row;
+      for (int j = 0; j < parts.length; j++) row[j] = Short.parseShort(parts[j].trim());
     }
   }
 

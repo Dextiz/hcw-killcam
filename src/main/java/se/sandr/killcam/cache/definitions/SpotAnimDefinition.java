@@ -24,20 +24,26 @@
  */
 package se.sandr.killcam.cache.definitions;
 
-import lombok.Data;
+import se.sandr.killcam.cache.io.InputStream;
 
-@Data
-public class SpotAnimDefinition
-{
-	public int rotaton = 0;
-	public short[] textureToReplace;
-	public short[] textureToFind;
-	public int resizeY = 128;
-	public int animationId = -1;
-	public short[] recolorToFind;
-	public short[] recolorToReplace;
-	public int resizeX = 128;
-	public int modelId;
-	public int ambient = 0;
-	public int contrast = 0;
+public final class SpotAnimDefinition extends ModelMaterial {
+  public int modelId, animationId = -1, rotation, resizeX = 128, resizeY = 128;
+
+  public SpotAnimDefinition(byte[] bytes) {
+    var in = new InputStream(bytes);
+    for (int op; (op = in.readUnsignedByte()) != 0; ) {
+      switch (op) {
+        case 1: case 3: modelId = in.modelId(op == 3); break;
+        case 2: animationId = in.readUnsignedShort(); break;
+        case 4: resizeX = in.readUnsignedShort(); break;
+        case 5: resizeY = in.readUnsignedShort(); break;
+        case 6: rotation = in.readUnsignedShort(); break;
+        case 7: ambient = in.readUnsignedByte(); break;
+        case 8: contrast = in.readUnsignedByte(); break;
+        case 9: in.skipString(); break;
+        case 40: case 41: readPairs(in, op); break;
+        case 42: in.readShort(); break;
+      }
+    }
+  }
 }

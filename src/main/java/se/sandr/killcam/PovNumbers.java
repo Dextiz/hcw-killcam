@@ -1,21 +1,20 @@
 package se.sandr.killcam;
 
+import static se.sandr.killcam.PovPaint.*;
 import static se.sandr.killcam.PovTrack.*;
-
 import java.awt.*;
 import java.awt.image.BufferedImage;
 import java.util.Map;
 import net.runelite.api.Client;
 import net.runelite.api.FontID;
-import net.runelite.api.gameval.InterfaceID;
 import net.runelite.api.gameval.ItemID;
 import net.runelite.api.gameval.SpriteID.OrbIcon;
 import net.runelite.api.widgets.Widget;
 import net.runelite.api.widgets.WidgetType;
+import static net.runelite.api.gameval.InterfaceID.*;
 
 final class PovNumbers {
-  static final int STEP = 5, MAX = STEP * 56;
-  static final int ITEM = 1;
+  static final int STEP = 5, MAX = STEP * 56, ITEM = 1;
   private static final int GROUPED = 1 << 8, PLUS = 1 << 9, SHADOW = 1 << 10;
   static final int TIMER = 1 << 11, HOURS = 1 << 12, SUFFIX = 13;
   static final String UNITS = " smh%";
@@ -24,43 +23,33 @@ final class PovNumbers {
 
   void read(Client c, Buffer out, long t) {
     size = 0;
-    for (int id = InterfaceID.XpDrops.DROPS_0; id <= InterfaceID.XpDrops.DROPS_6; id++) {
-      Widget slot = c.getWidget(id);
-      if (slot == null || slot.isHidden()) continue;
-      Widget[] children = slot.getChildren();
-      if (children == null) continue;
-      for (int i = 0; i < Math.min(children.length, 25); i++)
-        add(children[i], InterfaceID.XP_DROPS, slot.getOpacity());
-    }
+    for (int id = XpDrops.DROPS_0; id <= XpDrops.DROPS_6; id++)
+      scan(c.getWidget(id), XP_DROPS, 0);
     out.putPrefix(DROPS, t, scratch, size);
     size = 0;
-    buffs(c.getWidget(InterfaceID.BuffBar.BUFFS), 0);
-    buffs(c.getWidget(InterfaceID.BuffBar.BUFF_DISPLAY), 0);
+    scan(c.getWidget(BuffBar.BUFFS), BUFF_BAR, 0);
+    scan(c.getWidget(BuffBar.BUFF_DISPLAY), BUFF_BAR, 0);
     out.putPrefix(BUFFS, t, scratch, size);
   }
 
-  private void buffs(Widget root, int depth) {
-    if (root == null
-        || root.isHidden()
-        || depth > 2
-        || (root.getId() >>> 16) != InterfaceID.BUFF_BAR) return;
-    Widget[] children = root.getChildren();
+  private void scan(Widget root, int group, int depth) {
+    boolean buff = group == BUFF_BAR;
+    if (root == null || root.isHidden() || depth > 2 || buff && (root.getId() >>> 16) != group) return;
+    var children = root.getChildren();
     if (children == null) return;
-    for (int i = 0; i < Math.min(children.length, 96) && size < MAX; i++) {
+    int limit = Math.min(children.length, buff ? 96 : 25);
+    for (int i = 0; i < limit && size < MAX; i++) {
       Widget child = children[i];
-      if (child == null || (child.getId() >>> 16) != InterfaceID.BUFF_BAR || child.isHidden())
-        continue;
-      if (child.getType() == WidgetType.LAYER) buffs(child, depth + 1);
-      else add(child, InterfaceID.BUFF_BAR, root.getOpacity());
+      if (child == null || (child.getId() >>> 16) != group || child.isHidden()) continue;
+      if (buff && child.getType() == WidgetType.LAYER) scan(child, group, depth + 1);
+      else add(child, buff, root.getOpacity());
     }
   }
 
-  private void add(Widget w, int group, int opacity) {
-    if (w == null || size >= MAX || (w.getId() >>> 16) != group || w.isHidden()) return;
-    int value, color = 0, style = 0;
-    int type = w.getType();
-    if (type == WidgetType.GRAPHIC || (group == InterfaceID.BUFF_BAR && type == WidgetType.MODEL)) {
-      int item = group == InterfaceID.BUFF_BAR ? w.getItemId() : -1;
+  private void add(Widget w, boolean buff, int opacity) {
+    int value, color = 0, style = 0, type = w.getType();
+    if (type == WidgetType.GRAPHIC || (buff && type == WidgetType.MODEL)) {
+      int item = buff ? w.getItemId() : -1;
       if (item > 0 && item <= ReplayItems.MAX_ID) {
         value = item;
         style = ITEM;
@@ -90,27 +79,16 @@ final class PovNumbers {
       int amount = 0, digits = 0;
       for (int i = start; i < end; i++) {
         char c = s.charAt(i);
-        if (group == InterfaceID.BUFF_BAR && digits > 0) {
-          if (c == ':' && (style & HOURS) == 0) {
-            style |= (style & TIMER) == 0 ? TIMER : HOURS;
-            continue;
-          }
-          int unit = UNITS.indexOf(c);
-          if (unit > 0 && i == end - 1) {
-            style |= unit << SUFFIX;
-            continue;
-          }
-        }
-        if (c == ',' && digits > 0) {
-          style |= GROUPED;
-          continue;
-        }
-        if (c == '+' && i == start) {
-          style |= PLUS;
-          continue;
-        }
-        if (c < '0' || c > '9' || ++digits > 9) return;
-        amount = amount * 10 + c - '0';
+        if (c >= '0' && c <= '9') {
+          if (++digits > 9) return;
+          amount = amount * 10 + c - '0';
+        } else if (c == '+' && i == start) style |= PLUS;
+        else if (digits == 0) return;
+        else if (c == ',') style |= GROUPED;
+        else if (buff && c == ':' && (style & HOURS) == 0)
+          style |= (style & TIMER) == 0 ? TIMER : HOURS;
+        else if (buff && i == end - 1 && UNITS.indexOf(c) > 0) style |= UNITS.indexOf(c) << SUFFIX;
+        else return;
       }
       if (digits == 0) return;
       value = -amount - 1;
@@ -145,24 +123,25 @@ final class PovNumbers {
           int item = ch == BUFFS ? buffItem(row.v, i) : 0;
           if (item == 0) {
             if (art.size() < limit) art.putIfAbsent(row.v[i], null);
-          } else if (stacks.size() < itemLimit) stacks.putIfAbsent(PovHud.key(item, 1), null);
+          } else if (stacks.size() < itemLimit) stacks.putIfAbsent(key(item, 1), null);
         }
   }
 
   private static String label(int n, int style) {
-    String text = Integer.toString(n);
+    if ((style & (GROUPED | TIMER | PLUS)) == 0 && style >>> SUFFIX == 0) return Integer.toString(n);
+    var text = new StringBuilder(16).append(n);
     if ((style & GROUPED) != 0)
-      for (int i = text.length() - 3; i > 0; i -= 3)
-        text = text.substring(0, i) + "," + text.substring(i);
+      for (int i = text.length() - 3; i > 0; i -= 3) text.insert(i, ',');
     if ((style & TIMER) != 0) {
       boolean hours = (style & HOURS) != 0;
-      while (text.length() < (hours ? 5 : 3)) text = "0" + text;
+      while (text.length() < (hours ? 5 : 3)) text.insert(0, '0');
       int p = text.length() - 2;
-      text = text.substring(0, p) + ":" + text.substring(p);
-      if (hours) text = text.substring(0, p - 2) + ":" + text.substring(p - 2);
+      text.insert(p, ':');
+      if (hours) text.insert(p - 2, ':');
     }
-    if ((style >>> SUFFIX) > 0) text += UNITS.charAt(style >>> SUFFIX);
-    return (style & PLUS) != 0 ? "+" + text : text;
+    if ((style >>> SUFFIX) > 0) text.append(UNITS.charAt(style >>> SUFFIX));
+    if ((style & PLUS) != 0) text.insert(0, '+');
+    return text.toString();
   }
 
   static void paint(Sample frame, Graphics2D g, Map<Integer, BufferedImage> art,
@@ -183,23 +162,18 @@ final class PovNumbers {
         g.setComposite(a == 255 ? composite : AlphaComposite.SrcOver.derive(a / 255f));
         if (v[i] > 0) {
           int item = stacks == null ? 0 : buffItem(v, i);
-          BufferedImage icon = item == 0 ? art.get(v[i]) : stacks.get(PovHud.key(item, 1));
+          BufferedImage icon = item == 0 ? art.get(v[i]) : stacks.get(key(item, 1));
           if (icon == null) continue;
-          PovPaint.fit(g, icon, x, y, w, h, false, item != 0);
+          fit(g, icon, x, y, w, h, false, item != 0);
           continue;
         }
         String text = label(-1 - v[i], style);
         int font = style & 3;
-        g.setFont(font == 1 ? PovPaint.SMALL : font == 2 ? PovPaint.NORMAL : PovPaint.BOLD);
+        g.setFont(font == 1 ? SMALL : font == 2 ? NORMAL : BOLD);
         int dx = w - g.getFontMetrics().stringWidth(text), dy = h - (font == 1 ? 8 : 11);
         int px = x + dx * Math.min(2, (style >> 2) & 3) / 2;
         int py = y + dy * Math.min(2, (style >> 4) & 3) / 2 + (font == 1 ? 10 : 13);
-        Color ink = new Color(v[i + 3]);
-        if ((style & SHADOW) != 0) PovHud.text(g, text, px, py, ink);
-        else {
-          g.setColor(ink);
-          g.drawString(text, px, py);
-        }
+        text(g, text, px, py, new Color(v[i + 3]), (style & SHADOW) != 0);
       }
     } finally {
       g.setFont(old);

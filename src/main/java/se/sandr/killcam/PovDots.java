@@ -2,17 +2,12 @@ package se.sandr.killcam;
 
 import static se.sandr.killcam.PovTrack.*;
 
-import java.util.Arrays;
 import java.util.Map;
 import net.runelite.api.Actor;
 import net.runelite.api.Player;
 
 final class PovDots {
   private final int[] entries = new int[WIDTHS[DOTS]];
-
-  void read(Map<? extends Actor, Integer> roster, int team, Buffer out, long t) {
-    read(roster, Integer::intValue, team, out, t);
-  }
 
   <T> void read(Map<? extends Actor, T> roster, java.util.function.ToIntFunction<T> key,
       int team, Buffer out, long t) {
@@ -32,7 +27,7 @@ final class PovDots {
       entries[n++] = id;
       entries[n++] = role;
     }
-    out.put(DOTS, t, n == 0 ? NONE : Arrays.copyOf(entries, n));
+    out.putPrefix(DOTS, t, entries, n);
   }
 
   static int sprite(int[] entries, int key) {

@@ -1,89 +1,62 @@
 package se.sandr.killcam;
 
+import static se.sandr.killcam.PovPaint.*;
 import java.awt.Color;
-import java.awt.Graphics2D;
-import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
+import java.util.*;
+import java.util.List;
 import net.runelite.api.Client;
 import net.runelite.api.Skill;
-import net.runelite.api.gameval.SpriteID.Staticons;
-import net.runelite.api.gameval.SpriteID.Staticons2;
-import net.runelite.client.game.SpriteManager;
-import net.runelite.client.ui.FontManager;
+import net.runelite.client.hiscore.HiscoreSkill;
 
 final class SkillTab {
-  private static final Skill[] ORDER = {
-      Skill.ATTACK, Skill.HITPOINTS, Skill.MINING, Skill.STRENGTH, Skill.AGILITY, Skill.SMITHING,
-      Skill.DEFENCE, Skill.HERBLORE, Skill.FISHING, Skill.RANGED, Skill.THIEVING, Skill.COOKING,
-      Skill.PRAYER, Skill.CRAFTING, Skill.FIREMAKING, Skill.MAGIC, Skill.FLETCHING, Skill.WOODCUTTING,
-      Skill.RUNECRAFT, Skill.SLAYER, Skill.FARMING, Skill.CONSTRUCTION, Skill.HUNTER, Skill.SAILING
-  };
-  static Skill at(int index) { return ORDER[index]; }
+  static final List<HiscoreSkill> ORDER = Arrays.stream(PovLabels.load("skills", 24))
+      .map(HiscoreSkill::valueOf).collect(java.util.stream.Collectors.toUnmodifiableList());
+  private static final Skill[] SKILLS = ORDER.stream()
+      .map(entry -> Skill.valueOf(entry.name())).toArray(Skill[]::new);
 
-  private static final int[] ICONS = {
-      Staticons.ATTACK, Staticons.HITPOINTS, Staticons.MINING, Staticons.STRENGTH, Staticons.AGILITY, Staticons.SMITHING,
-      Staticons.DEFENCE, Staticons.HERBLORE, Staticons.FISHING, Staticons.RANGED, Staticons.THIEVING, Staticons.COOKING,
-      Staticons.PRAYER, Staticons.CRAFTING, Staticons.FIREMAKING, Staticons.MAGIC, Staticons.FLETCHING, Staticons.WOODCUTTING,
-      Staticons2.RUNECRAFT, Staticons2.SLAYER, Staticons2.FARMING, Staticons2.CONSTRUCTION, Staticons2.HUNTER, Staticons2.SAILING
-  };
   static ReplayLevels.State capture(Client c, ReplayLevels.State previous, boolean death) {
     byte[] values = previous == null ? new byte[48] : previous.levels;
     int total = c.getTotalLevel();
     if (total <= 0 || total > 3000) return previous;
-    for (int i=0; i<ORDER.length; i++) {
-      int base = c.getRealSkillLevel(ORDER[i]);
-      int current = death && ORDER[i] == Skill.HITPOINTS ? 0 : c.getBoostedSkillLevel(ORDER[i]);
+    for (int i = 0; i < SKILLS.length; i++) {
+      Skill skill = SKILLS[i];
+      int base = c.getRealSkillLevel(skill);
+      int current = death && skill == Skill.HITPOINTS ? 0 : c.getBoostedSkillLevel(skill);
       if (base < 1 || base > 99 || current < 0 || current > 255) return previous;
-      if (base == values[2*i] && current == (values[2*i+1]&255)) continue;
+      int offset = 2 * i;
+      if (base == values[offset] && current == (values[offset + 1] & 255)) continue;
       if (previous != null && values == previous.levels) values = values.clone();
-      values[2*i] = (byte)base;
-      values[2*i+1] = (byte)current;
+      values[offset] = (byte) base;
+      values[offset + 1] = (byte) current;
     }
     return previous != null && values == previous.levels && total == previous.total
         ? previous : new ReplayLevels.State(values,total);
   }
 
-  private final BufferedImage[] icons = new BufferedImage[24];
-  private int loaded;
-  private ReplayLevels.State drawn;
   private BufferedImage image;
+  ReplayLevels.State drawn;
 
-  boolean load(SpriteManager sprites) {
-    for (int n=0; loaded<24 && n<6; n++,loaded++) {
-      icons[loaded] = sprites.getSprite(ICONS[loaded],0);
-      drawn = null;
-    }
-    return loaded == 24;
-  }
-
-  private static void number(Graphics2D g,String text,int center,int y) {
-    int x = center - g.getFontMetrics().stringWidth(text)/2;
-    PovHud.text(g, text, x, y, Color.YELLOW);
-  }
-
-  BufferedImage draw(ReplayLevels.State state) {
-    if (drawn == state && image != null) return image;
-    if (image == null) image = new BufferedImage(196,266,BufferedImage.TYPE_INT_RGB);
-    Graphics2D g = image.createGraphics();
-    g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING,RenderingHints.VALUE_TEXT_ANTIALIAS_OFF);
-    g.setFont(FontManager.getRunescapeSmallFont());
-    g.setColor(new Color(47,40,33));
-    g.fillRect(0,0,196,266);
-    for (int i=0;i<24;i++) {
-      int x=5+i%3*62, y=5+i/3*30;
-      ReplayProfileCard.inset(g,x,y,62,30,ReplayProfileCard.STONE,ReplayProfileCard.LIP,ReplayProfileCard.SHADOW);
-      g.setColor(Color.BLACK);
-      g.drawLine(x+33,y+25,x+55,y+3);
-      PovPaint.center(g, icons[i], x + 15, y + 15);
-      number(g,""+state.current(i),x+36,y+12);
-      number(g,""+state.base(i),x+52,y+25);
-    }
-    g.setColor(Color.BLACK);
-    g.fillRect(5,245,186,17);
-    number(g,"Total level: "+state.total,98,257);
-    g.setColor(ReplayProfileCard.LIP);
-    g.drawRect(1,1,193,263);
-    g.dispose();
+  BufferedImage draw(ReplayLevels.State state, Map<Integer, BufferedImage> art) {
+    if (drawn != null && state.total == drawn.total && Arrays.equals(state.levels, drawn.levels)) return image;
+    image = raster(image, 190, 261, BufferedImage.TYPE_INT_ARGB, g -> {
+      g.setBackground(new Color(0, true));
+      g.clearRect(0, 0, 190, 261);
+      noTextAA(g);
+      g.setFont(SMALL);
+      for (int i = 0; i < ORDER.size(); i++) {
+        int x = 1 + i % 3 * 63, y = 1 + i / 3 * 30;
+        g.drawImage(art.get(187), x, y, null);
+        g.drawImage(art.get(188), x + 31, y, null);
+        center(g, art.get(ORDER.get(i).getSpriteId()), x + 15, y + 15);
+        centerText(g, "" + state.current(i), x + 37, y + 12, Color.YELLOW);
+        centerText(g, "" + state.base(i), x + 53, y + 25, Color.YELLOW);
+      }
+      for (int x = 36; x <= 144; x += 36) g.drawImage(art.get(191), x, 241, null);
+      g.drawImage(art.get(189), 1, 241, null);
+      g.drawImage(art.get(190), 153, 241, null);
+      centerText(g, "Total level: " + state.total, 95, 255, Color.YELLOW);
+    });
     drawn = state;
     return image;
   }

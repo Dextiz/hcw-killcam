@@ -27,132 +27,123 @@ package se.sandr.killcam.cache.io;
 import java.nio.ByteBuffer;
 import java.nio.charset.Charset;
 
-public final class InputStream
-{
-	private static final Charset CP1252 = Charset.forName("windows-1252");
+public final class InputStream {
+  private static final Charset CP1252 = Charset.forName("windows-1252");
 
-	private final ByteBuffer buffer;
+  private final ByteBuffer buffer;
 
-	public InputStream(byte[] buffer)
-	{
-		this.buffer = ByteBuffer.wrap(buffer);
-	}
+  public InputStream(byte[] buffer) {
+    this.buffer = ByteBuffer.wrap(buffer);
+  }
 
-	public void skip(int length)
-	{
-		buffer.position(buffer.position() + length);
-	}
+  public void skip(int length) {
+    buffer.position(buffer.position() + length);
+  }
 
-	public byte readByte()
-	{
-		return buffer.get();
-	}
+  public byte readByte() {
+    return buffer.get();
+  }
 
-	public int readUnsignedByte()
-	{
-		return this.readByte() & 0xFF;
-	}
+  public int readUnsignedByte() {
+    return buffer.get() & 255;
+  }
 
-	public int readUnsignedShort()
-	{
-		return buffer.getShort() & 0xFFFF;
-	}
+  public int readUnsignedShort() {
+    return buffer.getShort() & 0xFFFF;
+  }
 
-	public short readShort()
-	{
-		return buffer.getShort();
-	}
+  public short readShort() {
+    return buffer.getShort();
+  }
 
-	public void readPairs(short[] find, short[] replace)
-	{
-		for (int i = 0; i < find.length; i++)
-		{
-			find[i] = readShort();
-			replace[i] = readShort();
-		}
-	}
+  public void readPairs(short[] find, short[] replace) {
+    for (int i = 0; i < find.length; i++) {
+      find[i] = readShort();
+      replace[i] = readShort();
+    }
+  }
 
-	public int readUnsigned24BitInt()
-	{
-		return (this.readUnsignedByte() << 16) + (this.readUnsignedByte() << 8) + this.readUnsignedByte();
-	}
+  public int readUnsigned24BitInt() {
+    return readUnsignedByte() << 16 | readUnsignedShort();
+  }
 
-	public int readInt()
-	{
-		return buffer.getInt();
-	}
+  public int readInt() {
+    return buffer.getInt();
+  }
 
-	public byte peek()
-	{
-		return buffer.get(buffer.position());
-	}
+  public byte peek() {
+    return buffer.get(buffer.position());
+  }
 
-	public int readBigSmart2()
-	{
-		if (peek() < 0)
-		{
-			return readInt() & Integer.MAX_VALUE;
-		}
-		int value = readUnsignedShort();
-		return value == 32767 ? -1 : value;
-	}
+  public int readBigSmart2() {
+    if (peek() < 0) {
+      return readInt() & Integer.MAX_VALUE;
+    }
+    int value = readUnsignedShort();
+    return value == 32767 ? -1 : value;
+  }
 
-	public int readUnsignedShortSmartMinusOne()
-	{
-		int peek = this.peek() & 0xFF;
-		return peek < 128 ? this.readUnsignedByte() - 1 : this.readUnsignedShort() - 0x8001;
-	}
+  public int modelId(boolean wide) {
+    return wide ? readInt() : readUnsignedShort();
+  }
 
-	public int readUnsignedShortSmart()
-	{
-		int peek = this.peek() & 0xFF;
-		return peek < 128 ? this.readUnsignedByte() : this.readUnsignedShort() - 0x8000;
-	}
+  public int[] modelIds(int count, boolean wide, int[] types) {
+    int[] models = new int[count];
+    for (int i = 0; i < count; i++) {
+      models[i] = modelId(wide);
+      if (types != null) types[i] = readUnsignedByte();
+    }
+    return models;
+  }
 
-	public int readUnsignedIntSmartShortCompat()
-	{
-		int var1 = 0;
+  public int readUnsignedShortSmart() {
+    return peek() >= 0 ? readUnsignedByte() : readUnsignedShort() - 0x8000;
+  }
 
-		int var2;
-		for (var2 = this.readUnsignedShortSmart(); var2 == 32767; var2 = this.readUnsignedShortSmart())
-		{
-			var1 += 32767;
-		}
+  public int readUnsignedIntSmartShortCompat() {
+    int total = 0, part;
+    do {
+      part = readUnsignedShortSmart();
+      total += part;
+    } while (part == 32767);
+    return total;
+  }
 
-		var1 += var2;
-		return var1;
-	}
+  public void skipString() {
+    while (buffer.get() != 0) {
+    }
+  }
 
-	public String readString()
-	{
-		int start = buffer.position();
-		while (buffer.get() != 0)
-		{
-		}
-		return new String(buffer.array(), start, buffer.position() - start - 1, CP1252)
-			.replace('\uFFFD', '?');
-	}
+  public String readString2() {
+    if (readByte() != 0) throw new IllegalStateException("Invalid jstr2");
+    int start = buffer.position();
+    skipString();
+    return new String(buffer.array(), start, buffer.position() - start - 1, CP1252)
+        .replace('\uFFFD', '?');
+  }
 
-	public String readString2()
-	{
-		if (readByte() != 0) throw new IllegalStateException("Invalid jstr2");
-		return readString();
-	}
+  public void skipOp(int kind) {
+    skip(kind == 0 ? 2 : kind == 1 ? 13 : 15);
+    skipString();
+  }
 
-	public void skipOp(int kind)
-	{
-		skip(kind == 0 ? 2 : kind == 1 ? 13 : 15);
-		readString();
-	}
+  // Object, NPC and item records share names, actions, parameters and a three-op action extension.
+  public int modelOpcode(int firstExtension) {
+    while (true) {
+      int code = readUnsignedByte();
+      if (code == 2 || code >= 30 && code <= 34) skipString();
+      else if (code == 249) skipParams();
+      else if (code >= firstExtension && code < firstExtension + 3) skipOp(code - firstExtension);
+      else return code;
+    }
+  }
 
-	public void skipParams()
-	{
-		for (int left = readUnsignedByte(); left > 0; left--)
-		{
-			int type = readUnsignedByte();
-			skip(3);
-			if (type == 1) readString();
-			else skip(type == 2 ? 8 : 4);
-		}
-	}
+  public void skipParams() {
+    for (int left = readUnsignedByte(); left > 0; left--) {
+      int type = readUnsignedByte();
+      skip(3);
+      if (type == 1) skipString();
+      else skip(type == 2 ? 8 : 4);
+    }
+  }
 }

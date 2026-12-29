@@ -1,6 +1,7 @@
 package se.sandr.killcam;
 
-import static se.sandr.killcam.ReplayMotion.clamp;
+import static java.lang.Math.*;
+import static se.sandr.killcam.ReplayRaster.clamp;
 import se.sandr.killcam.KillCamConfig.ReplayStyle;
 
 final class ReplayPlayback {
@@ -37,7 +38,7 @@ final class ReplayPlayback {
   }
 
   private int halfTime(long now) {
-    return (int) Math.min(duration * 2, halfMillis + (playing ? Math.max(0, now - anchor) * speed : 0));
+    return (int) min(duration * 2, halfMillis + (playing ? max(0, now - anchor) * speed : 0));
   }
 
   int time(long now) { return halfTime(now) / 2; }
@@ -53,8 +54,6 @@ final class ReplayPlayback {
 
   void finalFrameRendered(long now) { anchor = now; }
 
-  boolean expired(long now) { return expired(now, false); }
-
   boolean expired(long now, boolean queued) {
     return finished && now - anchor >= (queued ? FINAL_FRAME_MS : closeDelay);
   }
@@ -69,7 +68,7 @@ final class ReplayPlayback {
     start = from;
     duration = until;
     if (previous < start * 2 || previous > duration * 2 || atEnd && playing) {
-      halfMillis = Math.max(start * 2, Math.min(duration * 2, previous));
+      halfMillis = max(start * 2, min(duration * 2, previous));
       anchor = now;
     }
     if (finished && previous < duration * 2) finished = false;
@@ -78,41 +77,40 @@ final class ReplayPlayback {
   void switchRecording(int from, int until, long now) {
     range(from, until, now);
     camera = saved3d = null;
-    if (style == ReplayStyle.REPLAY_3D_ONLY) selectView(REPLAY_3D);
+    if (style == ReplayStyle.REPLAY_3D_ONLY) selectView(REPLAY_3D, null, 0);
   }
 
   boolean applyStyle(ReplayStyle next) {
     if (!hasRealView || style == next) return false;
     style = next;
-    if (style == ReplayStyle.REAL_VIEW_ONLY) selectView(REAL_VIEW);
-    if (style == ReplayStyle.REPLAY_3D_ONLY) selectView(REPLAY_3D);
+    if (style == ReplayStyle.REAL_VIEW_ONLY) selectView(REAL_VIEW, null, 0);
+    if (style == ReplayStyle.REPLAY_3D_ONLY) selectView(REPLAY_3D, null, 0);
     return true;
   }
 
-  private void selectView(int view) {
-    if (view == REAL_VIEW || view == 0 && camera != null) {
-      if (camera != null) saved3d = camera;
+  private boolean selectView(int view, ReplayScene scene, int time) {
+    if (view == 0) view = camera == null ? REPLAY_3D : REAL_VIEW;
+    if (view == REAL_VIEW && camera != null) {
+      saved3d = camera;
       camera = null;
-    } else if (camera == null && (view == REPLAY_3D || view == 0)) {
-      if (saved3d == null) {
-        int[] standard = ReplayClip.standardCamera();
-        saved3d = new Camera(standard[0], standard[1], standard[2]);
-      }
-      camera = saved3d;
+      return true;
     }
+    if (view != REPLAY_3D || camera != null) return false;
+    if (scene != null) {
+      Camera recorded = PovProjection.manual(scene.clip, max(start, min(duration, time)));
+      if (recorded != null) saved3d = recorded;
+    }
+    if (saved3d == null) {
+      var standard = ReplayClip.standardCamera();
+      saved3d = new Camera(standard[0], standard[1], standard[2]);
+    }
+    camera = saved3d;
+    return true;
   }
 
   boolean control(char op, int a, int b, ReplayScene scene, long now) {
-    if (op == 'v') {
-      if (!hasRealView || style != ReplayStyle.BOTH) return false;
-      boolean wasReal = camera == null;
-      selectView(a);
-      if (wasReal && camera != null && a == REPLAY_3D) {
-        Camera recorded = PovProjection.manual(scene.clip, Math.max(start, Math.min(duration, b)));
-        if (recorded != null) camera = saved3d = recorded;
-      }
-      return wasReal != (camera == null);
-    }
+    if (op == 'v') return hasRealView && style == ReplayStyle.BOTH
+        && selectView(a, a == REPLAY_3D ? scene : null, b);
     if (hasRealView && camera == null && (op == 'r' || op == 'o' || op == 'z' || op == 'm')) return false;
     if (op == 'p' || op == 't' || op == 'd' || op == 's' && playing) {
       halfMillis = halfTime(now);
@@ -128,24 +126,21 @@ final class ReplayPlayback {
         break;
       case 't':
       case 'd':
-        halfMillis = 2 * Math.max(start, Math.min(duration, op == 't' ? a : halfMillis / 2 + a));
+        halfMillis = 2 * max(start, min(duration, op == 't' ? a : halfMillis / 2 + a));
         playing = false;
         break;
       case 's':
         speed = speed == 2 ? 1 : speed == 1 ? 4 : 2;
         break;
       case 'r':
-        camera = null;
-        saved3d = null;
-        if (hasRealView) selectView(REPLAY_3D);
+        camera = saved3d = null;
+        if (hasRealView) selectView(REPLAY_3D, null, 0);
         break;
       case 'o':
       case 'z':
       case 'm':
         if (camera == null) camera = scene.camera(time(now));
         moveCamera(op, a, b);
-        break;
-      default:
         break;
     }
     return true;
@@ -154,16 +149,14 @@ final class ReplayPlayback {
   private void moveCamera(char op, int a, int b) {
     if (op == 'o') {
       float yaw = camera.yaw - a * 3f;
-      camera.yaw = yaw - 2048 * (float) Math.floor(yaw / 2048);
+      camera.yaw = yaw - 2048 * (float) floor(yaw / 2048);
       camera.pitch = clamp(camera.pitch + b * 2f, 60, 490);
     } else if (op == 'z') {
-      camera.distance = clamp(camera.distance * (float) Math.pow(1.14, clamp(a, -12, 12)), 360, 5400);
+      camera.distance = clamp(camera.distance * (float) pow(1.14, clamp(a, -12, 12)), 360, 5400);
     } else {
-      float angle = camera.yaw * ReplayMotion.ANGLE;
-      float sin = (float) Math.sin(angle), cos = (float) Math.cos(angle);
-      float scale = camera.distance / (ReplayRaster.FOCAL * 128);
-      float right = -a * scale;
-      float away = b * scale / Math.max(.25f, (float) Math.sin(camera.pitch * ReplayMotion.ANGLE));
+      float angle = camera.yaw * ReplayRaster.ANGLE, sin = (float) sin(angle), cos = (float) cos(angle);
+      float scale = camera.distance / (ReplayRaster.FOCAL * 128), right = -a * scale;
+      float away = b * scale / max(.25f, (float) sin(camera.pitch * ReplayRaster.ANGLE));
       camera.x = clamp(camera.x + right * cos - away * sin, -10, 10);
       camera.y = clamp(camera.y + right * sin + away * cos, -10, 10);
     }

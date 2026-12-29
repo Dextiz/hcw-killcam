@@ -3,32 +3,10 @@ package se.sandr.killcam;
 final class ReplayFixture {
   static final int DEATH = ReplayClip.BEFORE + 600;
 
-  static void loadPlayer(ReplayEngine.Assets assets) {
-    net.runelite.api.Model model = (net.runelite.api.Model) java.lang.reflect.Proxy.newProxyInstance(
-        net.runelite.api.Model.class.getClassLoader(), new Class<?>[]{net.runelite.api.Model.class},
-        (proxy, method, args) -> {
-          switch (method.getName()) {
-            case "getVerticesCount": return 3;
-            case "getFaceCount": return 1;
-            case "getVerticesX": return new float[]{0, 60, 0};
-            case "getVerticesY": return new float[]{0, 0, -60};
-            case "getVerticesZ": return new float[3];
-            case "getFaceIndices1": return new int[]{0};
-            case "getFaceIndices2": return new int[]{1};
-            case "getFaceIndices3": return new int[]{2};
-            case "getFaceColors1":
-            case "getFaceColors2":
-            case "getFaceColors3": return new int[]{100};
-            default: return null;
-          }
-        });
-    if (!assets.model(0, model)) throw new AssertionError("Could not load test model");
-  }
-
   static ReplayClip clip(int revision) {
     ReplayRecorder recorder = new ReplayRecorder();
     for (int time = 0; time <= DEATH + ReplayClip.AFTER; time += 100)
-      recorder.sample(time, sample(time, revision));
+      recorder.sample(sample(time, revision));
     if (recorder.finish(DEATH + ReplayClip.AFTER) != null)
       throw new IllegalStateException("Recorder released an unconfirmed death");
     recorder.confirm(DEATH + ReplayClip.AFTER + 500, DEATH);
@@ -113,11 +91,11 @@ final class ReplayFixture {
 
   static ReplayClip pkClip(int revision) {
     ReplayRecorder recorder = new ReplayRecorder();
-    for (int time = 0; time < DEATH; time += 100) recorder.sample(time, pkSample(time, revision));
-    ReplayRecorder pk = recorder.forkForPk(DEATH, pkSample(DEATH, revision), "Mega Hard");
+    for (int time = 0; time < DEATH; time += 100) recorder.sample(pkSample(time, revision));
+    ReplayRecorder pk = recorder.forkForPk(pkSample(DEATH, revision), "Mega Hard");
     if (pk == null) throw new IllegalStateException("Expected engaged PK victim");
     for (int time = DEATH + 100; time <= DEATH + ReplayClip.AFTER; time += 100)
-      pk.sample(time, pkSample(time, revision));
+      pk.sample(pkSample(time, revision));
     ReplayClip clip = pk.finish(DEATH + ReplayClip.AFTER);
     if (clip == null) throw new IllegalStateException("Expected a complete PK replay");
     return clip;
@@ -125,6 +103,7 @@ final class ReplayFixture {
 
   static KillCamRuntime.Sample sample(int time, int revision) {
     KillCamRuntime.Sample sample = new KillCamRuntime.Sample();
+    sample.time = time;
     sample.world = 300;
     sample.revision = revision;
     sample.name = "HCW Demo";

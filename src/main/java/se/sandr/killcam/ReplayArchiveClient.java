@@ -4,12 +4,10 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
-import java.util.function.BooleanSupplier;
-import java.util.function.LongSupplier;
-import java.util.function.IntSupplier;
+import java.util.function.*;
 import lombok.RequiredArgsConstructor;
 import okhttp3.*;
+import static se.sandr.killcam.RealViewPacket.*;
 
 final class ReplayArchiveClient implements AutoCloseable {
   static final long RETENTION_MS = ReplayNames.WEEK_MS;
@@ -23,7 +21,7 @@ final class ReplayArchiveClient implements AutoCloseable {
 
   @RequiredArgsConstructor
   enum Order {
-    NEWEST("newest", "Newest"), TOTAL("total", "Highest total"), BANK("bank", "Highest bank value");
+    NEWEST("newest", "Newest"), TOTAL("total", "Highest total"), BANK("bank", "Highest bank");
 
     final String query;
     private final String label;
@@ -40,41 +38,43 @@ final class ReplayArchiveClient implements AutoCloseable {
     final int total;
     final long bank;
     final int kind;
-    volatile boolean downloadedWithoutCamera;
-    volatile boolean extended;
 
     Entry(long id, long at, String player, int revision, boolean pk, int total, long bank) {
       this(id,at,player,revision,pk,total,bank,ReplayDetails.HCW);
     }
 
     long rank(Order order) {
-      switch (order) {
-        case TOTAL: return total == 0 ? -1 : total;
-        case BANK: return bank;
-        default: return 0;
-      }
+      if (order == Order.BANK) return bank;
+      return order == Order.TOTAL ? (total == 0 ? -1 : total) : 0;
+    }
+
+    private boolean identifies(int type, int version, boolean kill, String name) {
+      return kind == type && revision == version && pk == kill
+          && RecentDeaths.playerKey(player).equals(RecentDeaths.playerKey(name));
     }
 
     RecentDeaths.Death open(byte[] data, LongSupplier expiry, IntSupplier sources, Boolean week) throws IOException {
-      RealViewPacket packet = RealViewPacket.received(data);
+      RealViewPacket packet = received(data);
       if (week != null && (week != ReplayDetails.week(packet.base) || kind != ReplayDetails.kind(packet.base)))
         throw new IOException("Cached replay does not match its header");
       ReplayClip clip = decodePublic(packet);
       long remaining = expiry.getAsLong();
-      if (remaining <= 0 || (sources.getAsInt() & clip.kind) == 0 || clip.kind != kind || clip.revision != revision
-          || pk != (clip.pkVictim != null) || !RecentDeaths.playerKey(player).equals(RecentDeaths.playerKey(clip.deceased())))
+      if (remaining <= 0 || (sources.getAsInt() & clip.kind) == 0
+          || !identifies(clip.kind, clip.revision, clip.pkVictim != null, clip.deceased()))
         throw new IOException("Invalid or expired archived replay");
       clip.archiveTotalLevel = total;
       return packet.entry(favoriteId(), clip, at, KillCamRuntime.now() + remaining, true);
+    }
+
+    boolean matches(ReplayFiles.Identity other, int type, int version) {
+      return kind == type && revision == version && other.id.equals(favoriteId()) && other.sameEvent(player, pk, at);
     }
 
     UUID favoriteId() { return new UUID(0, id); }
     long expiresAt() { return at + RETENTION_MS; }
 
     void select(RecentDeaths.Death death) {
-      if (death.fromRelay && death.id.equals(favoriteId()) && death.revision == revision && pk == death.pk
-          && death.kind == kind && death.player.equals(RecentDeaths.playerKey(player))
-          && Math.abs(at - death.receivedAt) <= RecentDeaths.MAX_CLIP_DELAY_MS) {
+      if (death.fromRelay && matches(death, death.kind, death.revision)) {
         death.archiveSelection = this;
         if (death.filterTotal == 0) death.filterTotal = total;
       }
@@ -124,7 +124,7 @@ final class ReplayArchiveClient implements AutoCloseable {
     long lastRank = before == null ? Long.MAX_VALUE : before.rank(order);
     try {
       for (String line : new String(bytes, StandardCharsets.US_ASCII).split("\n")) {
-        String[] field = line.split("\t", -1);
+        var field = line.split("\t", -1);
         if (field.length < 7 || field.length > 9 || field.length == 9 && !"1".equals(field[8])
             || entries.size() >= PAGE_SIZE) throw new IOException("Invalid history page");
         long id = Long.parseLong(field[0]), at = Long.parseLong(field[1]);
@@ -138,8 +138,7 @@ final class ReplayArchiveClient implements AutoCloseable {
         int kind = field.length >= 8 ? ReplayDetails.mask(field[7]) : ReplayDetails.HCW;
         if (!ReplayDetails.known(kind) || kind != ReplayDetails.HCW && "1".equals(field[3]))
           throw new IOException("Invalid death category");
-        Entry entry = new Entry(id, at, field[4], revision, "1".equals(field[3]), total, bank,kind);
-        entry.extended = field.length == 9;
+        var entry = new Entry(id, at, field[4], revision, "1".equals(field[3]), total, bank,kind);
         long rank = entry.rank(order);
         if (rank > lastRank || (rank == lastRank && id >= lastId)) throw new IOException("Unsorted history page");
         entries.add(entry);
@@ -152,9 +151,7 @@ final class ReplayArchiveClient implements AutoCloseable {
     return List.copyOf(entries);
   }
 
-  static ReplayClip decodePublic(RealViewPacket packet) throws IOException {
-    return packet.publicClip();
-  }
+  static ReplayClip decodePublic(RealViewPacket packet) throws IOException { return packet.publicClip(); }
 
   static boolean validPlayer(String name) { return ReplayNames.valid(name); }
 
@@ -162,23 +159,20 @@ final class ReplayArchiveClient implements AutoCloseable {
 
   CompletableFuture<RecentDeaths.Death> download(Entry entry, BooleanSupplier lowMemory) {
     if (lowMemory.getAsBoolean()) return CompletableFuture.failedFuture(new LowMemoryException());
-    HttpUrl url = endpoint.newBuilder().addQueryParameter("replay", Long.toString(entry.id)).build();
-    return get(url, RealViewPacket.MAX_PACKET, bytes -> {
+    var url = endpoint.newBuilder().addQueryParameter("replay", Long.toString(entry.id)).build();
+    return get(url, MAX_PACKET, bytes -> {
       if (lowMemory.getAsBoolean()) throw new LowMemoryException();
-      var replay = entry.open(bytes, () -> Math.min(RETENTION_MS, entry.expiresAt() - System.currentTimeMillis()), () -> sources, null);
-      entry.extended = RealViewPacket.expanded(bytes);
-      entry.downloadedWithoutCamera = replay.playbackPov() == null
-          && (replay.data.length == bytes.length || RealViewPacket.expanded(bytes) && !RealViewPacket.hasSceneCamera(bytes));
-      return replay;
+      return entry.open(bytes, () -> Math.min(RETENTION_MS, entry.expiresAt() - System.currentTimeMillis()), () -> sources, null);
     });
   }
 
   static final class TemporaryFailure extends IOException {
     final int minimumDelay;
     TemporaryFailure(IOException cause) { this(cause, 0); }
-    TemporaryFailure(IOException cause, int minimumDelay) {
+    TemporaryFailure(Response response) { this(new IOException("HTTP " + response.code()), ReplayNetwork.retryAfterMillis(response)); }
+    TemporaryFailure(IOException cause, int delay) {
       super(cause);
-      this.minimumDelay = minimumDelay;
+      minimumDelay = delay;
     }
   }
 
@@ -186,7 +180,7 @@ final class ReplayArchiveClient implements AutoCloseable {
 
   private synchronized <T> CompletableFuture<T> get(HttpUrl url, int limit, Parse<T> parse) {
     var request = ReplayRelay.request(url, sources);
-    if (url.queryParameter("history") != null) request.header(RealViewPacket.INDEX_HEADER, "1");
+    if (url.queryParameter("history") != null) request.header(INDEX_HEADER, "1");
     return requests.request(http.newCall(request.build()), value -> {
       ResponseBody body = value.body();
       int code = value.code();
@@ -194,27 +188,26 @@ final class ReplayArchiveClient implements AutoCloseable {
         int delay = ReplayNetwork.retryAfterMillis(value);
         if (delay >= 0) throw new TemporaryFailure(new IOException("History unavailable: HTTP " + code), delay);
       }
-      int allowed = limit == RealViewPacket.MAX_PACKET && !"1".equals(value.header(RealViewPacket.SCENE_HEADER))
+      int allowed = limit == MAX_PACKET && !"1".equals(value.header(SCENE_HEADER))
           ? ReplayCodec.LIMIT : limit;
       if (!url.equals(value.request().url()) || code != 200
           || !"1".equals(value.header(HEADER)) || body == null || body.contentLength() > allowed)
         throw new IOException("History unavailable: HTTP " + code);
       byte[] bytes;
       try {
-        bytes = body.byteStream().readNBytes(allowed + 1);
+        bytes = ReplayNetwork.read(body, allowed);
       } catch (IOException interrupted) {
         throw new TemporaryFailure(interrupted);
       }
-      if (bytes.length > allowed || allowed != limit && RealViewPacket.expanded(bytes))
+      if (bytes.length > allowed || allowed != limit && expanded(bytes))
         throw new IOException("Invalid history response size or format");
-      return bytes;
-    }, TemporaryFailure::new).thenApply(bytes -> {
-      try {
-        return parse.read(bytes);
-      } catch (IOException e) {
-        throw new CompletionException(e);
-      }
-    });
+      return parse.read(bytes);
+    }, TemporaryFailure::new);
+  }
+
+  synchronized void reset(int mask) {
+    sources = mask;
+    requests.cancel();
   }
 
   @Override public synchronized void close() { requests.close(); }

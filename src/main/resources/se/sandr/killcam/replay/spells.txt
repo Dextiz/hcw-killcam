@@ -1,0 +1,199 @@
+
+
+
+
+
+League Home Teleport
+Lumbridge Home Teleport
+Minigame Teleport
+Minigame Teleport
+Minigame Teleport
+Minigame Teleport
+Wind Strike
+Confuse
+Enchant Crossbow Bolt
+Water Strike
+Enchant Jewellery
+Lvl-1 Enchant
+Earth Strike
+Weaken
+Fire Strike
+Bones to Bananas
+Wind Bolt
+Curse
+Bind
+Low Level Alchemy
+Water Bolt
+Varrock Teleport
+Lvl-2 Enchant
+Earth Bolt
+Lumbridge Teleport
+Telekinetic Grab
+Fire Bolt
+Falador Teleport
+Crumble Undead
+Teleport to Your House
+Wind Blast
+Superheat Item
+Camelot Teleport
+Water Blast
+Kourend Castle Teleport
+Lvl-3 Enchant
+Iban Blast
+Snare
+Magic Dart
+Ardougne Teleport
+Earth Blast
+Civitas illa Fortis Teleport
+High Level Alchemy
+Charge Water Orb
+Lvl-4 Enchant
+Watchtower Teleport
+Fire Blast
+Charge Earth Orb
+Bones to Peaches
+Saradomin Strike
+Claws of Guthix
+Flames of Zamorak
+Trollheim Teleport
+Wind Wave
+Charge Fire Orb
+Ape Atoll Teleport
+Water Wave
+Charge Air Orb
+Vulnerability
+Lvl-5 Enchant
+Earth Wave
+Enfeeble
+Teleother Lumbridge
+Fire Wave
+Entangle
+Stun
+Charge
+Wind Surge
+Teleother Falador
+Water Surge
+Tele Block
+Teleport to Target
+Lvl-6 Enchant
+Teleother Camelot
+Earth Surge
+Lvl-7 Enchant
+Fire Surge
+Teleport Boat to Me
+Teleport Me to Boat
+Ice Rush
+Ice Blitz
+Ice Burst
+Ice Barrage
+Blood Rush
+Blood Blitz
+Blood Burst
+Blood Barrage
+Smoke Rush
+Smoke Blitz
+Smoke Burst
+Smoke Barrage
+Shadow Rush
+Shadow Blitz
+Shadow Burst
+Shadow Barrage
+Paddewwa Teleport
+Senntisten Teleport
+Kharyrll Teleport
+Lassar Teleport
+Dareeyak Teleport
+Carrallangar Teleport
+Annakarl Teleport
+Ghorrock Teleport
+Edgeville Home Teleport
+Lunar Home Teleport
+Bake Pie
+Cure Plant
+Monster Examine
+NPC Contact
+Cure Other
+Humidify
+Moonclan Teleport
+Tele Group Moonclan
+Cure Me
+Hunter Kit
+Waterbirth Teleport
+Tele Group Waterbirth
+Cure Group
+Stat Spy
+Barbarian Teleport
+Tele Group Barbarian
+Superglass Make
+Tan Leather
+Khazard Teleport
+Tele Group Khazard
+Dream
+String Jewellery
+Stat Restore Pot Share
+Magic Imbue
+Fertile Soil
+Boost Potion Share
+Fishing Guild Teleport
+Tele Group Fishing Guild
+Plank Make
+Catherby Teleport
+Tele Group Catherby
+Recharge Dragonstone
+Ice Plateau Teleport
+Tele Group Ice Plateau
+Energy Transfer
+Heal Other
+Vengeance Other
+Vengeance
+Heal Group
+Spellbook Swap
+Geomancy
+Spin Flax
+Ourania Teleport
+Arceuus Home Teleport
+Basic Reanimation
+Arceuus Library Teleport
+Adept Reanimation
+Expert Reanimation
+Master Reanimation
+Draynor Manor Teleport
+
+Mind Altar Teleport
+Respawn Teleport
+Salve Graveyard Teleport
+Fenkenstrain's Castle Teleport
+West Ardougne Teleport
+Harmony Island Teleport
+Cemetery Teleport
+Resurrect Crops
+Barrows Teleport
+Ape Atoll Dungeon Teleport
+Battlefront Teleport
+Inferior Demonbane
+Superior Demonbane
+Dark Demonbane
+Mark of Darkness
+Ghostly Grasp
+Skeletal Grasp
+Undead Grasp
+Ward of Arceuus
+Lesser Corruption
+Greater Corruption
+Demonic Offering
+Sinister Offering
+Degrime
+Shadow Veil
+Vile Vigour
+Dark Lure
+Death Charge
+Resurrect Lesser Ghost
+Resurrect Lesser Skeleton
+Resurrect Lesser Zombie
+Resurrect Superior Ghost
+Resurrect Superior Skeleton
+Resurrect Superior Zombie
+Resurrect Greater Ghost
+Resurrect Greater Skeleton
+Resurrect Greater Zombie
+Monster Inspect
