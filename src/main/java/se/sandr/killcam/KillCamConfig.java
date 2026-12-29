@@ -11,7 +11,7 @@ public interface KillCamConfig extends Config {
 
   @ConfigItem(keyName=DISPLAY_KEY, name="New deaths", position=0,
       description="Camera icon and Sound only alert you when a replay arrives. Automatic popup plays the sound when playback starts. "
-          + "Hold Alt to move the camera icon. Nothing turns off popup, icon and sound. New replays always have a chat link.")
+          + "Hold Alt to move the camera icon. Nothing turns off popup, icon and sound.")
   default Display display() { return Display.CAMERA; }
 
   @RequiredArgsConstructor
@@ -32,6 +32,10 @@ public interface KillCamConfig extends Config {
           + "Replays without a recorded camera always open in 3D.")
   default ReplayStyle replayStyle() { return ReplayStyle.BOTH; }
 
+  @ConfigItem(keyName="replayAnnouncements", name="Replay announcements", position=2,
+      description="Show Click to play links in chat for new replays. Public HCW notices have a separate setting.")
+  default boolean replayAnnouncements() { return true; }
+
   @RequiredArgsConstructor
   enum ReplayStyle {
     BOTH("Both"), REAL_VIEW_ONLY("Real View only"), REPLAY_3D_ONLY("3D Replay only");
@@ -41,13 +45,13 @@ public interface KillCamConfig extends Config {
   }
 
   @ConfigSection(name="Types of deaths", description="Choose what you receive. These settings never enable sharing.",
-      position=2, closedByDefault=true)
+      position=3, closedByDefault=true)
   String SOURCES = "deathSources";
   @ConfigSection(name="Recording & sharing", description="Choose whether to share replays and public HCW announcements.",
-      position=3, closedByDefault=true)
+      position=4, closedByDefault=true)
   String SHARING = "recording";
   @ConfigSection(name="Extra", description="Filter by total level, customize sound and receive HCW announcements.",
-      position=4, closedByDefault=true)
+      position=5, closedByDefault=true)
   String EXTRA = "extra";
 
   @ConfigItem(keyName=AUDIENCE_KEY, name="Show", section=SOURCES, position=0,

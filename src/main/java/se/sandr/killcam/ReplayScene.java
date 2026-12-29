@@ -89,6 +89,7 @@ final class ReplayScene {
   private int time, scene;
   private final Map<Integer, Vertex> hits = new HashMap<>();
   private final Set<Integer> measured = new HashSet<>();
+  private final Paths paths = new Paths();
   private float scale;
   private final Map<Long, BufferedImage> stamps = new HashMap<>();
 
@@ -284,7 +285,7 @@ final class ReplayScene {
     Mesh mesh = world.get(pose);
     if (mesh == null) return;
     float x = mix(x(a), x(b), t), y = mix(y(a), y(b), t), z = land.height(x, y);
-    float yaw = a.yaw + (((b.yaw - a.yaw + 1024) & 2047) - 1024) * t;
+    float yaw = turn(a.yaw, b.yaw, t);
     if (id >= 0) {
       label = world.names.get(id);
       level = world.levels.getOrDefault(id, 0);
@@ -401,18 +402,21 @@ final class ReplayScene {
   private void flights() {
     var tape = clip.pov;
     measured.clear();
+    paths.clear();
     if (tape != null) for (int i = tape.index(PROJECTILE, time); i >= 0; i--) {
       var rows = tape.rows(PROJECTILE);
       var row = rows.get(i);
       if (time - row.t > 75 || scene != clip.sceneAt(row.t)) break;
       int[] v = row.v;
       if (!measured.add(v[KEY])) continue;
-      measured.add(~v[EFFECT]);
+      int age = v[AGE]*CYCLE + time-row.t;
+      if (age >= (v[LIFE]+1)*CYCLE) continue;
+      float yaw = v[YAW];
       var a = clip.stateAt(row.t).actor;
       float x = x(a)*128+v[X], y = y(a)*128+v[Y], z = land.height(x(a), y(a))+v[Z];
       for (int j = i+1; j < rows.size() && j <= i+MAX_ACTIVE*2; j++) {
         var next = rows.get(j);
-        if (next.t-row.t > 100) break;
+        if (next.t-row.t > 100 || clip.sceneAt(next.t) != scene) break;
         int[] q = next.v;
         if (q[KEY] != v[KEY] || q[EFFECT] != v[EFFECT] || q[AGE] <= v[AGE]) continue;
         var b = clip.stateAt(next.t).actor;
@@ -420,10 +424,12 @@ final class ReplayScene {
         x = mix(x, x(b)*128+q[X], u);
         y = mix(y, y(b)*128+q[Y], u);
         z = mix(z, land.height(x(b),y(b))+q[Z], u);
+        yaw = turn(v[YAW], q[YAW], u);
+        age = Math.round(mix(v[AGE]*CYCLE, q[AGE]*CYCLE, u));
         break;
       }
-      if (time-row.t < (v[LIFE]-v[AGE]+1)*CYCLE)
-        projectile(v[EFFECT], v[AGE]*CYCLE+time-row.t, x, y, z, v[YAW]);
+      paths.add(v[EFFECT], age, v[LIFE]*CYCLE, x, y);
+      projectile(v[EFFECT], age, x, y, z, yaw);
     }
     for (var f : clip.frames) {
       var shot = f.state.shot;
@@ -454,13 +460,15 @@ final class ReplayScene {
   }
 
   private void flight(int id, int age, int duration, float a, float b, float x, float y, int key) {
-    if (age < 0 || age > duration || duration <= 0 || measured.contains(~id)) return;
+    if (age < 0 || age > duration || duration <= 0) return;
     var recipient = target(key);
     if (recipient != null) {
       x = x(recipient);
       y = y(recipient);
     }
-    float t = age / (float) duration, z = mix(land.height(a, b), land.height(x, y), t) + 72 + 160*t*(1-t);
-    projectile(id, age, mix(a,x,t)*128, mix(b,y,t)*128, z, (float) atan2(a-x, b-y)/ANGLE);
+    float t = age / (float) duration, px = mix(a,x,t)*128, py = mix(b,y,t)*128;
+    if (paths.match(id, age, duration, px, py)) return;
+    float z = mix(land.height(a, b), land.height(x, y), t) + 72 + 160*t*(1-t);
+    projectile(id, age, px, py, z, (float) atan2(a-x, b-y)/ANGLE);
   }
 }

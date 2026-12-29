@@ -297,7 +297,11 @@ final class KillCamRuntime {
 
     @Override public void received(Death entry) { inHistory(panel -> panel.received(entry)); }
 
-    @Override public void newDeath(Death entry) { inGame(() -> replayChat.ready(client, entry)); }
+    @Override public void newDeath(Death entry) {
+      inGame(() -> {
+        if (config.replayAnnouncements()) replayChat.ready(client, entry);
+      });
+    }
 
     @Override public void announcement(HcwNotice notice) {
       inGame(() -> {
@@ -1301,7 +1305,7 @@ final class KillCamRuntime {
         arenaChanged = arena.sample(client, player, opponent);
         var target = player.getInteracting();
         boolean zulrah = ReplayCrowdCapture.zulrah(opponent) || ReplayCrowdCapture.zulrah(target);
-        if (zulrah || target != null) projectiles.fallback(client, player, zulrah);
+        projectiles.fallback(client, player, zulrah);
       }
       boolean changed = arenaChanged || loot.dirty() || crowd.needsSample(t);
       observe(player, changed ? new Sample() : null, null, null, false);

@@ -137,7 +137,7 @@ final class ProjectileCapture {
       if (p == null || recorded(p)) continue;
       Launch flight = new Launch(p, cycle);
       if (flight.end <= cycle) continue;
-      if (zulrah && flight.zulrah() || flight.source == player
+      if (flight.target == player || zulrah && flight.zulrah() || flight.source == player
           || target != null && flight.target == target && flight.source == null) capture(flight, player);
     }
   }

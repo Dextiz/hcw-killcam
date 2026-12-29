@@ -1,4 +1,4 @@
-# HC Kill Cam 2.0
+# HC Kill Cam 2.0.1
 
 https://github.com/user-attachments/assets/a67d2f29-a850-4d43-a823-e9df238b9240
 
@@ -31,6 +31,8 @@ Ordinary deaths on regular worlds are excluded. Under **Types of deaths**, choos
 Search by player name across pages. Press **Esc** to clear the search. Use **Prev page** and **Next page** to browse up to 40 entries at a time. Sort the shared archive by time, total level or bank value. **Local Deaths** holds your own recordings. Star a clip to keep it under **★**.
 
 ## Watching replays
+
+Turn off **Replay announcements** to hide new **Click to play** chat links. The sidebar, camera icon, sounds and **HCW on regular worlds** notices keep their own settings.
 
 When both players share matching HCW recordings with camera data, **PK Cam** and **Death Cam** switch perspectives at the current time. **Split Screen** shows both at once. Set **Replay style** to **Both** to keep all four views available. With **Real View only**, paired clips still support Split Screen. **3D Replay only** hides the recorded cameras.
 
