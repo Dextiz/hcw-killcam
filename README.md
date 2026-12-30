@@ -96,7 +96,7 @@ Open **Recording & sharing** to review your choice. Closing the initial sharing 
 
 A shared replay may show your name and other combatants' names, combat and skill levels, location, game mode, visible items and quantities, inventory, gear, terrain, boss KC, rank and a bank estimate. Bank contents stay local. Real View can include in-game cursor movement, clicks, interface actions and sound effect IDs. There is no screen capture, keystroke logging, microphone recording or chat history.
 
-Public HCW notices may include names, total levels, damage, killers and regions. **HCW on regular worlds** lets viewers opt in to receiving those notices. Private, friends and clan chat are excluded.
+Public HCW notices may include names, total levels, damage, killers and regions. Starting with 2.0.1, **HCW on regular worlds** defaults to on for new and existing profiles. Turn it off under **Extra** to hide these notices. This setting only controls what you receive. Private, friends and clan chat are excluded.
 
 The community relay at `hcw.sandr.se/api/killcam/events` sees your IP address and a random session ID. RuneLite does not operate or verify the relay. The plugin can fetch prices from `/api/prices` to estimate value locally. With automatic sharing enabled it can send your player name to `/api/killcam/hiscores` for boss KC and rank.
 

@@ -7,7 +7,7 @@ import net.runelite.client.config.*;
 @ConfigGroup(KillCamRuntime.CONFIG_GROUP)
 public interface KillCamConfig extends Config {
   String DISPLAY_KEY = "deathDisplay", REPLAY_STYLE_KEY = "replayStyle", NORMAL_WORLDS_KEY = "normalWorlds";
-  String AUDIENCE_KEY = "deathAudience", ANNOUNCEMENTS_KEY = "hcwAnnouncements";
+  String AUDIENCE_KEY = "deathAudience", ANNOUNCEMENTS_KEY = "regularWorldNotices";
 
   @ConfigItem(keyName=DISPLAY_KEY, name="New deaths", position=0,
       description="Camera icon and Sound only alert you when a replay arrives. Automatic popup plays the sound when playback starts. "
@@ -148,7 +148,7 @@ public interface KillCamConfig extends Config {
   @ConfigItem(keyName=ANNOUNCEMENTS_KEY, name="HCW on regular worlds", section=EXTRA, position=3,
       description="Show Hardcore World death announcements in chat on regular worlds, even when there is no Kill Cam. "
           + "This only receives public announcements. It does not share your chat or change recording settings.")
-  default boolean hcwAnnouncements() { return false; }
+  default boolean hcwAnnouncements() { return true; }
 
   @ConfigItem(keyName=REPLAY_GAME_SOUNDS_KEY, name="Recorded sounds", section=EXTRA, position=4,
       description="Play recorded effects at up to your in-game volume. Use the speaker and slider on the "
