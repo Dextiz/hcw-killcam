@@ -167,22 +167,57 @@ final class PovBooks {
     }
   }
 
-  static void tooltip(Graphics2D parent, Sample frame, Map<Long, BufferedImage> stacks, boolean filtered) {
+  static Map<Integer, String[]> descriptions(Client client, PovTrack tape) {
+    var needed = new HashSet<Integer>();
+    for (Row r : tape.rows(TOOLTIP))
+      if (r.v.length >= 8 && r.v[0] == MAGIC_SPELLBOOK) needed.add(r.v[1]);
+    if (needed.isEmpty()) return Map.of();
+    Map<Integer, String[]> result = new HashMap<>();
+    try {
+      for (int book : client.getEnum(net.runelite.api.EnumID.SPELLBOOKS).getIntVals())
+        for (int id : client.getEnum(book).getIntVals()) {
+          var spell = client.getItemDefinition(id);
+          int button = spell.getIntValue(net.runelite.api.ParamID.SPELL_BUTTON);
+          if (button >>> 16 != MAGIC_SPELLBOOK || !needed.remove(button & 65535)) continue;
+          String text = spell.getStringValue(602);
+          if (text != null && !text.isBlank()) {
+            text = PovOptions.plain(text.replace("<br>", "\n"));
+            result.put(button & 65535, text.replaceAll("(?=.{31})(.{1,28}) ", "$1\n").split("\n"));
+          }
+          if (needed.isEmpty()) return result;
+        }
+    } catch (RuntimeException unavailable) {}
+    return result;
+  }
+
+  static void tooltip(Graphics2D parent, Sample frame, Map<Long, BufferedImage> stacks,
+      boolean filtered, Map<Integer, String[]> spells) {
     int[] tip = frame.at(TOOLTIP), panel = frame.at(PANEL);
     if (tip.length < 8 || panel.length != 6 || panel[0] != tip[0] || frame.at(PovTrack.MENU).length != 0)
       return;
     String name = PovLabels.name(tip[0], tip[1], tip[2]);
     if (name == null) return;
-    int w = tip[5], h = tip[6], cx = w / 2;
-    var g = (Graphics2D) parent.create(tip[3], tip[4], w, h);
+    boolean magic = tip[0] == MAGIC_SPELLBOOK;
+    String[] lines = magic && spells != null ? spells.get(tip[1]) : null;
+    int x = tip[3], y = tip[4], w = tip[5], h = tip[6];
+    if (magic) {
+      w = Math.min(180, panel[3]);
+      h = (tip.length > 8 ? 64 : 24) + (lines == null ? 0 : lines.length * 14);
+      x = panel[1] + (panel[3] - w) / 2;
+      y = panel[2] + panel[4] - 20 - h;
+      int[] mouse = frame.at(POINTER);
+      if (mouse.length == 3 && mouse[1] >= y - 4) y = panel[2];
+    }
+    int cx = w / 2;
+    var g = (Graphics2D) parent.create(x, y, w, h);
     try {
-      fill(g, Color.BLACK, 0, 0, w, h);
+      fill(g, magic ? new Color(0, 0, 0, 200) : Color.BLACK, 0, 0, w, h);
       outline(g, new Color(0x635845), 1, 1, w - 3, h - 3);
       String title = (tip[7] > 0 ? "Level " + tip[7] + ": " : "") + name;
       g.setFont(NORMAL);
       if (width(g, title) > w - 6)
         g.setFont(SMALL);
-      centerText(g, title, cx, Math.min(h - 2, 16), TITLE);
+      centerText(g, title, cx, Math.min(h - 2, magic ? 14 : 16), TITLE);
       if (tip[0] == PRAYERBOOK && h >= 32) {
         int[] vital = filtered ? NONE : frame.at(VITAL);
         int bit = PovLabels.prayer(tip[2]);
@@ -198,9 +233,10 @@ final class PovBooks {
         }
       } else {
         int slots = (tip.length - 8) / 3;
-        if (slots == 0 && h >= 34 && disabledSpell(tip[2]))
-          centerText(g, "Unavailable", cx, 32, Color.WHITE);
         g.setFont(SMALL);
+        if (lines != null)
+          for (int i = 0; i < lines.length; i++)
+            centerText(g, lines[i], cx, 29 + i * 14, TITLE);
         for (int k = 0; k < slots; k++) {
           int n = 8 + 3 * k,
               have = tip[n + 1],
@@ -208,7 +244,7 @@ final class PovBooks {
               px = (2 * k + 1) * w / (slots * 2);
           var rune = stacks.get(key(tip[n], 1));
           if (rune != null && h >= 64)
-            g.drawImage(rune, px - rune.getWidth() / 2, h - 18 - rune.getHeight(), null);
+            g.drawImage(rune, px - rune.getWidth() / 2, h - 14 - rune.getHeight(), null);
           String count = amount(have, 10_000);
           centerText(g, count + "/" + cost, px, h - 6, have >= cost ? Color.GREEN : Color.RED);
         }
@@ -218,12 +254,4 @@ final class PovBooks {
     }
   }
 
-  private static boolean disabledSpell(int id) {
-    return id >= 65 && id <= 114
-        || id >= 369 && id <= 418
-        || id >= 593 && id <= 642
-        || id >= 1272 && id <= 1298
-        || id >= 1321 && id <= 1339
-        || id >= 2985 && id <= 2989;
-  }
 }

@@ -6,14 +6,55 @@ import net.runelite.api.vars.AccountType;
 import org.junit.Test;
 
 public class DeathAckTest {
-  @Test public void delayedDeathMessageRequiresANewLife() {
-    var life = new DeathConfirmation();
-    life.begin("hero", 300);
-    life.marked(0, true);
-    assertFalse(life.localDeathAllowed("Hero", 300, 0, 4169));
-    life.health("Hero", 300, 99);
-    assertFalse(life.localDeathAllowed("Hero", 300, 99, 5000));
-    assertTrue(life.localDeathAllowed("Hero", 300, 0, 6000));
+  @Test public void confirmationDoesNotRearmCapture() {
+    for (AccountType type : new AccountType[]{AccountType.NORMAL, AccountType.HARDCORE_IRONMAN,
+        AccountType.HARDCORE_GROUP_IRONMAN}) {
+      var life = new IronLoss();
+      life.update("Hero", 300, type, 0, 1000);
+      assertTrue(life.canCapture("Hero", 300, true));
+      boolean hard = type != AccountType.NORMAL;
+      life.captured("Hero", 300, 1000, hard);
+      if (hard) {
+        life.message("You have lost a life for your group.", 1500);
+        life.update("Hero", 300, type == AccountType.HARDCORE_IRONMAN ? AccountType.IRONMAN : type, 1, 1500);
+        assertEquals(1000, life.ready(1500));
+        life.confirmQueued(1000);
+        life.confirmResult(1000, true);
+      }
+      assertFalse(life.canCapture("Hero", 300, true));
+      life.alive();
+      assertFalse(life.canCapture("Hero", 300, false));
+      assertTrue(life.canCapture("Hero", 300, true));
+      assertEquals(type == AccountType.HARDCORE_GROUP_IRONMAN ? ReplayDetails.HCGIM : 0,
+          life.source("Hero", 300, 2100));
+      if (type == AccountType.HARDCORE_GROUP_IRONMAN) {
+        life.captured("Hero", 300, 2100, true);
+        assertFalse(life.canCapture("Hero", 300, true));
+        life.update("Hero", 300, type, 2, 2200);
+        assertEquals(-1, life.ready(2200));
+        life.message("You have lost a life for your group.", 2300);
+        assertEquals(2100, life.ready(2300));
+      }
+    }
+  }
+
+  @Test public void nextDeathCanInterruptTheFourSecondTail() throws Exception {
+    var recorder = new ReplayRecorder();
+    int first = ReplayFixture.DEATH, second = first + 3000;
+    for (int t = 0; t <= second + ReplayClip.AFTER; t += 100) {
+      var frame = ReplayFixture.sample(t, 243);
+      frame.hcw = false;
+      if (t > first && t < second) frame.state.hp = 50;
+      if (t == second) {
+        assertNotNull(ReplayCodec.encodePrivate(recorder.finish(t, true)));
+        frame.death = true;
+      }
+      assertEquals(frame.death, recorder.sample(frame));
+    }
+    var clip = recorder.finish(second + ReplayClip.AFTER);
+    assertEquals(second, clip.recordedAt);
+    assertNotNull(ReplayCodec.encodePrivate(clip));
+    assertNull(recorder.finish(second + ReplayClip.AFTER + 1));
   }
 
   @Test public void hcwWaitsForActualMarkerAndConfirmationAck() {

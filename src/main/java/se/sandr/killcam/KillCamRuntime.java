@@ -119,7 +119,6 @@ final class KillCamRuntime {
   private int lastHcwWorld, lastHcwRevision;
   private long lastHcwAt, lastHcwZeroAt = -1;
   private boolean loadDeath;
-  private final DeathConfirmation localDeath = new DeathConfirmation();
   private long lastPulse, nextMotion, nextArena, nextOpponentSearch;
 
   static long now() { return TimeUnit.NANOSECONDS.toMillis(System.nanoTime()); }
@@ -607,7 +606,6 @@ final class KillCamRuntime {
     clearCapture(false);
     loss.reset();
     iron.reset();
-    localDeath.reset();
   }
 
   private void resetScene() {
@@ -1152,14 +1150,9 @@ final class KillCamRuntime {
         && epoch.observe(t, s, pk == null ? null : pk.player, acknowledgement)) {
       acceptedHcwSample(t, s);
       if (s.death) {
-        if (!s.hcw) {
-          localDeath.begin(playerKey(s.name), s.world);
-          localDeath.marked(t, true);
-        }
-        if (life == iron) iron.marked(t);
+        if (!s.hcw) iron.captured(s.name, s.world, t, life == iron);
         if (life != null) life.markerQueued(t);
       }
-      if (!s.hcw && iron.marked()) iron.health(s.name, s.world, hp);
       lastPlayer = d.actor;
       lastLook = s.look;
       lastInstance = s.instance;
@@ -1229,11 +1222,10 @@ final class KillCamRuntime {
     String name = p.getName();
     int world = client.getWorld();
     int hp = client.getBoostedSkillLevel(Skill.HITPOINTS);
-    if (!deathCallback && !p.isDead()) localDeath.health(name, world, hp);
-    boolean nextDeath = iron.marked() && iron.nextDeath(name, world, hp, t);
     iron.update(name, world, client.getAccountType(),
         client.getVarbitValue(net.runelite.api.gameval.VarbitID.GIM_HARDCORE_DEATHS), t);
-    if (nextDeath && !deathCallback) observe(p, true);
+    if (!deathCallback && !p.isDead() && hp > 0) iron.alive();
+    if (!deathCallback && iron.marked() && hp == 0 && iron.canCapture(name, world, true)) observe(p, true);
     confirmLoss(engine, iron);
   }
 
@@ -1477,13 +1469,8 @@ final class KillCamRuntime {
 
   private void captureLocalLoss(Player local, boolean chat) {
     if (!onHcw()) {
-      if (local != null && iron.source(local.getName(), client.getWorld(), now()) != 0) {
-        if (!iron.marked() || iron.nextDeath(local.getName(), client.getWorld(),
-            client.getBoostedSkillLevel(Skill.HITPOINTS), now())) observe(local, true);
-        return;
-      }
-      if (local != null && localDeath.localDeathAllowed(local.getName(), client.getWorld(),
-          client.getBoostedSkillLevel(Skill.HITPOINTS), now()))
+      if (local != null && iron.canCapture(local.getName(), client.getWorld(),
+          client.getBoostedSkillLevel(Skill.HITPOINTS) == 0 || !chat && local.isDead()))
         observe(local, true);
       if (!chat) return;
     }

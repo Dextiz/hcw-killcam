@@ -784,7 +784,7 @@ final class ReplayEngine implements AutoCloseable {
         boolean marked = false;
         try {
           if (sample.death) {
-            if (recorder.recordingEvent()) finish(now);
+            if (recorder.recordingEvent()) complete(recorder.finish(now, true), now);
             complete(recorder.takePending("new death signal"), now);
           }
           marked = append(sample.at(now), pkVictim, combat);

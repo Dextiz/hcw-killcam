@@ -17,6 +17,7 @@ final class PovOptions {
   private static final int MAX_LABELS = 192;
   private final Map<Integer, String> labels = new LinkedHashMap<>();
   private final Iterator<Map.Entry<Integer, String>> definitions;
+  Map<Integer, String[]> spells;
   private static final Color[] INK = {Color.WHITE, Color.WHITE, Color.YELLOW, ORANGE, Color.CYAN, Color.GREEN, Color.GREEN};
 
   @lombok.RequiredArgsConstructor
@@ -172,6 +173,7 @@ final class PovOptions {
   }
 
   boolean load(Client client, int maxItem) {
+    if (spells == null) spells = PovBooks.descriptions(client, card.clip.pov);
     for (int i = 0; i < 6 && definitions.hasNext(); i++) {
       var entry = definitions.next();
       int kind = entry.getKey() >>> 20, id = entry.getKey() & 0xfffff;

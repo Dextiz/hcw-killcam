@@ -9,9 +9,10 @@ import net.runelite.api.vars.AccountType;
 final class IronLoss extends DeathLife {
   private int kind, before;
   private long lastHard = -1, personal = -1, changed = -1;
-  private boolean downgrade;
+  private boolean downgrade, recorded, respawned;
   @Override void reset() {
     owner = null;
+    recorded = respawned = false;
     kind = 0;
     lastHard = -1;
     resetEvent();
@@ -46,16 +47,18 @@ final class IronLoss extends DeathLife {
 
   boolean marked() { return marker >= 0; }
 
-  boolean nextDeath(String name, int world, int hp, long now) {
-    if (marker < 0 || !matches(name, world)) return false;
-    if (hp == 0 && newLife(now)) {
-      clearMarker();
-      if (now - personal > 2000) personal = -1;
-      if (now - changed > 2000) changed = -1;
-      return true;
-    }
-    health(name, world, hp);
-    return false;
+  void alive() { respawned = recorded; }
+
+  boolean canCapture(String name, int world, boolean dead) {
+    return !matches(name, world) || !recorded || respawned && dead;
+  }
+
+  void captured(String name, int world, long now, boolean hardcore) {
+    if (!matches(name, world)) begin(name, world);
+    recorded = true;
+    respawned = false;
+    if (marked()) clearMarker();
+    if (hardcore) marked(now);
   }
 
   void message(String line, long now) {
@@ -72,7 +75,10 @@ final class IronLoss extends DeathLife {
         || kind == HCGIM && personal >= earliest && (downgrade || changed >= earliest);
   }
 
-  @Override void confirmed() { resetEvent(); }
+  @Override void confirmed() {
+    if (downgrade) kind = 0;
+    resetEvent();
+  }
   private void resetEvent() {
     changed = personal = -1;
     downgrade = false;

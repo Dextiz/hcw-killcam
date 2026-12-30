@@ -138,7 +138,7 @@ final class PovHud extends PovPaint {
       orbs(g, layout, frame);
       panel(g, layout, frame);
       PovNumbers.paint(frame, g, art, stacks);
-      PovBooks.tooltip(g, frame, stacks, clip.publicTrack || clip.fromRelay);
+      PovBooks.tooltip(g, frame, stacks, clip.publicTrack || clip.fromRelay, options.spells);
       g.setFont(BOLD);
       options.paintHover(g, frame);
       var cursor = frame.at(POINTER);
@@ -449,7 +449,14 @@ final class PovHud extends PovPaint {
         } else if (code <= -2 && code >= -1 - PovCapture.STYLES.length)
           centerText(g, PovCapture.STYLES[-2-code], cx, cy+5, GOLD);
       }
-    } else PovBooks.draw(g, art, tab, frame.at(ICONS), v);
+    } else {
+      PovBooks.draw(g, art, tab, rows, v);
+      if (tab == MAGIC_SPELLBOOK && h >= 250) {
+        ReplayProfileCard.keycap(g, x+w/2-25, y+h-17, 50, 16, false, false, false);
+        g.setFont(SMALL);
+        centerText(g, "Filters", x+w/2, y+h-5, GOLD);
+      }
+    }
   }
 
   private void pointer(Graphics2D g, Sample frame, int[] mouse, int[] c, PovLayout layout) {

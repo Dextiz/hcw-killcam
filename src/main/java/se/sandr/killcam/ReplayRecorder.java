@@ -314,7 +314,9 @@ final class ReplayRecorder {
     return result;
   }
 
-  ReplayClip finish(long now) {
+  ReplayClip finish(long now) { return finish(now, false); }
+
+  ReplayClip finish(long now, boolean nextDeath) {
     previous(now);
     if (pending != null && (confirmedAt == pendingSignal || now - pendingSignal > CONFIRM_WINDOW)) {
       if (confirmedAt != pendingSignal) return takePending("60 s timeout");
@@ -322,7 +324,7 @@ final class ReplayRecorder {
       pending = null;
       return release(result, pendingSignal);
     }
-    if (clip == null || now < marker.time + AFTER) return null;
+    if (clip == null || !nextDeath && now < marker.time + AFTER) return null;
     if (ranking != null && clip.stats != null) clip.stats = clip.stats.withRanking(ranking.getNow(null));
     clip.record(history, marker);
     var result = clip;
