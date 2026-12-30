@@ -77,7 +77,7 @@ final class AssetJob {
   }
 
   static final class Hit {
-    int icon, life = 1000, baseline;
+    int icon, life = 1000, baseline, font;
     boolean blank;
   }
 
@@ -107,7 +107,8 @@ final class AssetJob {
                 id = in.readUnsignedShort();
               }
               break;
-            case 1: case 3: case 4: case 6: in.readBigSmart2(); break;
+            case 1: hit.font = in.readBigSmart2(); break;
+            case 3: case 4: case 6: in.readBigSmart2(); break;
             case 2: in.skip(3); break;
             case 7: case 10: case 14: in.skip(2); break;
             case 11: break;
@@ -169,6 +170,7 @@ final class AssetJob {
         if (System.nanoTime() >= end) return false;
       }
       if (!staged) {
+        PovPaint.loadFonts(client);
         for (var g : world.ground) for (var p : g.props) add(plain(p.type, p.id));
         world.hits.forEach(this::hitIcon);
         pending.addAll(bases);

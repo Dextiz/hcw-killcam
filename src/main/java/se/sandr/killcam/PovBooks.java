@@ -9,7 +9,6 @@ import java.util.regex.Pattern;
 import net.runelite.api.Client;
 import net.runelite.api.gameval.SpriteID;
 import net.runelite.api.widgets.Widget;
-import net.runelite.client.ui.FontManager;
 import static net.runelite.api.gameval.InterfaceID.*;
 
 final class PovBooks {
@@ -54,7 +53,7 @@ final class PovBooks {
           && vital.length == 16
           && vital[2] >= 0
           && vital[3] > 0) {
-        g.setFont(FontManager.getRunescapeFont());
+        g.setFont(NORMAL);
         text(g, vital[2] + "/" + vital[3], px + w + 3, cy + 5, Color.YELLOW);
       }
       if (tab == MAGIC_SPELLBOOK && vital.length == 16 && button == vital[11]) {
@@ -180,9 +179,9 @@ final class PovBooks {
       fill(g, Color.BLACK, 0, 0, w, h);
       outline(g, new Color(0x635845), 1, 1, w - 3, h - 3);
       String title = (tip[7] > 0 ? "Level " + tip[7] + ": " : "") + name;
-      g.setFont(FontManager.getRunescapeFont());
-      if (g.getFontMetrics().stringWidth(title) > w - 6)
-        g.setFont(FontManager.getRunescapeSmallFont());
+      g.setFont(NORMAL);
+      if (width(g, title) > w - 6)
+        g.setFont(SMALL);
       centerText(g, title, cx, Math.min(h - 2, 16), TITLE);
       if (tip[0] == PRAYERBOOK && h >= 32) {
         int[] vital = filtered ? NONE : frame.at(VITAL);
@@ -201,7 +200,7 @@ final class PovBooks {
         int slots = (tip.length - 8) / 3;
         if (slots == 0 && h >= 34 && disabledSpell(tip[2]))
           centerText(g, "Unavailable", cx, 32, Color.WHITE);
-        g.setFont(FontManager.getRunescapeSmallFont());
+        g.setFont(SMALL);
         for (int k = 0; k < slots; k++) {
           int n = 8 + 3 * k,
               have = tip[n + 1],

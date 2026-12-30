@@ -280,6 +280,7 @@ final class KillCamRuntime {
       if (view == null) return;
       game.invokeLater(() -> {
         if (!current()) return;
+        PovPaint.loadFonts(client);
         ReplayStats stats = view.clip.stats;
         if (stats != null) viewer.setProfile(view, ReplayStats.icon(sprites, stats.skill), ReplayStats.icon(sprites, stats.boss));
         var coins = items.getImage(ItemID.COINS, 10_000, false);

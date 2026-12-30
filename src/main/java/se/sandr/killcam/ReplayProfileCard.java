@@ -29,6 +29,7 @@ final class ReplayProfileCard {
   private final Map<Long, BufferedImage> counts = new LinkedHashMap<>();
   private Iterator<Map.Entry<Long, BufferedImage>> pending;
   private final int[][] items = new int[2][];
+  final Map<Integer, String> itemNames = new HashMap<>();
   private final String[] values, hints = LABELS.clone();
   private int tab;
   boolean open, minimized;
@@ -103,7 +104,9 @@ final class ReplayProfileCard {
       if (id > 0 && id < itemCount) try {
         int n = (int) stack;
         slot.setValue(manager.getImage(id, n, false));
-        if (n > 1 || manager.getItemComposition(id).isStackable())
+        var def = manager.getItemComposition(id);
+        itemNames.put(id, PovOptions.plain(def.getName()));
+        if (n > 1 || def.isStackable())
           counts.put(stack, raster(null, 36, 14, BufferedImage.TYPE_INT_ARGB, g -> {
             g.setFont(SMALL);
             noTextAA(g);
@@ -199,9 +202,9 @@ final class ReplayProfileCard {
       fit(g, icons[i], x + 8, top + 1, 21, row - 2, false, true);
       text(g, values[i], x + 36, top + row / 2 + 4, Color.YELLOW);
       if (hot) {
-        String hint = g.getFontMetrics().stringWidth(hints[i]) + 10 <= room ? hints[i] : LABELS[i];
+        String hint = width(g, hints[i]) + 10 <= room ? hints[i] : LABELS[i];
         int ty = height + 21 <= h ? y + height + 3 : y;
-        inset(g, x, ty, g.getFontMetrics().stringWidth(hint) + 10, 18, SHADOW, GOLD, Color.BLACK);
+        inset(g, x, ty, width(g, hint) + 10, 18, SHADOW, GOLD, Color.BLACK);
         text(g, hint, x + 5, ty + 13, LIGHT);
       }
     }
@@ -219,8 +222,7 @@ final class ReplayProfileCard {
           return;
         }
       } else {
-        int[] data = items[tab - 1];
-        if (data == null) data = clip.pov.at(tab == 1 ? BAG : GEAR, time);
+        int[] data = contents(time);
         if (data.length > 0) {
           slots(g, 7, 7, tab == 2, data, null);
           return;
@@ -267,13 +269,37 @@ final class ReplayProfileCard {
     }
   }
 
+  private int[] contents(int time) {
+    var data = items[tab - 1];
+    return data != null ? data : clip.pov.at(tab == 1 ? BAG : GEAR, time);
+  }
+
+  private static int sx(boolean worn, int i) { return worn ? WORN[i][2] : 34 + i % 4 * 42; }
+  private static int sy(boolean worn, int i) { return worn ? WORN[i][3] : 23 + i / 4 * 36; }
+
+  static int slot(int x, int y, boolean worn) {
+    for (int i = 0; i < (worn ? WORN.length : 28); i++)
+      if (abs(x - sx(worn, i) + .5) < 18 && abs(y - sy(worn, i) + .5) < 16) return i * 2;
+    return -1;
+  }
+
+  String inspect(Point mouse, int time) {
+    if (!panel.contains(mouse) || tab < 1 || tab > 2) return null;
+    return inspect(contents(time), slot((mouse.x-panel.x)*204/panel.width-7,
+        (mouse.y-panel.y)*275/panel.height-7, tab == 2));
+  }
+
+  String inspect(int[] data, int i) {
+    if (i < 0 || i >= data.length || data[i] <= 0) return null;
+    return ReplayTargets.item(itemNames, data[i], data[i+1]);
+  }
+
   void slots(Graphics2D g, int x, int y, boolean worn, int[] slots, Sample frame) {
     int[] drag = frame == null || worn ? NONE : PovDrag.current(frame);
     int[] v = frame == null ? NONE : frame.at(VITAL);
     if (worn) equipment(g, x, y);
     for (int i = 0; i < slots.length / 2; i++) {
-      int cx = x + (worn ? WORN[i][2] : 34 + i % 4 * 42);
-      int cy = y + (worn ? WORN[i][3] : 23 + i / 4 * 36);
+      int cx = x + sx(worn, i), cy = y + sy(worn, i);
       if (!worn && v.length == 16 && v[12] == i) outline(g, Color.WHITE, cx - 18, cy - 16, 36, 32);
       if (drag.length == 0 || i != drag[0]) item(g, slots, i, cx, cy);
     }

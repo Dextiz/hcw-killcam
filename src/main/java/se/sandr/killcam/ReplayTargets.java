@@ -53,11 +53,15 @@ final class ReplayTargets {
       tile = ((int) (tiles[front] >> 32) - base.x + RADIUS) * SIDE + row;
     }
     for (var d : clip.loot.drops) if (d.tile == tile && d.visible(time)) {
-      String name = items.get(d.id);
-      if (name == null) name = "Item #" + d.id;
-      lines.add("Examine " + name + (d.amount == 1 ? "" : String.format(Locale.ROOT, " (%,d)", d.amount)));
+      lines.add(item(items, d.id, d.amount));
     }
     return lines;
+  }
+
+  static String item(Map<Integer, String> items, int id, long amount) {
+    String name = PovOptions.plain(items.get(id));
+    return "Examine " + (name == null ? "Item #" + id : name)
+        + (amount == 1 ? "" : String.format(Locale.ROOT, " (%,d)", amount));
   }
 
   private static int sample(int pixel, int span, int nativeSize) {
@@ -65,7 +69,7 @@ final class ReplayTargets {
   }
 
   private String label(int index) {
-    String name = names[index];
+    String name = PovOptions.plain(names[index]);
     if (name == null || name.isBlank()) name = models[index] < 0 ? "Player" : "NPC #" + models[index];
     return "Examine " + name + (levels[index] > 0 ? "  (level-" + levels[index] + ")" : "");
   }

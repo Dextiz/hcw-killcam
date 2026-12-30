@@ -213,6 +213,10 @@ final class ReplayRaster {
   }
 
   void draw(Mesh mesh, Mesh next, float t, float x, float y, float z, float yaw, int pick) {
+    draw(mesh, next, t, x, y, z, yaw, pick, null);
+  }
+
+  void draw(Mesh mesh, Mesh next, float t, float x, float y, float z, float yaw, int pick, ReplayGround.Layer layer) {
     if (mesh == null) return;
     project(center, x, y, z);
     float margin = mesh.radius * focal / max(NEAR, center.d - mesh.radius);
@@ -228,8 +232,9 @@ final class ReplayRaster {
     }
     for (int i = 0, j = 0; i < count; i++, j += 3) {
       float u = mix(a[j], b[j], t), v = mix(a[j + 2], b[j + 2], t);
-      float px = x + u*c + v*s, py = y + v*c - u*s, pz = z - mix(a[j+1], b[j+1], t);
-      Vertex p = project(vertices[i], px, py, pz);
+      float px = x + u*c + v*s, py = y + v*c - u*s;
+      float ground = layer == null ? z : layer.height(px / 128, py / 128);
+      Vertex p = project(vertices[i], px, py, ground - mix(a[j+1], b[j+1], t));
     }
     short[] idx = mesh.indices;
     int mapped = 0;

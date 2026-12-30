@@ -81,7 +81,7 @@ final class ReplayCamera {
     if (n > 0) {
       g.setFont(COMPACT);
       String count = Integer.toString(n);
-      int w = g.getFontMetrics().stringWidth(count) + 6;
+      int w = width(g, count) + 6;
       ReplayProfileCard.inset(g, box.x + 36 - w, box.y + 21, w, 15, ReplayProfileCard.RED, ReplayProfileCard.LIP, Color.BLACK);
       text(g, count, box.x + 39 - w, box.y + 33, Color.WHITE);
     }

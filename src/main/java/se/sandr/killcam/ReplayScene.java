@@ -61,6 +61,7 @@ final class ReplayScene {
     final ReplayGround[] ground;
     final Map<Pose, Mesh> models = new HashMap<>();
     final Map<Integer, Pattern> textures = new HashMap<>();
+    final BitSet contoured = new BitSet();
     final Map<Integer, BufferedImage> icons = new HashMap<>();
     final Map<Integer, String> names = new HashMap<>(), items = new HashMap<>();
     final Map<Integer, Integer> levels = new HashMap<>();
@@ -215,7 +216,8 @@ final class ReplayScene {
     for (var p : land.props) {
       if (replaced.contains(p.id) && snap.props.stream().anyMatch(a -> a.key.id == p.id
           && abs(a.key.x - p.x) <= 1 && abs(a.key.y - p.y) <= 1)) continue;
-      draw(null, plain(p.type, p.id), p.x*128, p.y*128, p.z, p.yaw);
+      r.draw(world.get(plain(p.type, p.id)), null, 0, p.x*128, p.y*128, p.z, p.yaw, 0,
+          world.contoured.get(p.id) ? p.layer : null);
     }
     for (var f : snap.floor)
       draw(null, plain(f.type, f.id), f.x*128+64, f.y*128+64, land.height(f.x+.5f, f.y+.5f)+2, f.yaw);
@@ -354,7 +356,8 @@ final class ReplayScene {
         g.fillOval(10, 6, 20, 20);
       }
       if (style == null || !style.blank) {
-        g.setFont(SMALL);
+        g.setFont(style != null && style.font == net.runelite.api.gameval.SpriteID.B12_FULL ? BOLD
+            : style != null && style.font == net.runelite.api.gameval.SpriteID.P12_FULL ? NORMAL : SMALL);
         noTextAA(g);
         centerText(g, Integer.toString(value), 20, 20 + (style == null ? 0 : style.baseline), Color.WHITE);
       }

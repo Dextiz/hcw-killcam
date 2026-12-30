@@ -23,9 +23,9 @@ public class ReplayInspectionTest {
     int tile = RADIUS * SIDE + RADIUS;
     clip.loot.drops.add(new ReplayLoot.Drop(tile, 995, 3400, 1200, 2400));
     clip.loot.drops.add(new ReplayLoot.Drop(tile + 1, 995, 5, 1200, 2400));
-    frame.items = Map.of(995, "Coins");
+    frame.items = Map.of(995, "<col=ff9040>Coins</col>");
     frame.actor(-1, "Player", 3200.5f, 3200.5f, 0);
-    frame.pixels[5] = (short) frame.actor(10, "Guard", 3200.25f, 3200.1f, 21);
+    frame.pixels[5] = (short) frame.actor(10, "<col=00ffff>Guard</col>", 3200.25f, 3200.1f, 21);
     var actors = List.of("Examine Guard  (level-21)", "Examine Player");
     assertEquals(actors, click(1199));
     assertEquals(List.of(actors.get(0), actors.get(1), "Examine Coins (3,400)"), click(1200));

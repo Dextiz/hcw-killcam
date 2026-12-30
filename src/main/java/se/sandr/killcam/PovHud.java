@@ -7,6 +7,7 @@ import java.awt.*;
 import java.awt.geom.Ellipse2D;
 import java.awt.image.BufferedImage;
 import java.util.Map;
+import java.util.List;
 import net.runelite.api.gameval.InterfaceID;
 import static net.runelite.api.gameval.InterfaceID.*;
 
@@ -43,7 +44,7 @@ final class PovHud extends PovPaint {
     int limit = art.size() + 384;
     stacks = card.stacks;
     tape = clip.pov;
-    options = new PovOptions(clip);
+    options = new PovOptions(card);
     boolean fixed = tape.rows(CAM).stream().anyMatch(r -> PovProjection.fixed(r.v));
     boolean resize = tape.rows(CAM).stream().anyMatch(r -> PovProjection.resizable(r.v));
     if (fixed) {
@@ -97,17 +98,20 @@ final class PovHud extends PovPaint {
         (int) round(c[8] * s), (int) round(c[9] * s));
   }
 
-  boolean covers(int x, int y, int time) {
-    if (width <= 0 || height <= 0) return false;
+  List<String> inspect(int x, int y, int time) {
+    if (width <= 0 || height <= 0) return List.of();
     Sample frame = tape.sample(time);
     int[] c = frame.at(CAM), p = frame.at(PANEL), tip = frame.at(TOOLTIP);
-    if (c.length != 12) return false;
+    if (c.length != 12) return List.of();
     double s = scale(c, width, height);
     int u = (int) floor((x - width * .5) / s + c[10] * .5);
     int v = (int) floor((y - height * .5) / s + c[11] * .5);
-    return !inside(u, v, c, 6) || at(frame, c).covers(u, v)
-        || p.length == 6 && inside(u, v, p, 1)
-        || tip.length >= 8 && inside(u, v, tip, 3) || PovOptions.contains(frame.at(PovTrack.MENU), u, v);
+    if (tip.length >= 8 && inside(u, v, tip, 3) || options.contains(frame, u, v)) return List.of();
+    if (p.length == 6 && inside(u, v, p, 1)) {
+      String item = card.inspect(frame.at(p[0] == WORNITEMS ? GEAR : BAG), PovOptions.slot(p, u, v));
+      return item == null ? List.of() : List.of(item);
+    }
+    return !inside(u, v, c, 6) || at(frame, c).covers(u, v) ? List.of() : null;
   }
 
   void paint(Graphics2D parent, int w, int h, int time, BufferedImage terrain) {
@@ -198,14 +202,14 @@ final class PovHud extends PovPaint {
           paper.setFont(NORMAL);
           String prompt = clip.name == null ? "" : clip.name + ": ";
           text(paper, prompt, 10, y + 14, clear ? Color.WHITE : Color.BLACK, clear);
-          text(paper, "*", 10 + paper.getFontMetrics().stringWidth(prompt), y + 14,
+          text(paper, "*", 10 + width(paper, prompt), y + 14,
               clear ? Color.CYAN : Color.BLUE, clear);
           if (x > 215 && y > 55) {
             paper.translate((x + 8) / 2, (y + 8) / 2);
             if (x >= 400 && y >= 76) paper.scale(2, 2);
             paper.setFont(TITLE);
             String title = "HC Kill Cam";
-            text(paper, title, -paper.getFontMetrics().stringWidth(title) / 2,
+            text(paper, title, -width(paper, title) / 2,
                 15, clear ? GOLD : new Color(0x72583c), clear);
           }
         } finally { paper.dispose(); }
@@ -405,9 +409,11 @@ final class PovHud extends PovPaint {
             if (style >= 0) centerText(g, STYLES[style], cx, top+height+11, GOLD);
           }
         } else if (code == -1 && v.length == 16) {
+          int energy = max(0, min(1000, v[5]));
+          fill(g, new Color(0x2c2a23), left, top-1, width, height+2);
           fill(g, new Color(0x730606), left, top, width, height);
-          fill(g, new Color(0x397d3b), left, top, width * max(0, min(1000, v[5])) / 1000, height);
-          centerText(g, "Special Attack (" + v[5] / 10 + "%)", cx, cy+4, v[7] != 0 ? Color.YELLOW : Color.WHITE);
+          fill(g, new Color(0x397d3b), left, top, (width * energy + 500) / 1000, height);
+          centerText(g, "Special Attack (" + energy / 10 + "%)", cx, cy+5, v[7] != 0 ? Color.YELLOW : Color.WHITE);
         } else if (code <= -2 && code >= -1 - PovCapture.STYLES.length)
           centerText(g, PovCapture.STYLES[-2-code], cx, cy+5, GOLD);
       }
@@ -416,19 +422,6 @@ final class PovHud extends PovPaint {
 
   private void pointer(Graphics2D g, Sample frame, int[] mouse, int[] c, PovLayout layout) {
     Row event = frame.row(ACTION), click = frame.row(CLICKS);
-    if (event != null && frame.t - event.t < 500 && event.v.length == 6) {
-      int verb = event.v[0];
-      if (verb > 0 && verb < PovCapture.VERBS.length) {
-        String item = options.item(event.v[2]);
-        String action = PovCapture.VERBS[verb] + (item == null ? "" : " " + item);
-        int x = c[6] + 8, y = c[7] + c[9] - 9;
-        if (layout.shows(CHAT)) y = min(y, layout.y(CHAT) - 8);
-        else if (layout.shows(CHANNELS)) y = min(y, layout.y(CHANNELS) - 8);
-        y = max(y, c[7] + 18);
-        fill(g, GLASS, x - 4, y - 14, g.getFontMetrics().stringWidth(action) + 10, 19);
-        text(g, action, x, y, GOLD);
-      }
-    }
     if (click != null && frame.t - click.t < 280 && click.v.length == 3) {
       int x = click.v[0], y = click.v[1], button = click.v[2], r = 5 + (frame.t - click.t) / 25;
       int age = frame.t - click.t;
@@ -437,7 +430,7 @@ final class PovHud extends PovPaint {
       var cross = button == 1 && inside(x, y, c, 6) && !layout.covers(x, y)
           ? art.get(299 | ((action ? 4 : 0) + min(3, age / 70)) << 16) : null;
       if (cross != null) center(g, cross, x, y);
-      else {
+      else if (frame.at(PovTrack.MENU).length == 0) {
         g.setColor(button == 3 ? Color.CYAN : button == 1 ? GOLD : Color.WHITE);
         g.drawOval(x - r, y - r, r * 2, r * 2);
       }
@@ -445,6 +438,7 @@ final class PovHud extends PovPaint {
     }
     if (mouse.length == 3) {
       g.translate(mouse[0], mouse[1]);
+      if (frame.at(PovTrack.MENU).length > 0) g.scale(.75, .75);
       g.setColor(mouse[2] == 0 ? Color.WHITE : GOLD);
       g.fill(ARROW);
       g.setColor(Color.BLACK);

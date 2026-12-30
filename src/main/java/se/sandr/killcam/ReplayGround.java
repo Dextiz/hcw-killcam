@@ -1,6 +1,7 @@
 package se.sandr.killcam;
 
 import static java.lang.Math.*;
+import static net.runelite.api.Constants.TILE_FLAG_VIS_BELOW;
 import static se.sandr.killcam.ReplayRaster.*;
 import java.util.*;
 import java.awt.image.BufferedImage;
@@ -20,10 +21,11 @@ final class ReplayGround {
   static final class Prop {
     final int id, type, yaw;
     final float x, y;
+    final Layer layer;
     float z;
   }
 
-  private static final class Layer {
+  final class Layer {
     final int[] heights = new int[SIZE], overlay = new int[SIZE];
     final byte[] shape = new byte[SIZE];
     final int[] tint = new int[SIZE];
@@ -59,8 +61,8 @@ final class ReplayGround {
     }
 
     float height(float x, float y) {
-      x = clamp(x, 0, SIDE);
-      y = clamp(y, 0, SIDE);
+      x = clamp(x - left, 0, SIDE);
+      y = clamp(y - bottom, 0, SIDE);
       int i = min(SIDE - 1, (int) x), j = min(SIDE - 1, (int) y), sw = i * GRID + j;
       return mix(mix(heights[sw], heights[sw + GRID], x - i),
           mix(heights[sw + 1], heights[sw + GRID + 1], x - i), y - j);
@@ -96,6 +98,7 @@ final class ReplayGround {
   private final ReplayInstance instance;
   private final Layer[] layers = new Layer[4];
   private final BitSet bridges = new BitSet(SIZE);
+  private boolean upperScenery;
   private final Vertex[] strip = new Vertex[2 * GRID];
   private final CacheRequest.TerrainMap map = new CacheRequest.TerrainMap();
   private final Map<Integer, Area> cache = new LinkedHashMap<>();
@@ -196,7 +199,7 @@ final class ReplayGround {
         if (!pending.hasNext()) {
           if (settled < props.size()) {
             Prop prop = props.get(settled++);
-            prop.z = layers[plane].height(prop.x - left, prop.y - bottom);
+            prop.z = prop.layer.height(prop.x, prop.y);
             continue;
           }
           layers[plane].shade();
@@ -204,7 +207,7 @@ final class ReplayGround {
           jobs.clear();
           pending = null;
           cursor = 0;
-          plane = plane == surface && surface < 3 && !bridges.isEmpty() ? surface + 1
+          plane = plane == surface && surface < 3 && (upperScenery || !bridges.isEmpty()) ? surface + 1
               : plane > surface ? surface - 1 : plane - 1;
           if (plane >= 0) layers[plane] = new Layer();
           continue;
@@ -250,7 +253,9 @@ final class ReplayGround {
     if (x >= SIDE || y >= SIDE) return;
     if (plane == surface && (instance == null || instance.bridges == null)
         && z < 3 && (data.getTileSetting(1, u, v) & 2) != 0) bridges.set(cell);
-    if (plane > surface && !bridges.get(cell)) return;
+    if (surface == 0 && plane == 0 && z == 0 && (data.getTileSetting(1, u, v) & TILE_FLAG_VIS_BELOW) != 0)
+      upperScenery = true;
+    if (plane > surface && !bridges.get(cell) && (!upperScenery || (data.getTileSetting(z, u, v) & TILE_FLAG_VIS_BELOW) == 0)) return;
 
     int base = color(client, data.getUnderlayId(z, u, v), art);
     int key = -data.getOverlayId(z, u, v), top = color(client, key, art);
@@ -264,7 +269,7 @@ final class ReplayGround {
     }
     for (var object : area.at(source[0], source[1], z)) {
       int type = object.getType();
-      if (type >= 12 && type <= 17 || props.size() >= 4000) continue;
+      if (type >= 12 && type <= 17 || props.size() >= (upperScenery ? 6000 : 4000)) continue;
       int orientation = object.getOrientation();
       float dx = 0, dy = 0;
       try {
@@ -279,7 +284,7 @@ final class ReplayGround {
         dy = -old;
       }
       int yaw = ((orientation + rotation) & 3) * 512 + (type == 11 ? 256 : 0);
-      props.add(new Prop(object.getId(), type, yaw, left + x + .5f + dx, bottom + y + .5f + dy));
+      props.add(new Prop(object.getId(), type, yaw, left + x + .5f + dx, bottom + y + .5f + dy, layer));
     }
   }
 
@@ -315,9 +320,7 @@ final class ReplayGround {
   }
 
   float height(float x, float y) {
-    x -= left;
-    y -= bottom;
-    int cell = (int) clamp(x, 0, SIDE - 1) * GRID + (int) clamp(y, 0, SIDE - 1);
+    int cell = (int) clamp(x - left, 0, SIDE - 1) * GRID + (int) clamp(y - bottom, 0, SIDE - 1);
     return floor(cell).height(x, y);
   }
 

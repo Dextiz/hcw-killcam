@@ -170,7 +170,7 @@ final class PovNumbers {
         String text = label(-1 - v[i], style);
         int font = style & 3;
         g.setFont(font == 1 ? SMALL : font == 2 ? NORMAL : BOLD);
-        int dx = w - g.getFontMetrics().stringWidth(text), dy = h - (font == 1 ? 8 : 11);
+        int dx = w - width(g, text), dy = h - (font == 1 ? 8 : 11);
         int px = x + dx * Math.min(2, (style >> 2) & 3) / 2;
         int py = y + dy * Math.min(2, (style >> 4) & 3) / 2 + (font == 1 ? 10 : 13);
         text(g, text, px, py, new Color(v[i + 3]), (style & SHADOW) != 0);

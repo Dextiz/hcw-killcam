@@ -78,30 +78,101 @@ abstract class PovPaint {
         : value >= thousands ? value / 1000 + "K" : Integer.toString(value);
   }
 
-  static void text(Graphics2D g, String label, int x, int y, Color color) {
-    text(g, label, x, y, color, true);
+  static int text(Graphics2D g, String label, int x, int y, Color color) {
+    return text(g, label, x, y, color, true);
   }
 
-  static void text(Graphics2D g, String label, int x, int y, Color color, boolean shadow) {
+  private static final BitmapFont P11 = new BitmapFont(), P12 = new BitmapFont(), B12 = new BitmapFont();
+
+  static void loadFonts(net.runelite.api.Client client) {
+    P11.load(client, net.runelite.api.gameval.SpriteID.P11_FULL);
+    P12.load(client, net.runelite.api.gameval.SpriteID.P12_FULL);
+    B12.load(client, net.runelite.api.gameval.SpriteID.B12_FULL);
+  }
+
+  static int width(Graphics2D g, String label) {
+    return text(g, label, 0, 0, null, false);
+  }
+
+  static int text(Graphics2D g, String label, int x, int y, Color color, boolean shadow) {
+    Font f = g.getFont();
+    BitmapFont font = SMALL.equals(f) ? P11 : NORMAL.equals(f) ? P12 : BOLD.equals(f) || COMPACT.equals(f) ? B12 : null;
+    if (font != null) {
+      int w = font.draw(g, label, x, y, color, shadow);
+      if (w > 0) return x+w;
+    }
+    if (color == null) return g.getFontMetrics().stringWidth(label);
     if (shadow) {
       g.setColor(Color.BLACK);
       g.drawString(label, x + 1, y + 1);
     }
     g.setColor(color);
     g.drawString(label, x, y);
+    return x + g.getFontMetrics().stringWidth(label);
   }
 
   static void centerText(Graphics2D g, String text, int x, int y, Color color) {
-    text(g, text, x - g.getFontMetrics().stringWidth(text) / 2, y, color);
+    text(g, text, x - width(g, text) / 2, y, color);
   }
 
-  private static final Color FRAME = new Color(0x5d5342), TITLE = new Color(0x978567);
+  private static final class BitmapFont {
+    private final int[][] dots = new int[256][];
+    private byte[] widths;
+    private BufferedImage line;
 
+    synchronized void load(net.runelite.api.Client client, int id) {
+      if (widths != null) return;
+      try {
+        var metrics = client.getIndex(se.sandr.killcam.cache.IndexType.FONTS.getNumber()).loadData(id, 0);
+        if (metrics == null || metrics.length != 257) return;
+        var glyphs = client.getSprites(client.getIndexSprites(), id, 0);
+        for (int i = 32; i < 256; i++) {
+          if (i >= 127 && i < 160) continue;
+          var s = glyphs[i];
+          if (s.getOffsetY() < 0 || s.getOffsetX() < 0 || s.getOffsetY() + s.getHeight() > 19
+              || s.getOffsetX() + s.getWidth() > 32) return;
+          int[] pixels = s.getPixels(), offsets = new int[pixels.length];
+          int n = 0;
+          for (int j = 0; j < pixels.length; j++) if (pixels[j] != 0)
+            offsets[n++] = (s.getOffsetY()+j/s.getWidth())*1024 + s.getOffsetX()+j%s.getWidth();
+          dots[i] = java.util.Arrays.copyOf(offsets, n);
+        }
+        widths = metrics;
+        line = new BufferedImage(1024, 20, BufferedImage.TYPE_INT_ARGB);
+      } catch (RuntimeException unavailable) {}
+    }
+
+    synchronized int draw(Graphics2D g, String value, int x, int y, Color ink, boolean shadow) {
+      int w = 0;
+      if (line != null) for (int i = 0; i < value.length(); i++) {
+        char c = value.charAt(i);
+        if (c >= dots.length || dots[c] == null) { w = 0; break; }
+        w += widths[c] & 255;
+      }
+      if (w == 0 || w > 990) return 0;
+      if (ink == null) return w;
+      int[] pixels = ((java.awt.image.DataBufferInt) line.getRaster().getDataBuffer()).getData();
+      for (int row = 0; row < pixels.length; row += 1024) java.util.Arrays.fill(pixels, row, row+w+2, 0);
+      for (int i = 0, pos = 0; i < value.length(); i++) {
+        char c = value.charAt(i);
+        for (int p : dots[c]) {
+          if (shadow) pixels[pos+p+1025] = Color.BLACK.getRGB();
+          pixels[pos+p] = ink.getRGB();
+        }
+        pos += widths[c] & 255;
+      }
+      int top = y - widths[256];
+      g.drawImage(line, x, top, x+w+2, top+20, 0, 0, w+2, 20, null);
+      return w;
+    }
+  }
+
+  private static final Color FRAME = new Color(0x5d5447);
   static void menuFrame(Graphics2D g, int x, int y, int w, int h, String title) {
     fill(g, FRAME, x, y, w, h);
     fill(g, Color.BLACK, x + 1, y + 1, w - 2, 16);
-    g.drawRect(x + 1, y + 17, w - 3, h - 19);
-    text(g, title, x + 3, y + 14, TITLE);
+    g.drawRect(x + 1, y + 18, w - 3, h - 20);
+    text(g, title, x + 3, y + 14, FRAME);
   }
 
   static void fit(Graphics2D g, BufferedImage image, int x, int y,

@@ -170,6 +170,7 @@ final class SceneArt {
       }
       default: {
         var d = new ObjectLoader().load(id, raw(6, id));
+        if (d.getContouredGround() == 0) world.contoured.set(id);
         int type = p.type == 11 ? 10 : p.type >= 5 && p.type <= 8 ? 4 : p.type;
         int[] models = d.getObjectModels(), types = d.getObjectTypes();
         if (models == null) return null;

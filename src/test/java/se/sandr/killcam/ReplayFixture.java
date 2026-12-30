@@ -52,29 +52,7 @@ final class ReplayFixture {
     return clip;
   }
 
-  static ReplayClip densePvpClip(int revision) {
-    ReplayClip clip = multiPvpClip(revision);
-    ReplayCrowd.Member[] roster = clip.crowd.frames.get(1).members;
-    clip.crowd.frames.clear();
-    var random = new java.util.Random(20);
-    for (int time = 0; time <= ReplayClip.LENGTH; time += ReplayCrowd.SAMPLE_MS) {
-      ReplayCrowd.Member[] moving = new ReplayCrowd.Member[roster.length];
-      for (int i = 0; i < roster.length; i++) {
-        ReplayCrowd.Member member = roster[i];
-        var state = actor(3200 + random.nextInt(160), 3200 + random.nextInt(160), random.nextInt(2048),
-            random.nextInt(32768), random.nextInt(65536));
-        moving[i] = new ReplayCrowd.Member(member.key, member.model, state);
-      }
-      clip.crowd.frames.add(new ReplayCrowd.Frame(time, moving));
-    }
-    return clip;
-  }
-
   static KillCamRuntime.Sample pkSample(int time, int revision) {
-    return pkSample(time, revision, time);
-  }
-
-  static KillCamRuntime.Sample pkSample(int time, int revision, long observedAt) {
     KillCamRuntime.Sample sample = sample(time, revision);
     sample.death = false;
     sample.state.hp = 42;
@@ -83,7 +61,7 @@ final class ReplayFixture {
       CacheRequest.Look opponent = sample(0, revision).look;
       opponent.slots[3] = 2048 + 4151;
       sample.crowd = new ReplayCrowd.Observation[] {
-          new ReplayCrowd.Observation(25, -1, opponent, sample.state.npc.actor, "Mega Hard", observedAt)
+          new ReplayCrowd.Observation(25, -1, opponent, sample.state.npc.actor, "Mega Hard", time)
       };
     }
     return sample;

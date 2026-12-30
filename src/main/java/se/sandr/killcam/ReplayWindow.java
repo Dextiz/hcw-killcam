@@ -96,8 +96,15 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     boolean recorded() { return hud != null && (front.flags & 4) != 0; }
 
     List<String> inspect(Point mouse) {
-      if (!world.contains(mouse) || recorded() && hud.covers(mouse.x - panel.x, mouse.y - panel.y, front.time))
-        return List.of();
+      if (card.contains(mouse)) {
+        String item = card.inspect(mouse, front.time);
+        return item == null ? List.of() : List.of(item);
+      }
+      if (recorded()) {
+        var lines = hud.inspect(mouse.x - panel.x, mouse.y - panel.y, front.time);
+        if (lines != null) return lines;
+      }
+      if (!world.contains(mouse)) return List.of();
       return front.targets.inspect(mouse, world, front.image.getWidth(), front.image.getHeight(), clip, front.time);
     }
   }
@@ -392,8 +399,8 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
       String health = frame.maximum > 0 ? "   " + frame.hp + "/" + frame.maximum : "";
       g.setFont(COMPACT);
       String label = (view.pk ? "PK  " : "Death  ") + view.clip.name + health;
-      if (g.getFontMetrics().stringWidth(label) + 10 > w) label = view.pk ? "PK" : "Death";
-      fill(g, SHADOW, x, pane.y, g.getFontMetrics().stringWidth(label) + 10, 18);
+      if (width(g, label) + 10 > w) label = view.pk ? "PK" : "Death";
+      fill(g, SHADOW, x, pane.y, width(g, label) + 10, 18);
       text(g, label, x + 5, pane.y + 14, LIGHT);
     }
     if (!visible) return;
@@ -416,7 +423,13 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     if (action == INFO) {
       fill(g, SHADOW, x + 1, y + 1, w - 2, h - 2);
       g.setFont(TITLE);
-      centerText(g, label, cx, cy + 9, hot ? LIGHT : IVORY);
+      centerText(g, label, cx - 12, cy + 9, hot ? LIGHT : IVORY);
+      int arrow = x + w - 13;
+      keycap(g, arrow - 10, cy - 10, 20, 20, false, hot, false);
+      for (int i = 0; i < 6; i++) {
+        if (focus.card.open) fill(g, hot ? Color.YELLOW : GOLD, arrow - 5 + i, cy - 2 + i, 11 - 2*i, 1);
+        else fill(g, hot ? Color.YELLOW : GOLD, arrow - 2 + i, cy - 5 + i, 1, 11 - 2*i);
+      }
       g.setFont(COMPACT);
     } else if (action == RESIZE) {
       for (int d = 4; d <= 14; d += 4) line(g, hot ? LIGHT : LIP, x + w - d - 2, y + h - 3, x + w - 3, y + h - d - 2);
@@ -457,7 +470,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
           g.fillRect(cx + i - 1, cy + i, 3, 1);
           g.fillRect(cx - i - 1, cy + i, 3, 1);
         }
-      } else if (g.getFontMetrics().stringWidth(label) <= w - 3) centerText(g, label, cx, cy + 5, ink);
+      } else if (width(g, label) <= w - 3) centerText(g, label, cx, cy + 5, ink);
     }
   }
 
@@ -470,8 +483,9 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     inset(g, x, y, w, TOP, STONE, LIP, SHADOW);
     boolean pair = focus.hud != null && alternate != null && style != REPLAY_3D_ONLY;
     boolean free = focus.hud != null && style == BOTH;
-    int title = (pair || free) && w < (pair ? 390 : 274) ? 36 : 122;
-    button(g, INFO, title == 36 ? "HC" : "HC Kill Cam", x, y, title, TOP, false);
+    boolean compact = w < (pair ? 414 : free ? 298 : 176);
+    int title = compact ? 60 : 146;
+    button(g, INFO, compact ? "HC" : "HC Kill Cam", x, y, title, TOP, false);
     x += title;
     int tab = min(88, (right - size - x) / (pair ? free ? 4 : 3 : 2));
     if (pair) {
@@ -510,7 +524,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     int w = popup.width;
     if (w == 0) {
       w = 144;
-      for (String line : menu) w = max(w, g.getFontMetrics().stringWidth(line) + 12);
+      for (String line : menu) w = max(w, width(g, line) + 12);
     }
     int n = min(menu.size(), max(1, (canvas.height - 25) / 16));
     first = min(first, menu.size() - n);
@@ -551,7 +565,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
       var key = entry.getKey();
       return left && (effects != null || key != MUTE && key != VOLUME) ? key : BLOCK;
     }
-    if (focus.card.contains(mouse)) return left ? TAB : BLOCK;
+    if (focus.card.contains(mouse) && !right) return left ? TAB : BLOCK;
     if (!body.contains(mouse)) return left ? MOVE : BLOCK;
     return right ? INSPECT : locked() ? BLOCK : CAMERA;
   }
