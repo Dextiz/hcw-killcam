@@ -29,6 +29,26 @@ final class ReplayInbox {
   private volatile int count;
   private volatile int mask = ReplayDetails.HCW, minimum;
   private volatile Set<String> players;
+  private volatile Set<UUID> removed = Set.of();
+  private String applied;
+
+  boolean removed(UUID id) { return removed.contains(id); }
+
+  synchronized boolean moderate(String ids) {
+    if (ids == null || ids.equals(applied) || ids.length() > 4096) return false;
+    Set<UUID> next = new HashSet<>();
+    try {
+      if (!ids.isEmpty()) for (String id : ids.split(",", -1)) {
+        long value = Long.parseLong(id);
+        if (value <= 0) return false;
+        next.add(new UUID(0, value));
+      }
+    } catch (NumberFormatException invalid) { return false; }
+    applied = ids;
+    removed = next;
+    markRead(n -> removed(n.id));
+    return true;
+  }
   private boolean collectIcons = true;
 
   synchronized void icons(boolean enabled) {
@@ -58,6 +78,7 @@ final class ReplayInbox {
   }
 
   synchronized boolean offer(RecentDeaths.Death entry) {
+    if (removed(entry.id)) return false;
     if (!allowed(entry.kind, entry.filterTotal, entry.player)) return false;
     var next = new Notice(entry, collectIcons);
     for (Notice old : seen) if (old.same(next)) return false;

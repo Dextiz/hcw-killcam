@@ -7,6 +7,18 @@ import org.junit.Test;
 import se.sandr.killcam.RecentDeaths.Death;
 
 public class ReplayPairTest {
+  @Test public void moderationOnlyMatchesRelayIdsAndIgnoresInvalidUpdates() {
+    var inbox = new ReplayInbox();
+    assertTrue(inbox.moderate("12,34"));
+    assertFalse(inbox.moderate("12,34"));
+    assertFalse(inbox.moderate("56,bad"));
+    assertTrue(inbox.removed(new UUID(0, 34)));
+    assertFalse(inbox.removed(new UUID(1, 34)));
+    assertFalse(inbox.removed(new UUID(0, 56)));
+    assertTrue(inbox.moderate("12"));
+    assertFalse(inbox.removed(new UUID(0, 34)));
+  }
+
   private static final DeathBroadcast.Death KILL =
       new DeathBroadcast.Death("Mega Hard", "HCW Demo", "1700");
 

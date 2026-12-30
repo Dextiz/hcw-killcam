@@ -258,7 +258,7 @@ final class ReplayHistoryPanel extends PluginPanel {
       list.addAll(all.values());
       list.sort(Comparator.comparingLong((Identity e) -> e.receivedAt).reversed());
     }
-    list.removeIf(e -> !e.player.contains(query));
+    list.removeIf(e -> engine.inbox.removed(e.id) || !e.player.contains(query));
     boolean more = recent.isSelected() && (cursor != null || loading);
     if (more && list.size() <= (page + 1) * SIZE && !loading) older.restart();
     if (!more) page = Math.min(page, Math.max(0, (list.size() - 1) / SIZE));
@@ -371,7 +371,7 @@ final class ReplayHistoryPanel extends PluginPanel {
   void findPerspective(Death primary, BooleanSupplier current, Consumer<Death> result) {
     Entry other = null;
     for (var e : saved.values()) {
-      if (!e.fromRelay || !ReplayPair.possible(primary, e.id, e.receivedAt, e.player, e.pk)) continue;
+      if (!e.fromRelay || engine.inbox.removed(e.id) || !ReplayPair.possible(primary, e.id, e.receivedAt, e.player, e.pk)) continue;
       if (other != null) return;
       other = e;
     }

@@ -126,6 +126,7 @@ final class ReplayRelay implements AutoCloseable {
   private long cursor = -1, retryAt, retryDelay = 1500;
   private boolean closed, reportedFailure, connected;
   private volatile Capabilities capabilities;
+  volatile String removed;
   private final Deque<Upload> uploads = new ArrayDeque<>();
 
   static final class Capabilities {
@@ -245,6 +246,7 @@ final class ReplayRelay implements AutoCloseable {
     } else if (status != 204) throw new IOException("Unexpected replay response");
     synchronized (this) {
       if (!active(call)) return;
+      removed = value.header("HCW-Removed");
       if (announcement && bytes != null) {
         HcwNotice notice = HcwNotice.read(bytes, System.currentTimeMillis(), 45);
         if (notices && notice != null && events.size() - packets < MAX_BROADCASTS)

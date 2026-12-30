@@ -187,7 +187,7 @@ final class ReplayEngine implements AutoCloseable {
   }
 
   private boolean visible(Death entry) { return !entry.fromRelay || allowed(entry); }
-  private boolean allowed(Death entry) { return inbox.allowed(entry.kind,entry.filterTotal,entry.player); }
+  private boolean allowed(Death entry) { return !inbox.removed(entry.id) && inbox.allowed(entry.kind,entry.filterTotal,entry.player); }
 
   @RequiredArgsConstructor
   final class ArchiveLookup implements BooleanSupplier {
@@ -232,6 +232,7 @@ final class ReplayEngine implements AutoCloseable {
   }
 
   interface Listener {
+    default void moderated(String ids) {}
     void historyChanged();
     void received(Death entry);
     void newDeath(Death entry);
@@ -371,6 +372,7 @@ final class ReplayEngine implements AutoCloseable {
   }
 
   private void replay(Death entry, int revision) {
+    if (inbox.removed(entry.id)) return;
     open(null, () -> {
       recent.applyNotice(entry, now());
       var clip = playbackClip(entry);
@@ -1149,6 +1151,7 @@ final class ReplayEngine implements AutoCloseable {
       var clip = ReplayArchiveClient.decodePublic(packet);
       if (clientRevision >= 0 && clip.revision != clientRevision || (sources & clip.kind) == 0) return;
       var id = event.archiveId > 0 ? new UUID(0, event.archiveId) : UUID.randomUUID();
+      if (inbox.removed(id)) return;
       var entry = packet.entry(id, clip, event.receivedAt, deadline, false);
       if (entry.kind == ReplayDetails.HCW) {
         cacheIncoming(entry);
@@ -1299,6 +1302,13 @@ final class ReplayEngine implements AutoCloseable {
     if (!active.current()) return;
     var relay = active.relay;
     if (relay != null && clientRevision != 0) relay.poll(now);
+    String removed = relay == null ? null : relay.removed;
+    if (inbox.moderate(removed)) {
+      listener.moderated(removed);
+      pending.removeIf(s -> s.entry != null && inbox.removed(s.entry.id));
+      if (showing != null && showing.entry != null && inbox.removed(showing.entry.id)) end();
+      listener.historyChanged();
+    }
     if (now >= nextExpirySweep) {
       nextExpirySweep = now + 1000;
       recent.expire(now);

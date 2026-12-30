@@ -169,6 +169,7 @@ final class KillCamRuntime {
     final ReplayEngine worker = new ReplayEngine(this);
 
     void install(ReplayFiles files) {
+      worker.inbox.moderate(setting("removedReplayIds"));
       window = viewer;
       viewer.onVolume(level -> {
         if (!current()) return;
@@ -293,6 +294,7 @@ final class KillCamRuntime {
     @Override public void death() { if (current() && soundEnabled(config)) queueDeathSound(viewer); }
 
     @Override public void historyChanged() { withHistory(viewer, ReplayHistoryPanel::localChanged); }
+    @Override public void moderated(String ids) { if (current()) save("removedReplayIds", ids); }
 
     @Override public void received(Death entry) { inHistory(panel -> panel.received(entry)); }
 
