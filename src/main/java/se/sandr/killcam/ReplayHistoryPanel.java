@@ -181,7 +181,11 @@ final class ReplayHistoryPanel extends PluginPanel {
   void received(Death d) {
     if (d.fromRelay && engine.inbox.allowed(d.kind, d.filterTotal, d.player)) {
       io.submit(() -> store.save(d)).thenAccept(e -> {
-        saved.putIfAbsent(e.id, e);
+        var old = saved.put(e.id, e);
+        if (old != null) {
+          e.star = old.star;
+          e.seen = old.seen;
+        }
         localChanged();
       });
     }
