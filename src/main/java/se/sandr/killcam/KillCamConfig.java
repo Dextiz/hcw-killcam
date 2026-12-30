@@ -27,10 +27,8 @@ public interface KillCamConfig extends Config {
   }
 
   @ConfigItem(keyName=REPLAY_STYLE_KEY, name="Replay style", position=1,
-      description="Both lets you switch between the recorded view and the free 3D camera. "
-          + "With two shared recordings, Both and Real View only offer PK Cam, Death Cam and Split Screen. "
-          + "Replays without a recorded camera always open in 3D.")
-  default ReplayStyle replayStyle() { return ReplayStyle.BOTH; }
+      description="Choose which view opens first. Switch views during playback. Replays without a recorded camera open in 3D.")
+  default ReplayStyle replayStyle() { return ReplayStyle.REAL_FIRST; }
 
   @ConfigItem(keyName="replayAnnouncements", name="Replay announcements", position=2,
       description="Show Click to play links in chat for new replays. Public HCW notices have a separate setting.")
@@ -38,7 +36,7 @@ public interface KillCamConfig extends Config {
 
   @RequiredArgsConstructor
   enum ReplayStyle {
-    BOTH("Both"), REAL_VIEW_ONLY("Real View only"), REPLAY_3D_ONLY("3D Replay only");
+    REAL_FIRST("Real Play First"), REPLAY_3D_FIRST("3D Replay First");
 
     private final String label;
     @Override public String toString() { return label; }
@@ -112,7 +110,7 @@ public interface KillCamConfig extends Config {
   String MINIMUM_TOTAL_LEVEL_KEY = "minimumTotalLevel";
 
   @ConfigItem(keyName=SHARING_KEY, name="Death Replay Sharing",
-      description="Keep your hardcore deaths locally and share them and your announced PKs automatically. "
+      description="Save all deaths locally. Only confirmed hardcore losses and announced HCW kills can be shared. "
           + "Real View includes camera, HUD, in-game cursor, clicks, actions and game sound IDs. "
           + "Replays can include names, location, skills, inventory, gear and bank estimate. On HCW this can also "
           + "relay the game's public death announcements with names, damage and location. No other chat.",
@@ -120,7 +118,7 @@ public interface KillCamConfig extends Config {
   default boolean shareDeathReplays() { return false; }
 
   @ConfigItem(keyName=VIEWER_ONLY_KEY, name="Viewer only",
-      description="Watch both views. Your own hardcore deaths and HCW kills are saved locally in 3D without cursor or clicks. "
+      description="Watch both views. All your deaths and HCW kills are saved locally in 3D without cursor or clicks. "
           + "No announcements are forwarded. Sharing one replay requires confirmation.",
       section=SHARING, position=1)
   default boolean viewerOnly() { return false; }
@@ -134,13 +132,13 @@ public interface KillCamConfig extends Config {
       description="Alert for new deaths, including your own, in Camera icon, Automatic popup and Sound only. "
           + "Choose Off to mute. Custom files can be WAV, AIFF or AU.",
       section=EXTRA, position=1)
-  default ReplaySound replaySound() { return ReplaySound.ICE_BARRAGE; }
+  default ReplaySound replaySound() { return ReplaySound.YOU_ARE_DEAD; }
 
   @Range(min=0, max=100)
   @ConfigItem(keyName=SOUND_VOLUME_KEY, name="Sound volume",
       description="Volume of the new death alert. Recorded game effects follow your in-game sound settings.",
       section=EXTRA, position=2)
-  default int soundVolume() { return 20; }
+  default int soundVolume() { return 30; }
 
   @Range(min=0, max=3000)
   @ConfigItem(keyName=MINIMUM_TOTAL_LEVEL_KEY, name="Min total level", section=EXTRA,
@@ -164,6 +162,7 @@ public interface KillCamConfig extends Config {
 
   @RequiredArgsConstructor
   enum ReplaySound {
+    YOU_ARE_DEAD("You Are Dead!", -1),
     ICE_BARRAGE("Ice Barrage", SoundEffectID.ICE_BARRAGE_IMPACT),
     COW_MOO("Cow Moo", SoundEffectID.COW_ATMOSPHERIC),
     EVIL_CHICKEN("Evil Chicken", SoundEffectID.EVIL_CHICKEN_ATTACK),

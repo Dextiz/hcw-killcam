@@ -246,7 +246,7 @@ final class ReplayHistoryPanel extends PluginPanel {
       if (!e.fromRelay || engine.inbox.allowed(e.kind, e.total, e.player)) all.put(e.id, e);
     }
     if (!stars.isSelected()) for (Death d : engine.visibleDeaths())
-      if (recent.isSelected() ? d.delivery != UNCONFIRMED : !d.fromRelay) all.putIfAbsent(d.id, d);
+      if (recent.isSelected() ? d.delivery != UNCONFIRMED && d.delivery != RecentDeaths.Delivery.LOCAL : !d.fromRelay) all.putIfAbsent(d.id, d);
     var list = new ArrayList<Identity>();
     if (recent.isSelected()) for (var e : archive.values()) {
       if (e.expiresAt() <= now || !engine.inbox.allowed(e.kind, e.total, e.player)) continue;

@@ -237,13 +237,11 @@ final class ReplayRecorder {
   private Recorded append(Sample sample, String opponent) {
     long now = sample.time;
     var before = resume(sample);
-    boolean normal = sample.hcw || sample.kind != ReplayDetails.HCW;
-    if (!normal && clip == null) return Recorded.DROPPED;
     boolean restored = before != null && sample.hcw && sample.death;
     if (restored) restore(now);
     var last = history.peekLast();
     if (last != null && moved(last, sample)) leave(now);
-    boolean death = !restored && sample.death && normal;
+    boolean death = !restored && sample.death;
     var state = sample.state;
     if (death || clip != null && priorHp > 0 && state.hp == priorHp && priorHp != state.max_hp && last != null
         && last.state.hp == 0 && !gap && clip.sceneChanges.isEmpty() && now >= marker.time && now - marker.time < SAMPLE_MS)
@@ -329,7 +327,7 @@ final class ReplayRecorder {
     clip.record(history, marker);
     var result = clip;
     clearWindow();
-    if (result.test || result.pkVictim != null || confirmedAt == signal) return release(result, result.recordedAt);
+    if (result.localOnly() || result.test || result.pkVictim != null || confirmedAt == signal) return release(result, result.recordedAt);
     pending = result;
     pendingSignal = signal;
     return now - signal > CONFIRM_WINDOW ? takePending("60 s timeout") : null;

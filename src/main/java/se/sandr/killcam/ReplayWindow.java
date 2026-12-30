@@ -16,11 +16,9 @@ import net.runelite.client.input.MouseWheelListener;
 import net.runelite.client.ui.overlay.Overlay;
 import net.runelite.client.ui.overlay.OverlayLayer;
 import net.runelite.client.ui.overlay.OverlayPosition;
-import se.sandr.killcam.KillCamConfig.ReplayStyle;
 import static java.lang.Math.*;
 import static java.awt.RenderingHints.*;
 import static java.awt.event.MouseEvent.*;
-import static se.sandr.killcam.KillCamConfig.ReplayStyle.*;
 import static se.sandr.killcam.PovPaint.*;
 import static se.sandr.killcam.ReplayProfileCard.*;
 import static se.sandr.killcam.ReplayWindow.Action.*;
@@ -78,12 +76,11 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     Frame front = new Frame(), back = new Frame();
     boolean viewed;
 
-    Track(ReplayClip clip, ReplayStyle style) {
+    Track(ReplayClip clip) {
       this.clip = clip;
       pk = clip.pkVictim != null;
       card = new ReplayProfileCard(clip);
       hud = clip.hasRealView() ? new PovHud(card) : null;
-      card.open = hud == null || style == REPLAY_3D_ONLY;
     }
 
     void flip() {
@@ -116,7 +113,6 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
   private Consumer<UUID> viewed;
   private IntConsumer saveVolume;
   private volatile int renderWidth, volume = 100;
-  private volatile ReplayStyle style = BOTH;
   private volatile ReplayEffects.Timeline effects;
   private ReplayCamera camera;
   private Track primary, alternate, focus, second, queued, pending;
@@ -140,7 +136,6 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
 
   int replayWidth() { return renderWidth; }
   int replayVolume() { return volume; }
-  ReplayStyle replayStyle() { return style; }
   ReplayEffects.Timeline effects() { return effects; }
   synchronized void setFixed(boolean value) { fixed = value; }
   synchronized void onViewed(Consumer<UUID> listener) { viewed = listener; }
@@ -159,18 +154,6 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     if (drag == VOLUME || drag == MUTE) drag = BLOCK;
     audible = max(1, min(100, level));
     volume = enabled ? audible : 0;
-  }
-
-  synchronized void setReplayStyle(ReplayStyle value) {
-    if (style == value) return;
-    style = value;
-    if (value == REPLAY_3D_ONLY) {
-      pending = queued = null;
-      if (second != null) select(focus, null, time);
-    }
-    cancel();
-    dismiss();
-    buttons.clear();
   }
 
   private boolean current(Track view) { return view != null && (view == primary || view == alternate); }
@@ -196,7 +179,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     if (closed) return null;
     end();
     scene = id;
-    primary = new Track(clip, style);
+    primary = new Track(clip);
     playing = true;
     time = clip.availableFrom;
     select(primary, null, time);
@@ -214,7 +197,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
       cancel();
       buttons.clear();
     }
-    alternate = clip == null ? null : new Track(clip, style);
+    alternate = clip == null ? null : new Track(clip);
     return alternate;
   }
 
@@ -266,7 +249,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     if (track == null) return;
     long version = source.pendingClockCommands.get() == 0 ? clock : -1;
     var pass = source.pass;
-    if (pass != ReplayRaster.Pass.SINGLE && (alternate == null || style == REPLAY_3D_ONLY)) return;
+    if (pass != ReplayRaster.Pass.SINGLE && alternate == null) return;
     if (pass == ReplayRaster.Pass.FOCUS && (pending == null || pending == track
         || pending.back.time != (header.getShort(6) & 65535) || pending.back.clock != version)) {
       pending = null;
@@ -481,13 +464,12 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     int w = box.width, x = box.x, y = box.y, right = x + w;
     int size = max(1, min(30, w / 7));
     inset(g, x, y, w, TOP, STONE, LIP, SHADOW);
-    boolean pair = focus.hud != null && alternate != null && style != REPLAY_3D_ONLY;
-    boolean free = focus.hud != null && style == BOTH;
+    boolean free = focus.hud != null, pair = free && alternate != null;
     boolean compact = w < (pair ? 414 : free ? 298 : 176);
     int title = compact ? 60 : 146;
     button(g, INFO, compact ? "HC" : "HC Kill Cam", x, y, title, TOP, false);
     x += title;
-    int tab = min(88, (right - size - x) / (pair ? free ? 4 : 3 : 2));
+    int tab = min(88, (right - size - x) / (pair ? 4 : 2));
     if (pair) {
       boolean single = second == null && locked();
       button(g, PK, tab < 54 ? "PK" : "PK Cam", x, y, tab, TOP, single && focus.pk);
@@ -551,7 +533,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
   }
 
   private boolean locked() {
-    return focus.hud != null && (style == REAL_VIEW_ONLY || second != null || (focus.front.flags & 2) == 0);
+    return focus.hud != null && (second != null || (focus.front.flags & 2) == 0);
   }
 
   private Action hit(int button, boolean alt) {

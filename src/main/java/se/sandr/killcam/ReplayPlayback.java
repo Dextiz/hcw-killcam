@@ -23,17 +23,17 @@ final class ReplayPlayback {
   Camera camera;
   private Camera saved3d;
   private final boolean hasRealView;
-  private ReplayStyle style = ReplayStyle.BOTH;
   int speed = 2;
   private long anchor;
   private int halfMillis;
 
-  ReplayPlayback(ReplayClip clip, long now) {
+  ReplayPlayback(ReplayClip clip, long now, ReplayStyle style) {
     duration = clip.availableUntil();
     hasRealView = clip.hasRealView();
     start = clip.availableFrom;
     halfMillis = start * 2;
     closeDelay = clip.test ? 3000 : FINAL_FRAME_MS;
+    if (hasRealView && style == ReplayStyle.REPLAY_3D_FIRST) selectView(REPLAY_3D, null, 0);
     anchor = now;
   }
 
@@ -77,15 +77,6 @@ final class ReplayPlayback {
   void switchRecording(int from, int until, long now) {
     range(from, until, now);
     camera = saved3d = null;
-    if (style == ReplayStyle.REPLAY_3D_ONLY) selectView(REPLAY_3D, null, 0);
-  }
-
-  boolean applyStyle(ReplayStyle next) {
-    if (!hasRealView || style == next) return false;
-    style = next;
-    if (style == ReplayStyle.REAL_VIEW_ONLY) selectView(REAL_VIEW, null, 0);
-    if (style == ReplayStyle.REPLAY_3D_ONLY) selectView(REPLAY_3D, null, 0);
-    return true;
   }
 
   private boolean selectView(int view, ReplayScene scene, int time) {
@@ -109,7 +100,7 @@ final class ReplayPlayback {
   }
 
   boolean control(char op, int a, int b, ReplayScene scene, long now) {
-    if (op == 'v') return hasRealView && style == ReplayStyle.BOTH
+    if (op == 'v') return hasRealView
         && selectView(a, a == REPLAY_3D ? scene : null, b);
     if (hasRealView && camera == null && (op == 'r' || op == 'o' || op == 'z' || op == 'm')) return false;
     if (op == 'p' || op == 't' || op == 'd' || op == 's' && playing) {

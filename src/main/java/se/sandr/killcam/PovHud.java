@@ -70,6 +70,7 @@ final class PovHud extends PovPaint {
     for (Row row : tape.rows(PANEL)) {
       if (row.v.length == 0) continue;
       if (row.v[0] == PRAYERBOOK) card.reserve(net.runelite.api.gameval.SpriteID.Prayerglow.ACTIVATED);
+      if (extraPanel(row.v)) card.reserve(1048,1049,174,176,177,178,7530);
     }
     for (int ch : new int[]{STATUS, LAYOUT, ICONS})
       for (Row row : tape.rows(ch))
@@ -339,13 +340,42 @@ final class PovHud extends PovPaint {
     else center(g, image, x, y);
   }
 
+  private static boolean extraPanel(int[] p) {
+    return p.length == 6 && p[0] == 0 && p[3] > 0 && p[4] > 0;
+  }
+
+  private void logoutPanel(Graphics2D g, int cx, int y) {
+    Color gold = new Color(0xff981f);
+    g.setFont(NORMAL);
+    centerText(g, "How much did you enjoy playing", cx, y+28, gold);
+    centerText(g, "Old School RuneScape today?", cx, y+45, gold);
+    for (int i = -2; i <= 2; i++) {
+      int x = cx + i*37;
+      stretch(g, 170, new Rectangle(x-16, y+60, 32, 36));
+      stretch(g, 7530, new Rectangle(x-7, y+72-i*3, 15, 15));
+    }
+    centerText(g, "Use the buttons below to", cx, y+129, gold);
+    centerText(g, "logout or switch worlds safely.", cx, y+147, gold);
+    g.setFont(BOLD);
+    for (int i = 0; i < 2; i++) {
+      int top = y+163+i*48;
+      tile(g, new Rectangle(cx-46, top, 94, 36), art.get(1048+i), false);
+      g.drawImage(art.get(i == 0 ? 174 : 177), cx-72, top, null);
+      g.drawImage(art.get(i == 0 ? 176 : 178), cx+36, top, null);
+      centerText(g, i == 0 ? "World Switcher" : "Click here to logout", cx, top+22, Color.WHITE);
+    }
+    g.setFont(SMALL);
+  }
+
   private void panel(Graphics2D g, PovLayout layout, Sample frame) {
     int[] p = frame.at(PANEL), v = frame.at(VITAL);
     int tab = p.length == 6 ? p[0] : 0;
+    int[] rows = frame.at(ICONS);
+    boolean quests = extraPanel(p) && rows.length >= 6 && rows[0] == PovQuests.TITLE;
     for (int i = 0; i < TABS.length; i++) {
       if (!layout.shows(TAB + i)) continue;
       Rectangle b = layout.bounds(TAB + i);
-      if (i < GROUP.length && GROUP[i] == tab) {
+      if (i < GROUP.length && GROUP[i] == tab || extraPanel(p) && i == (quests ? 2 : 10)) {
         int id = !layout.classic() ? 1181 : i == 0 ? 1026 : i == 6 ? 1027 : 1030;
         if (id == 1026 || id == 1027)
           g.drawImage(art.get(id), b.x - (i == 0 ? 4 : 1), b.y, 38, b.height, null);
@@ -355,10 +385,12 @@ final class PovHud extends PovPaint {
       int icon = layout.tabIcon(i, base);
       icon(g, layout, TAB + i, art.get(icon) == null ? base : icon);
     }
-    if (tab == 0 || p[3] <= 0 || p[4] <= 0) return;
+    if (p.length != 6 || p[3] <= 0 || p[4] <= 0) return;
     int x = p[1], y = p[2], w = p[3], h = p[4];
     if (!layout.shows(BACKGROUND)) tile(g, new Rectangle(x, y, w, h), art.get(897), layout.transparent(CLEAR_SIDE));
-    if (tab == InterfaceID.STATS) {
+    if (quests) PovQuests.draw(g, x, y, w, h, rows);
+    else if (extraPanel(p)) logoutPanel(g, x+w/2, y);
+    else if (tab == InterfaceID.STATS) {
       var levels = clip.displayLevels(frame.t);
       if (levels != null) g.drawImage(card.skills.draw(levels, art), x, y, w, h, null);
       else centerText(g, "Levels not recorded", x + w / 2, y + h / 2, GOLD);

@@ -27,6 +27,10 @@ final class DeathConfirmation extends DeathLife {
     return this.world == world && marker >= 0 && ack != Ack.CONFIRMED && !expired(now);
   }
 
+  boolean localDeathAllowed(String name, int world, int hp, long now) {
+    return !matches(name, world) || hp == 0 && newLife(now);
+  }
+
   boolean duringLoad(int world, Signal signal, String announcedPlayer, long now) {
     if (!active(now) || this.world != world) return false;
     if (signal == Signal.CHOICE) choice = now;

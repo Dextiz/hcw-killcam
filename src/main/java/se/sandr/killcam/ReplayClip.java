@@ -256,7 +256,9 @@ final class ReplayClip {
     return rich && !publicTrack && !fromRelay && ReplayCodec.eligibleForRelay(this);
   }
 
-  boolean isOwnDeath() { return pkVictim == null && isOwnRecording(); }
+  boolean localOnly() { return unconfirmed || normalWorld && kind == ReplayDetails.HCW; }
+
+  boolean isOwnDeath() { return pkVictim == null && (localOnly() || isOwnRecording()); }
 
   String deceased() { return pkVictim == null ? name : pkVictim; }
 

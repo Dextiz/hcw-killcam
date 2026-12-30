@@ -6,6 +6,16 @@ import net.runelite.api.vars.AccountType;
 import org.junit.Test;
 
 public class DeathAckTest {
+  @Test public void delayedDeathMessageRequiresANewLife() {
+    var life = new DeathConfirmation();
+    life.begin("hero", 300);
+    life.marked(0, true);
+    assertFalse(life.localDeathAllowed("Hero", 300, 0, 4169));
+    life.health("Hero", 300, 99);
+    assertFalse(life.localDeathAllowed("Hero", 300, 99, 5000));
+    assertTrue(life.localDeathAllowed("Hero", 300, 0, 6000));
+  }
+
   @Test public void hcwWaitsForActualMarkerAndConfirmationAck() {
     var loss = new DeathConfirmation();
     loss.signal("Hero", 300, DEATH, 1000, false);

@@ -33,10 +33,11 @@ final class PovCapture extends MouseAdapter implements MouseWheelListener {
     GE_OFFERS_SIDE,
     SHOPMAIN,
     SHOPSIDE,
-    ACCOUNT,
-    LOGOUT,
     WORLDMAP
   };
+  private static final Set<Integer> PRIVATE_TABS = Set.of(ACCOUNT, ACCOUNT_SUMMARY_SIDEPANEL,
+      FRIENDS, IGNORE, SETTINGS_SIDE, SETTINGS, SIDE_CHANNELS, SIDE_CHANNELS_LARGE,
+      CHATCHANNEL_CURRENT, CLANS_SIDEPANEL, CLANS_GUEST_SIDEPANEL, CLANS_CREATION_SIDEPANEL, GIM_SIDEPANEL);
   static final String[] VERBS = PovLabels.load("verbs", PovLabels.VERB_COUNT);
   private static final Prayer[] PRAYERS = Prayer.values();
   private static final java.util.regex.Pattern TINTED_VERB =
@@ -211,6 +212,7 @@ final class PovCapture extends MouseAdapter implements MouseWheelListener {
   }
 
   static boolean privateGroup(int id) {
+    if (PRIVATE_TABS.contains(id)) return true;
     for (int group : HIDE) if (group == id) return true;
     return false;
   }
@@ -227,7 +229,7 @@ final class PovCapture extends MouseAdapter implements MouseWheelListener {
       for (WidgetNode n : table)
         if (n != null && privateGroup(n.getId())) {
           int id = n.getId();
-          if ((id != ACCOUNT && id != LOGOUT) || visible(c, id) != null) return true;
+          if (!PRIVATE_TABS.contains(id) || visible(c, id) != null) return true;
         }
     return visible(c, BANKPIN_KEYPAD) != null;
   }
@@ -399,6 +401,7 @@ final class PovCapture extends MouseAdapter implements MouseWheelListener {
         tab = group;
         break;
       }
+      if (root == null && (root = visible(c, QUESTLIST)) != null) tab = QUESTLIST;
       boolean switched = tab != lastGroup;
       if (fresh || t >= nextItems || tab == COMBAT_INTERFACE && switched) {
         var all = KillCamRuntime.captureItems(c);
@@ -409,8 +412,9 @@ final class PovCapture extends MouseAdapter implements MouseWheelListener {
         nextItems = t + 400;
         fresh = false;
       }
+      if (root == null) root = visible(c, LOGOUT);
       Rectangle panel = root != null ? root.getBounds() : EMPTY;
-      sample.clear().put(tab).put(panel.x).put(panel.y).put(panel.width).put(panel.height)
+      sample.clear().put(tab == QUESTLIST ? 0 : tab).put(panel.x).put(panel.y).put(panel.width).put(panel.height)
           .put(c.isResized() ? 1 : 0);
       save(PANEL, t);
       if (resizable
@@ -435,7 +439,8 @@ final class PovCapture extends MouseAdapter implements MouseWheelListener {
         panelX = panel.x;
         panelY = panel.y;
         iconCount = 0;
-        if (tab == PRAYERBOOK
+        if (tab == QUESTLIST) iconCount = PovQuests.read(c, panel, icons);
+        else if (tab == PRAYERBOOK
             || tab == MAGIC_SPELLBOOK
             || tab == COMBAT_INTERFACE) {
           collect(root, tab, panel, 0);

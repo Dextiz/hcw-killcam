@@ -32,7 +32,7 @@ final class ReplayProfileCard {
   final Map<Integer, String> itemNames = new HashMap<>();
   private final String[] values, hints = LABELS.clone();
   private int tab;
-  boolean open, minimized;
+  boolean open = true, minimized = true;
 
   ReplayProfileCard(ReplayClip clip) {
     this.clip = clip;

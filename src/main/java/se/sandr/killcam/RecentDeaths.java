@@ -20,7 +20,7 @@ final class RecentDeaths {
     final String ownerName, pkKiller, opponent;
     private RealViewPacket packet;
     byte[] localPov;
-    boolean cacheQueued, chatLinked, pairedPreview;
+    boolean cacheQueued, pairedPreview;
     volatile int filterTotal;
     volatile boolean visible, opponentChecked;
     volatile String broadcastOpponent;

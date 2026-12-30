@@ -98,7 +98,7 @@ final class ReplayEngine implements AutoCloseable {
       scene = new ReplayScene(clip);
       raster = new RasterBuffers(clip.pov, listener.replayWidth() >= 0);
       sceneId++;
-      primaryEntry = !clip.unconfirmed && clip.hasRealView() && clip.kind == ReplayDetails.HCW ? entry : null;
+      primaryEntry = !clip.localOnly() && clip.hasRealView() && clip.kind == ReplayDetails.HCW ? entry : null;
       spareAssetBytes = 0;
       load(scene, ASSET_BUDGET);
     }
@@ -212,8 +212,6 @@ final class ReplayEngine implements AutoCloseable {
     return lookup;
   }
 
-  boolean wantsCamera() { return listener.replayStyle() != ReplayStyle.REPLAY_3D_ONLY; }
-
   private void cacheIncoming(Death entry) {
     if (!entry.fromRelay || entry.cacheQueued || !allowed(entry)) return;
     entry.cacheQueued = true;
@@ -229,14 +227,8 @@ final class ReplayEngine implements AutoCloseable {
     Display mode = display;
     if (!automaticEnabled && (mode == Display.CAMERA || mode == Display.SOUND))
       listener.death();
-    link(entry);
-    return true;
-  }
-
-  private void link(Death entry) {
-    if (entry.chatLinked) return;
-    entry.chatLinked = true;
     listener.newDeath(entry);
+    return true;
   }
 
   interface Listener {
@@ -452,8 +444,7 @@ final class ReplayEngine implements AutoCloseable {
   }
 
   private void findPerspective() {
-    if (pair != null || spareAssetBytes <= 0 || lowOnMemory()
-        || !wantsCamera()) return;
+    if (pair != null || spareAssetBytes <= 0 || lowOnMemory()) return;
     Death base = ReplayPair.shared(primaryEntry);
     recent.applyNotice(base, now());
     if (base == null || !available(base, now()) || ReplayPair.killer(base) == null) return;
@@ -473,8 +464,7 @@ final class ReplayEngine implements AutoCloseable {
       Epoch requestedIn = epoch;
       BooleanSupplier current = () -> requestedIn.current()
           && scene != null && pair == null && query == lookup
-          && !lowOnMemory() && available(base, now())
-          && wantsCamera();
+          && !lowOnMemory() && available(base, now());
       listener.findPerspective(base, current, candidate -> submit(() -> {
         if (current.getAsBoolean() && base == ReplayPair.shared(primaryEntry)) {
           query++;
@@ -488,7 +478,7 @@ final class ReplayEngine implements AutoCloseable {
     long time = now();
     recent.applyNotice(base, time);
     recent.applyNotice(other, time);
-    if (pair != null || lowOnMemory() || !matched(base, other, time) || !wantsCamera()) return;
+    if (pair != null || lowOnMemory() || !matched(base, other, time)) return;
     try {
       ReplayClip clip = playbackClip(other);
       if (!clip.hasRealView() || !ReplayCodec.validRelayPayload(clip) || !ReplayPair.sameScene(scene.clip, clip)) return;
@@ -517,7 +507,7 @@ final class ReplayEngine implements AutoCloseable {
   }
 
   private void selectPerspective(int view) {
-    if (pair == null || !pair.ready || !wantsCamera()) return;
+    if (pair == null || !pair.ready) return;
     if (!eligiblePair()) {
       removeAlternate();
       return;
@@ -866,20 +856,19 @@ final class ReplayEngine implements AutoCloseable {
 
       @Override public void run() {
         if (!current()) return;
-        boolean persist = store != null && (clip.isOwnDeath() || clip.unconfirmed && clip.kind == ReplayDetails.HCW
-            || !sending && relay != null && clip.isOwnRecording());
+        boolean persist = store != null && (clip.isOwnDeath() || !sending && relay != null && clip.isOwnRecording());
         encode(persist);
         synchronized (finalizationGate) {
           if (!current()) return;
           if (row != null) {
-            if (!clip.unconfirmed && persist && sharing()) row.delivery = Delivery.SENDING;
-            if (clip.unconfirmed || ReplayCodec.eligibleForRelay(clip)) remember(row);
+            if (row.delivery == Delivery.PRIVATE && sharing()) row.delivery = Delivery.SENDING;
+            if (clip.localOnly() || ReplayCodec.eligibleForRelay(clip)) remember(row);
           }
         }
         if (persist && current()) save();
         if (!current()) return;
-        if (clip.unconfirmed) {
-          if (row != null) listener.notice("Hardcore loss unconfirmed. Replay kept locally only.");
+        if (clip.localOnly()) {
+          if (clip.unconfirmed && row != null) listener.notice("Hardcore loss unconfirmed. Replay kept locally only.");
           return;
         }
         if (sharing()) new Transmission(null, row).encode(clip);
@@ -899,7 +888,7 @@ final class ReplayEngine implements AutoCloseable {
           var bytes = ReplayCodec.encodePrivate(clip);
           row = new Death(UUID.randomUUID(), clip, bytes, System.currentTimeMillis(), when + RETENTION_MS, true, persist);
           LOG.debug("HCW replay captured in {} event bytes", bytes.length);
-          camera = clip.pov != null && (clip.isOwnRecording() || persist && clip.unconfirmed);
+          camera = clip.pov != null && (clip.isOwnRecording() || persist && clip.localOnly());
           if (camera) {
             try {
               byte[] extra = clip.pov.encode(bytes);
@@ -1196,7 +1185,7 @@ final class ReplayEngine implements AutoCloseable {
 
     var run = active;
     if (!run.current()) return;
-    boolean linkOnly = observed == null && entry.kind == ReplayDetails.HCW;
+    boolean regularHcw = observed == null && entry.kind == ReplayDetails.HCW;
     long automatic = autoVersion;
     DeathBroadcast.Death recorded = observed != null && entry.filterTotal <= 0 ? observed
         : new DeathBroadcast.Death(observed == null ? entry.displayName : observed.player,
@@ -1205,20 +1194,14 @@ final class ReplayEngine implements AutoCloseable {
       if (!Boolean.TRUE.equals(pass)) return;
       submit(() -> {
         if (!run.ready() || entry.expiresAt <= now()
-            || (matcher != null && matcher != announcements) || (linkOnly && !regularWorld)) return;
+            || (matcher != null && matcher != announcements) || (regularHcw && !regularWorld)) return;
         if (observed != null && entry.filterTotal == 0 && observed.totalLevel > 0 && observed.totalLevel <= 3000) {
           entry.filterTotal = observed.totalLevel;
           entry.cacheQueued = false;
         }
         if (!allowed(entry)) return;
         entry.visible = true;
-        if (linkOnly) {
-          matchActive(entry);
-          listener.historyChanged();
-          link(entry);
-          return;
-        }
-        if (observed == null) remember(entry);
+        if (observed == null && !regularHcw) remember(entry);
         else listener.historyChanged();
         if (notifyReady(entry) && automatic == autoVersion) enqueue(entry, entry.expiresAt - RETENTION_MS);
       });
@@ -1349,14 +1332,6 @@ final class ReplayEngine implements AutoCloseable {
   }
 
   private void present(long now) {
-    if (playback.applyStyle(listener.replayStyle())) {
-      leaveSplitFor3D();
-      dirty = true;
-      if (showing.shown && pair == null) {
-        showing.search = showing.manual;
-        findPerspective();
-      }
-    }
     boolean advancing = playback.playing;
     playback.advance(now);
     if (raster.resolution != null && raster.resolution.update(listener.replayWidth(), !playback.playing, now))
@@ -1426,7 +1401,7 @@ final class ReplayEngine implements AutoCloseable {
       return;
     }
     boolean cached = scene.world.complete;
-    playback = new ReplayPlayback(scene.clip, now);
+    playback = new ReplayPlayback(scene.clip, now, listener.replayStyle());
     dirty = true;
     scene.clip.stats = ReplayStats.forClip(scene.clip);
     listener.open(sceneId, scene.clip, cached);

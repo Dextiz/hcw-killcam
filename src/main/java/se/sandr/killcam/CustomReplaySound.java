@@ -11,6 +11,7 @@ import net.runelite.client.util.Filepath;
 @lombok.extern.slf4j.Slf4j
 @lombok.RequiredArgsConstructor
 final class CustomReplaySound implements AutoCloseable {
+  static final String JINGLE = "you-are-dead.wav";
   private static final int MAX_FILE_BYTES = 2 * 1024 * 1024;
   private final KillCamRuntime.PluginDirectory pluginDirectory;
   private final AudioPlayer player;
@@ -53,7 +54,7 @@ final class CustomReplaySound implements AutoCloseable {
   }
 
   void play(String file, int volume) {
-    if (closed || volume <= 0 || file == null || !file.matches("[0-9a-f-]{36}\\.audio")) return;
+    if (closed || volume <= 0 || file == null || !(JINGLE.equals(file) || file.matches("[0-9a-f-]{36}\\.audio"))) return;
     long id = playback.incrementAndGet();
     try {
       audio.execute(() -> play(file, id, volume));
@@ -64,12 +65,15 @@ final class CustomReplaySound implements AutoCloseable {
 
   private void play(String file, long id, int volume) {
     try {
-      Filepath sound = directory().joinSegment(file);
-      if (playback.get() == id && sound.size() <= MAX_FILE_BYTES) {
-        player.play(sound, (float) (20 * Math.log10(Math.min(volume, 100) / 100.0)));
+      float gain = (float) (20 * Math.log10(Math.min(volume, 100) / 100.0));
+      if (playback.get() != id) return;
+      if (JINGLE.equals(file)) player.play(CustomReplaySound.class, JINGLE, gain);
+      else {
+        Filepath sound = directory().joinSegment(file);
+        if (playback.get() == id && sound.size() <= MAX_FILE_BYTES) player.play(sound, gain);
       }
     } catch (Exception e) {
-      log.debug("Could not play the custom HCW replay sound", e);
+      log.debug("Could not play the HCW replay sound", e);
     }
   }
 

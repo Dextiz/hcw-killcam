@@ -119,8 +119,7 @@ final class KillCamRuntime {
   private int lastHcwWorld, lastHcwRevision;
   private long lastHcwAt, lastHcwZeroAt = -1;
   private boolean loadDeath;
-  private String recordingDeathPlayer;
-  private long recordingDeathUntil;
+  private final DeathConfirmation localDeath = new DeathConfirmation();
   private long lastPulse, nextMotion, nextArena, nextOpponentSearch;
 
   static long now() { return TimeUnit.NANOSECONDS.toMillis(System.nanoTime()); }
@@ -147,7 +146,7 @@ final class KillCamRuntime {
     if ("CHOOSE_FILE".equals(savedSound)
         || (ReplaySound.CUSTOM_FILE.name().equals(savedSound) && !hasCustomSound)) {
       save(REPLAY_SOUND_KEY,
-          hasCustomSound ? ReplaySound.CUSTOM_FILE : ReplaySound.ICE_BARRAGE);
+          hasCustomSound ? ReplaySound.CUSTOM_FILE : ReplaySound.YOU_ARE_DEAD);
     }
     var replayFiles = new ReplayFiles(pluginDirectory);
     favorites = new FavoriteReplays(replayFiles);
@@ -252,7 +251,7 @@ final class KillCamRuntime {
       withHistory(viewer, panel -> { if (epoch.current()) action.accept(panel); });
     }
 
-    @Override public ReplayStyle replayStyle() { return viewer.replayStyle(); }
+    @Override public ReplayStyle replayStyle() { return config.replayStyle(); }
 
     @Override public void loadAssets(ReplayEngine.Assets assets) {
       var job = new AssetJob(client, sprites, assets.clip, assets.budget);
@@ -386,6 +385,9 @@ final class KillCamRuntime {
   private boolean flag(String key) { return Boolean.parseBoolean(setting(key)); }
 
   private void migratePreferences() {
+    String style = setting(REPLAY_STYLE_KEY);
+    if ("REPLAY_3D_ONLY".equals(style)) save(REPLAY_STYLE_KEY, ReplayStyle.REPLAY_3D_FIRST);
+    else if ("BOTH".equals(style) || "REAL_VIEW_ONLY".equals(style)) save(REPLAY_STYLE_KEY, ReplayStyle.REAL_FIRST);
     NormalWorlds.migrate(config, this::flag, this::save);
     if (flag("displayMigrated")) return;
     if (config.display() == Display.CAMERA) {
@@ -535,7 +537,6 @@ final class KillCamRuntime {
 
   private void configure(ReplayWindow viewer, ReplayEngine worker) {
     viewer.setReplayArea(config.replayArea());
-    viewer.setReplayStyle(config.replayStyle());
     viewer.setReplayVolume(config.replayGameSounds(), config.replayVolume());
     updateDisplay(viewer, worker);
     updateFilters(worker);
@@ -606,7 +607,7 @@ final class KillCamRuntime {
     clearCapture(false);
     loss.reset();
     iron.reset();
-    recordingDeathPlayer = null;
+    localDeath.reset();
   }
 
   private void resetScene() {
@@ -646,10 +647,10 @@ final class KillCamRuntime {
     int volume = max(0, min(100, config.soundVolume()));
     if (volume == 0) return;
     var selection = config.replaySound();
-    if (selection == ReplaySound.CUSTOM_FILE) {
+    if (selection == ReplaySound.YOU_ARE_DEAD || selection == ReplaySound.CUSTOM_FILE) {
       CustomReplaySound custom = customSound;
       if (window == target && custom != null && epoch.getAsBoolean()) {
-        custom.play(setting(CUSTOM_SOUND_FILE_KEY), volume);
+        custom.play(selection == ReplaySound.YOU_ARE_DEAD ? CustomReplaySound.JINGLE : setting(CUSTOM_SOUND_FILE_KEY), volume);
       }
       return;
     }
@@ -677,7 +678,7 @@ final class KillCamRuntime {
       CustomReplaySound sound = customSound;
       if (sound == null || !current.getAsBoolean()) return;
       String fallback = previous == null || "CHOOSE_FILE".equals(previous)
-          ? ReplaySound.ICE_BARRAGE.name() : previous;
+          ? ReplaySound.YOU_ARE_DEAD.name() : previous;
       List<Filepath> files = new Filepath.Chooser()
           .setIsOpen().setAcceptsFiles().setDialogTitle("Choose replay sound")
           .addExtensionFilter("Audio files (WAV, AIFF, AU)", "wav", "wave", "aiff", "aif", "au")
@@ -723,7 +724,6 @@ final class KillCamRuntime {
         filtersChanged();
         return;
       case REPLAY_AREA_KEY: viewer.setReplayArea(config.replayArea()); return;
-      case REPLAY_STYLE_KEY: viewer.setReplayStyle(config.replayStyle()); return;
       case REPLAY_GAME_SOUNDS_KEY:
       case REPLAY_VOLUME_KEY: viewer.setReplayVolume(config.replayGameSounds(), config.replayVolume()); return;
       case CAMERA_POSITION_KEY: viewer.restoreCameraLocation(position(CAMERA_POSITION_KEY)); return;
@@ -816,12 +816,7 @@ final class KillCamRuntime {
 
   private Player recordingPlayer(Player player) {
     var worker = engine;
-    if (worker == null || captureModeReady != worker.captureEpoch().mode || !loggedIn()) return null;
-    if (player == null || onHcw()) return player;
-    String name = player.getName();
-    long time = now();
-    return iron.source(name, client.getWorld(), time) != 0
-        || time <= recordingDeathUntil && name != null && name.equals(recordingDeathPlayer) ? player : null;
+    return worker != null && captureModeReady == worker.captureEpoch().mode && loggedIn() ? player : null;
   }
 
   @Subscribe public void onCommandExecuted(CommandExecuted event) {
@@ -1124,9 +1119,8 @@ final class KillCamRuntime {
     int ironKind = iron.source(s.name,s.world,t);
     if (!s.hcw && ironKind != 0) s.kind = ironKind;
     int hp = max(0, client.getBoostedSkillLevel(Skill.HITPOINTS));
-    s.death = death && (s.hcw || ironKind != 0);
-    boolean snapshot = s.death || pkSnapshot;
-    if (skills == null || skillUpdate || death || snapshot) {
+    boolean snapshot = death || pkSnapshot;
+    if (skills == null || skillUpdate || snapshot) {
       skills = SkillTab.capture(client,skills,s.death && !s.hcw);
       skillUpdate = false;
     }
@@ -1152,16 +1146,18 @@ final class KillCamRuntime {
     s.arena = arena.current();
     s.loot = loot.sample(view, s.plane, d.actor.x, d.actor.y);
     s.time = t;
-    DeathLife life = s.hcw ? loss : iron;
-    Consumer<Boolean> acknowledgement = s.death ? captureAck(worker, ok -> life.markerResult(t, ok)) : null;
+    DeathLife life = s.hcw ? loss : ironKind != 0 ? iron : null;
+    Consumer<Boolean> acknowledgement = death && life != null ? captureAck(worker, ok -> life.markerResult(t, ok)) : null;
     if (engine == worker && epoch.current()
         && epoch.observe(t, s, pk == null ? null : pk.player, acknowledgement)) {
       acceptedHcwSample(t, s);
       if (s.death) {
-        recordingDeathPlayer = s.name;
-        recordingDeathUntil = t + ReplayClip.AFTER;
-        if (!s.hcw) iron.marked(t);
-        life.markerQueued(t);
+        if (!s.hcw) {
+          localDeath.begin(playerKey(s.name), s.world);
+          localDeath.marked(t, true);
+        }
+        if (life == iron) iron.marked(t);
+        if (life != null) life.markerQueued(t);
       }
       if (!s.hcw && iron.marked()) iron.health(s.name, s.world, hp);
       lastPlayer = d.actor;
@@ -1232,7 +1228,9 @@ final class KillCamRuntime {
     long t = now();
     String name = p.getName();
     int world = client.getWorld();
-    boolean nextDeath = iron.marked() && iron.nextDeath(name, world, client.getBoostedSkillLevel(Skill.HITPOINTS), t);
+    int hp = client.getBoostedSkillLevel(Skill.HITPOINTS);
+    if (!deathCallback && !p.isDead()) localDeath.health(name, world, hp);
+    boolean nextDeath = iron.marked() && iron.nextDeath(name, world, hp, t);
     iron.update(name, world, client.getAccountType(),
         client.getVarbitValue(net.runelite.api.gameval.VarbitID.GIM_HARDCORE_DEATHS), t);
     if (nextDeath && !deathCallback) observe(p, true);
@@ -1484,6 +1482,9 @@ final class KillCamRuntime {
             client.getBoostedSkillLevel(Skill.HITPOINTS), now())) observe(local, true);
         return;
       }
+      if (local != null && localDeath.localDeathAllowed(local.getName(), client.getWorld(),
+          client.getBoostedSkillLevel(Skill.HITPOINTS), now()))
+        observe(local, true);
       if (!chat) return;
     }
     observeLoss(local, DeathConfirmation.Signal.DEATH, null,

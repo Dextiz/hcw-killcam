@@ -20,7 +20,7 @@ Watch the last **10 seconds before** a Hardcore death and up to **4 seconds afte
 | Regular worlds · Hardcore Ironman (HCIM) | Confirmed loss of Hardcore status |
 | Regular worlds · Hardcore Group Ironman (HCGIM) | Confirmed loss of a group life |
 
-Ordinary deaths on regular worlds are excluded. Under **Types of deaths**, choose which replays to receive. **Normal Worlds** offers **HCIM**, **HCGIM** or **Both** and defaults to **Off**. You can also filter by friends, clan or minimum total level. Viewing filters never enable sharing.
+Ordinary deaths on regular worlds stay in **Local Deaths** and cannot be shared. Unconfirmed Hardcore losses also stay local. Under **Types of deaths**, choose which replays to receive. **Normal Worlds** offers **HCIM**, **HCGIM** or **Both** and defaults to **Off**. You can also filter by friends, clan or minimum total level. Viewing filters never enable sharing.
 
 ## Try a replay
 
@@ -32,9 +32,9 @@ Search by player name across pages. Press **Esc** to clear the search. Use **Pre
 
 ## Watching replays
 
-Turn off **Replay announcements** to hide new **Click to play** chat links. The sidebar, camera icon, sounds and **HCW on regular worlds** notices keep their own settings.
+Turn off **Replay announcements** to hide new **Click to play** chat links. The camera icon and sound work even with **HCW on regular worlds** turned off. New profiles use **You Are Dead!** at 30% volume.
 
-When both players share matching HCW recordings with camera data, **PK Cam** and **Death Cam** switch perspectives at the current time. **Split Screen** shows both at once. Set **Replay style** to **Both** to keep all four views available. With **Real View only**, paired clips still support Split Screen. **3D Replay only** hides the recorded cameras.
+When both players share matching HCW recordings with camera data, **PK Cam** and **Death Cam** switch perspectives at the current time. **Split Screen** shows both at once. Choose **Real Play First** or **3D Replay First** under **Replay style**. You can switch between all available views during playback. Clips without a recorded camera always open in 3D.
 
 | PK Cam | Death Cam |
 | --- | --- |
