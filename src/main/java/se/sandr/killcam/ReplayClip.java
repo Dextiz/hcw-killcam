@@ -335,6 +335,38 @@ final class ReplayClip {
 
   int frameAt(int time) { return max(0, frames.at(time)); }
 
+  void restoreEquipment() {
+    boolean timed = pov != null && pov.total(PovTrack.GEAR) > 0;
+    int[] snapshot = timed || items == null ? null : ReplayItems.worn(items.equipment);
+    if (frames.isEmpty() || !timed && snapshot == null) return;
+    if (!timed) {
+      // A single snapshot cannot date a gear switch.
+      int[] first = looks.get(frames.get(0).look).slots;
+      for (var frame : frames) {
+        int[] slots = looks.get(frame.look).slots;
+        if (slots == first) continue;
+        for (int i = 0; i < ReplayItems.WORN.length; i++) {
+          int slot = ReplayItems.WORN[i];
+          if (slot >= first.length || slot >= slots.length || slots[slot] != first[slot]) snapshot[i * 2] = -1;
+        }
+      }
+    }
+    int previous = -1, model = -1;
+    int[] last = null;
+    for (int i = 0; i < frames.size(); i++) {
+      var f = frames.get(i);
+      int[] gear = timed ? pov.at(PovTrack.GEAR, f.time) : snapshot;
+      if (f.look != previous || gear != last) {
+        var source = looks.get(f.look);
+        var worn = source.equipped(gear);
+        model = worn == source ? f.look : outfit(worn, MAX_LOOKS);
+        previous = f.look;
+        last = gear;
+      }
+      if (model >= 0 && model != f.look) frames.set(i, new Frame(f.time, model, f.state));
+    }
+  }
+
   State stateAt(int time) { return frames.get(frameAt(time)).state; }
 
   @AllArgsConstructor

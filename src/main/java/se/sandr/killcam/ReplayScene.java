@@ -94,7 +94,10 @@ final class ReplayScene {
   private float scale;
   private final Map<Long, BufferedImage> stamps = new HashMap<>();
 
-  ReplayScene(ReplayClip clip) { this.clip = clip; }
+  ReplayScene(ReplayClip clip) {
+    this.clip = clip;
+    clip.restoreEquipment();
+  }
 
   private static int hitTarget(KillCamRuntime.State s) {
     if (!ReplayClip.npcHit(s.hit)) return s.hitPlayer;

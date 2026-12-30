@@ -9,6 +9,10 @@ final class ReplayItems {
   static final int MAX_ID = 65534;
   final Stack[] inventory, equipment;
 
+  static int[] worn(Stack[] items) {
+    return items == null ? null : PovCapture.slots(new int[WORN.length * 2], items);
+  }
+
   @AllArgsConstructor
   static final class Stack {
     final int id, quantity;

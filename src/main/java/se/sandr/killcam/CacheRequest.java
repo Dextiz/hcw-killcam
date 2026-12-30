@@ -62,12 +62,23 @@ final class CacheRequest {
     }
 
     Look withHandItems(int left, int right) {
-      Look shield = hand(this, KitType.SHIELD, left);
-      return hand(shield, KitType.WEAPON, right);
+      Look shield = item(this, KitType.SHIELD.getIndex(), left);
+      return item(shield, KitType.WEAPON.getIndex(), right);
     }
 
-    private Look hand(Look look, KitType hand, int item) {
-      int slot = hand.getIndex();
+    Look equipped(int[] gear) {
+      if (morph >= 0 || gear == null || gear.length != ReplayItems.WORN.length * 2) return this;
+      Look look = this;
+      for (int i = 0; i < ReplayItems.WORN.length; i++) {
+        int slot = ReplayItems.WORN[i], id = gear[i * 2];
+        if (slot > KitType.BOOTS.getIndex() || slot >= slots.length || id > 65535 - PlayerComposition.ITEM_OFFSET) continue;
+        if (id > 0) look = item(look, slot, id);
+        else if (id == 0 && slots[slot] >= PlayerComposition.ITEM_OFFSET) look = item(look, slot, -2);
+      }
+      return look;
+    }
+
+    private Look item(Look look, int slot, int item) {
       int value = item < 0 ? 0 : PlayerComposition.ITEM_OFFSET + item;
       if (item == -1 || value < 0 || slot >= slots.length || slots[slot] == value) return look;
       if (look == this) {

@@ -96,7 +96,7 @@ final class KillCamRuntime {
   private volatile long modeChange;
   private NPC opponent;
   private ActorData lastPlayer, lastOpponent;
-  private CacheRequest.Look lastLook;
+  private CacheRequest.Look lastLook, wornLook;
   private ReplayInstance lastInstance;
   private OverheadData lastOverheads;
   private int lastOpponentId = -1;
@@ -631,7 +631,7 @@ final class KillCamRuntime {
     resetScene();
     opponent = null;
     lastPlayer = lastOpponent = null;
-    lastLook = null;
+    lastLook = wornLook = null;
     lastInstance = null;
     lastOverheads = null;
     lastOpponentId = -1;
@@ -749,6 +749,7 @@ final class KillCamRuntime {
   }
 
   @Subscribe public void onItemContainerChanged(ItemContainerChanged event) {
+    if (event.getContainerId() == InventoryID.WORN) lastLook = null;
     if (event.getContainerId() == InventoryID.INV || event.getContainerId() == InventoryID.WORN) pov.itemsChanged();
     if (event.getContainerId() != InventoryID.BANK || replayMode == VIEWER_ONLY
         || !loggedIn()) return;
@@ -1100,7 +1101,7 @@ final class KillCamRuntime {
       n.actor = ActorData.from(opponent, true, opponentTile, opponent.getWorldView());
       d.npc = n;
     }
-    if (event == null && s.overheads == lastOverheads && opponentModel == lastOpponentId
+    if (event == null && lastLook != null && s.overheads == lastOverheads && opponentModel == lastOpponentId
         && !d.actor.changedFrom(lastPlayer) && (d.npc == null || !d.npc.actor.changedFrom(lastOpponent))) return;
     if (d.npc != null) {
       d.npc.hp = opponent.getHealthRatio();
@@ -1130,7 +1131,12 @@ final class KillCamRuntime {
     if (pk != null) s.pkVictimTotalLevel = pk.totalLevel;
     if (s.death && replayMode != VIEWER_ONLY)
       s.bank = bankValue.reportFor(s.name, s.hcw);
-    s.look = ReplayCrowdCapture.reuseLook(composition, lastLook);
+    var appearance = ReplayCrowdCapture.reuseLook(composition, lastLook);
+    s.look = wornLook;
+    if (appearance != lastLook || snapshot) {
+      var gear = s.items != null ? s.items.equipment : container(client.getItemContainer(InventoryID.WORN), ReplayItems.WORN);
+      s.look = appearance.equipped(ReplayItems.worn(gear));
+    }
     s.captureInstance(view, snapshot ? null : lastInstance);
     d.hp = hp;
     d.max_hp = client.getRealSkillLevel(Skill.HITPOINTS);
@@ -1156,7 +1162,8 @@ final class KillCamRuntime {
         if (life != null) life.markerQueued(t);
       }
       lastPlayer = d.actor;
-      lastLook = s.look;
+      lastLook = appearance;
+      wornLook = s.look;
       lastInstance = s.instance;
       lastOverheads = s.overheads;
       lastOpponent = d.npc == null ? null : d.npc.actor;
