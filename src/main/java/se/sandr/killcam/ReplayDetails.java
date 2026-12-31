@@ -1,203 +1,158 @@
 package se.sandr.killcam;
 
+import static se.sandr.killcam.ReplayCodec.*;
+import static se.sandr.killcam.ReplayCrowd.*;
 import java.io.IOException;
-import java.nio.ByteBuffer;
-import java.util.Arrays;
+import java.nio.*;
 
-/** Optional outer envelope. Its inner track remains readable by HCW-only viewers after stripping it. */
-final class ReplayDetails {
-  static final byte PRIVATE = 19, SHARED = 20;
-  static final int HCW = 1, HCIM = 2, HCGIM = 4;
-  static final String HEADER = "HCW-Death-Types";
+final class ReplayDetails{
+ static final byte PRIVATE=19,SHARED=20;
+ static final int HCW=1,HCIM=2,HCGIM=4;
+ static final String HEADER="HCW-Death-Types";
 
-  private static final int PROFILE = 64, TARGETS = 32, OVERFLOW = 16, LOOT = 8;
-  private final ReplayLoot loot;
-  private final ReplayNames localNames;
-  final ReplayNames publicNames;
-  private static final int SHOT_BYTES = 16;
-  private byte[] overflow = new byte[0];
-  private byte[] targets = new byte[0];
-  private int targetCount;
-  private ReplayClip source;
-  private boolean withPrecision = true;
+ private static final int PROFILE=64,TARGETS=32,OVERFLOW=16,LOOT=8;
+ private static final int OPTIONS=PROFILE|TARGETS|OVERFLOW|LOOT;
+ private static final int SHOT_BYTES=16;
+ private final ReplayLoot loot;
+ private byte[] overflow,targets,bars;
+ private ReplayClip source;
+ private final int kind;
+ private final byte[] profile,levels,snapshot;
 
-  void omitPrecision() { withPrecision = false; }
-  boolean needsBattle(int eventBytes) { return ReplayCodec.needsBattle(source, eventBytes + reserve()); }
-  private final int kind;
-  private final byte[] profile, levels, snapshot;
+ ReplayDetails(ReplayClip clip) throws IOException{
+   loot=clip.loot;
+   kind=clip.kind;
+   check(known(kind),"Unknown death category");
+   RecordedProfile card=clip.profile;
+   if(card==null && clip.stats!=null) card=clip.stats.snapshot();
+   profile=card==null ? EMPTY : card.encode();
+   levels=clip.levels.encode();
+   snapshot=levels.length==0 ? EMPTY : clip.levels.snapshot(clip.eventTime());
+ }
 
-  ReplayDetails(ReplayClip clip) throws IOException {
-    this(clip, clip.publicTrack ? clip.sharedNames : ReplayNames.fighters(clip));
-  }
+ void targets(ReplayClip clip) throws IOException{
+   var shots=clip.crowd.shots;
+   source=clip;
+   bars=ReplayPrecision.encode(clip,kind,65535,true);
+   check(shots.size()<=MAX_SHOTS,"Too many projectiles");
+   overflow=EMPTY;
+   if(clip.publicTrack && shots.size()>LEGACY_SHOTS){
+     validateCrowd(clip);
+     int extra=shots.size()-LEGACY_SHOTS;
+     var out=ByteBuffer.allocate(2+extra*SHOT_BYTES).putShort((short)extra);
+     for(int i=LEGACY_SHOTS; i<shots.size(); i++){
+       var s=shots.get(i);
+       putPair(out,s.time,s.effect);
+       putPair(out,s.delay,s.duration);
+       putPair(out,s.fromX,s.fromY);
+       putPair(out,s.toX,s.toY);
+     }
+     overflow=out.array();
+   }
+   targets=EMPTY;
+   if(shots.isEmpty() || shots.stream().allMatch(s -> s.target==Shot.TILE)) return;
+   var out=ByteBuffer.allocate(shots.size()*3);
+   for(var shot : shots){
+     int target=shot.target;
+     check(target>=-2 && target<=65535,"Bad projectile target");
+     if(target<253) out.put((byte)(target+2));
+     else out.put((byte)255).putShort((short)target);
+   }
+   targets=written(out);
+ }
 
-  ReplayDetails(ReplayClip clip, ReplayNames publicNames) throws IOException {
-    loot = clip.loot;
-    localNames = clip.names;
-    this.publicNames = publicNames;
-    kind = clip.kind;
-    if (!known(kind)) throw new IOException("Unknown death category");
-    RecordedProfile card = clip.profile;
-    if (card == null && clip.stats != null) card = clip.stats.snapshot();
-    profile = card == null ? new byte[0] : card.encode();
-    levels = clip.levels.encode();
-    ReplayLevels single = new ReplayLevels();
-    // If the history won't fit, show the death snapshot throughout the available clip.
-    single.observe(clip.availableFrom, clip.levels.at(clip.eventTime()));
-    snapshot = single.encode();
-    targets(clip);
-  }
+ private static void readShots(ByteBuffer in,ReplayClip clip,int flags) throws IOException{
+   var shots=clip.crowd.shots;
+   if((flags&OVERFLOW)!=0){
+     int count=ushort(in);
+     check(clip.publicTrack && shots.size()==LEGACY_SHOTS && count>0
+         && count<=MAX_SHOTS-LEGACY_SHOTS,"Bad projectile extension");
+     for(int i=0; i<count; i++)
+       shots.add(new Shot(in.getShort(),ushort(in),in.getShort(),in.getShort(),
+           in.getShort(),in.getShort(),in.getShort(),in.getShort(),null));
+     validateShots(clip.crowd,clip.duration);
+   }
+   if((flags&TARGETS)==0) return;
+   check(!shots.isEmpty(),"No projectiles for target table");
+   for(int i=0; i<shots.size(); i++){
+     int value=ubyte(in);
+     shots.set(i,shots.get(i).withTarget(value==255 ? ushort(in) : value-2));
+   }
+ }
 
-  // One byte per shot for normal rosters. Large local keys use an escaped unsigned short.
-  void targets(ReplayClip clip) throws IOException {
-    var shots = clip.crowd.shots;
-    source = clip;
-    targetCount = shots.size();
-    if (shots.size() > ReplayCrowd.MAX_SHOTS) throw new IOException("Too many projectiles");
-    overflow = new byte[0];
-    if (clip.publicTrack && shots.size() > ReplayCrowd.LEGACY_SHOTS) {
-      // Only already-filtered shots go here. Older clients receive the unchanged inner track.
-      ReplayCodec.validateCrowd(clip);
-      int extra = shots.size() - ReplayCrowd.LEGACY_SHOTS;
-      ByteBuffer out = ByteBuffer.allocate(2 + extra * SHOT_BYTES).putShort((short)extra);
-      for (int i = ReplayCrowd.LEGACY_SHOTS; i < shots.size(); i++) {
-        var s = shots.get(i);
-        out.putShort((short)s.time).putShort((short)s.effect).putShort((short)s.delay).putShort((short)s.duration)
-            .putShort((short)s.fromX).putShort((short)s.fromY).putShort((short)s.toX).putShort((short)s.toY);
-      }
-      overflow = out.array();
-    }
-    if (shots.stream().allMatch(s -> s.target == ReplayCrowd.Shot.TILE)) {
-      targets = new byte[0];
-      return;
-    }
-    ByteBuffer out = ByteBuffer.allocate(shots.size() * 3);
-    for (var shot : shots) {
-      if (shot.target < -2 || shot.target > 65535) throw new IOException("Bad projectile target");
-      if (shot.target < 253) out.put((byte)(shot.target + 2));
-      else out.put((byte)255).putShort((short)shot.target);
-    }
-    targets = Arrays.copyOf(out.array(), out.position());
-  }
+ int reserve(){
+   int bytes=mandatoryBytes()+snapshot.length;
+   return kind==HCW && !source.unconfirmed && bytes==0 && levels.length==0 ? 0 : 4+bytes;
+ }
 
-  private static void readOverflow(ByteBuffer input, ReplayClip clip) throws IOException {
-    if (!clip.publicTrack || clip.crowd.shots.size() != ReplayCrowd.LEGACY_SHOTS || input.remaining() < 2)
-      throw new IOException("Missing projectile base");
-    int count = input.getShort() & 65535;
-    if (count < 1 || count > ReplayCrowd.MAX_SHOTS - ReplayCrowd.LEGACY_SHOTS || input.remaining() < count * SHOT_BYTES)
-      throw new IOException("Bad projectile extension");
-    for (int i = 0; i < count; i++)
-      clip.crowd.shots.add(new ReplayCrowd.Shot(input.getShort(),input.getShort() & 65535,input.getShort(),
-          input.getShort(),input.getShort(),input.getShort(),input.getShort(),input.getShort()));
-    ReplayCodec.validateCrowd(clip);
-  }
+ private int mandatoryBytes(){ return profile.length+targets.length+overflow.length+bars.length; }
 
-  private static void readTargets(ByteBuffer input, ReplayClip clip) throws IOException {
-    var shots = clip.crowd.shots;
-    if (shots.isEmpty()) throw new IOException("No projectiles for target table");
-    for (int i = 0; i < shots.size(); i++) {
-      if (!input.hasRemaining()) throw new IOException("Short projectile target table");
-      int value = input.get() & 255;
-      if (value == 255 && input.remaining() < 2) throw new IOException("Missing projectile target");
-      int target = value == 255 ? input.getShort() & 65535 : value - 2;
-      shots.set(i, shots.get(i).tracking(target));
-    }
-  }
+ static boolean known(int kind){ return kind==HCW || kind==HCIM || kind==HCGIM; }
+ static boolean week(byte[] data){ return data[0]==SHARED || data[0]==ReplayNames.SHARED; }
 
-  int reserve() {
-    return kind == HCW && profile.length == 0 && levels.length == 0 && targets.length == 0 && overflow.length == 0
-        ? 0 : 4 + profile.length + snapshot.length + targets.length + overflow.length;
-  }
+ static int mask(String field){
+   return field==null ? HCW : field.matches("[0-7]") ? field.charAt(0)-'0' : 0;
+ }
 
-  static boolean known(int kind) { return kind == HCW || kind == HCIM || kind == HCGIM; }
-  static String label(int kind) { return kind == HCIM ? "HCIM" : kind == HCGIM ? "HCGIM" : "HCW"; }
-  static int kind(byte[] data) { return data[0] != SHARED ? HCW : ReplayPrecision.present(data)
-      ? data[4] & 255 : data[1] & (255 ^ PROFILE ^ TARGETS ^ OVERFLOW ^ LOOT); }
-  static boolean week(byte[] data) { return data[0] == SHARED || data[0] == ReplayNames.SHARED; }
+ // Only for the event bytes just written from this exact projection.
+ byte[] encode(byte[] events,ReplayNames names,int budget,boolean scene) throws IOException{
+   boolean shared=events[0]==ReplayNames.SHARED;
+   boolean health=bars.length>0;
+   check(source.publicTrack==shared,"Mismatched public replay");
+   int reserved=reserve();
+   check(events.length<=budget-reserved,"No room for event snapshot");
+   byte[] combat=names.combatBlock(events);
+   int spare=Math.min(65535,budget-events.length-4)-mandatoryBytes();
+   byte[] timeline=levels.length<=spare ? levels : snapshot;
+   if(combat.length>spare-timeline.length) combat=EMPTY;
+   int extra=spare-timeline.length-combat.length;
+   byte[] piles=scene ? EMPTY : loot.encode(extra);
+   byte[] motion=ReplayPrecision.encode(source,kind,extra-piles.length,false);
+   if(scene) piles=loot.encode(extra-motion.length);
+   int tag=motion.length==0 ? health ? ReplayPrecision.BARS : kind
+       : health ? ReplayPrecision.BARS_AND_MOTION : ReplayPrecision.MOTION;
+   if(reserved==0 && piles.length==0 && combat.length==0 && motion.length==0) return events;
+   int length=mandatoryBytes()+timeline.length+piles.length+combat.length+motion.length;
+   return ByteBuffer.allocate(4+length+events.length).put(shared ? SHARED : PRIVATE)
+       .put((byte)(tag|(source.unconfirmed ? 128 : 0)|flag(profile,PROFILE)|flag(targets,TARGETS)
+           |flag(overflow,OVERFLOW)|flag(piles,LOOT))).putShort((short)length)
+       .put(bars).put(motion).put(profile).put(overflow).put(targets).put(piles).put(combat).put(timeline).put(events).array();
+ }
 
-  static int mask(String field) {
-    return field == null ? HCW : field.matches("[0-7]") ? field.charAt(0)-'0' : 0;
-  }
+ private static int flag(byte[] block,int bit){ return block.length==0 ? 0 : bit; }
 
-  byte[] wrap(byte[] events, boolean shared, int budget) throws IOException {
-    ReplayClip decoded = null;
-    if (shared && (targets.length > 0 || overflow.length > 0)) {
-      decoded = ReplayCodec.decode(events);
-      int remaining = decoded.crowd.shots.size();
-      if (remaining == 0) targets = overflow = new byte[0];
-      else if (remaining + overflow.length / SHOT_BYTES != targetCount) throw new IOException("Changed projectile order");
-    }
-    if (events.length > budget - reserve()) throw new IOException("No room for event snapshot");
-    byte[] combat = (shared ? publicNames : localNames).combatBlock(events);
-    boolean precise = withPrecision && source.publicTrack == shared && !source.crowd.frames.isEmpty();
-    if (!precise && reserve() == 0 && loot.drops.isEmpty() && combat.length == 0) return events;
-    int spare = Math.min(65535, budget - events.length - 4) - profile.length - targets.length - overflow.length;
-    byte[] timeline = levels.length <= spare ? levels : snapshot;
-    if (combat.length > spare - timeline.length) combat = new byte[0];
-    byte[] piles = loot.encode(spare - timeline.length - combat.length);
-    int extra = spare - timeline.length - piles.length - combat.length;
-    byte[] motion = precise ? ReplayPrecision.encode(source, kind, extra) : new byte[0];
-    if (motion.length != 0 && !sameRoster(source, decoded != null ? decoded : ReplayCodec.decode(events)))
-      motion = new byte[0];
-    if (reserve() == 0 && piles.length == 0 && combat.length == 0 && motion.length == 0) return events;
-    int length = profile.length + timeline.length + targets.length + overflow.length + piles.length + combat.length
-        + motion.length;
-    return ByteBuffer.allocate(4 + length + events.length).put(shared ? SHARED : PRIVATE)
-        .put((byte)((motion.length == 0 ? kind : 7) | (profile.length > 0 ? PROFILE : 0) | (targets.length > 0 ? TARGETS : 0)
-            | (overflow.length > 0 ? OVERFLOW : 0) | (piles.length > 0 ? LOOT : 0))).putShort((short)length)
-        .put(motion).put(profile).put(overflow).put(targets).put(piles).put(combat).put(timeline).put(events).array();
-  }
-
-  // A negotiated downgrade can thin or remap the roster after the optional data was prepared.
-  private static boolean sameRoster(ReplayClip a, ReplayClip b) {
-    if (a.crowd.frames.size() != b.crowd.frames.size()) return false;
-    for (int i = 0; i < a.crowd.frames.size(); i++) {
-      var x = a.crowd.frames.get(i);
-      var y = b.crowd.frames.get(i);
-      if (x.time != y.time || x.members.length != y.members.length) return false;
-      for (int j = 0; j < x.members.length; j++)
-        if (x.members[j].key != y.members[j].key || x.members[j].model != y.members[j].model) return false;
-    }
-    return true;
-  }
-
-  static byte[] inner(byte[] data) {
-    if (data[0] != SHARED && data[0] != PRIVATE) return data;
-    int start = 4 + (ByteBuffer.wrap(data).getShort(2) & 65535);
-    return Arrays.copyOfRange(data, start, data.length);
-  }
-
-  static ReplayClip read(byte[] wire) throws IOException {
-    boolean shared = wire[0] == SHARED;
-    if (wire.length < 6 || (shared && wire.length > ReplayCodec.LIMIT)) throw new IOException("Bad replay length");
-    int kind = wire[1] & 255, n = ByteBuffer.wrap(wire).getShort(2) & 65535;
-    boolean hasProfile = (kind & PROFILE) != 0;
-    boolean hasTargets = (kind & TARGETS) != 0;
-    boolean hasOverflow = (kind & OVERFLOW) != 0;
-    boolean hasLoot = (kind & LOOT) != 0;
-    kind &= ~(PROFILE | TARGETS | OVERFLOW | LOOT);
-    boolean unconfirmed = !shared && (kind & 128) != 0;
-    if (unconfirmed) kind &= 127;
-    boolean precise = kind == 7 && ReplayPrecision.present(wire);
-    if (precise) kind = wire[4] & 255;
-    if (!known(kind) || n+6 > wire.length || (shared ? wire[4+n] != ReplayNames.SHARED :
-        (wire[4+n] != ReplayNames.PRIVATE && !ReplayCodec.baseTrack(wire[4+n])))) throw new IOException("Bad replay details");
-    ReplayClip clip = ReplayCodec.decode(inner(wire));
-    if (!clip.rich || clip.publicTrack != shared || (kind != HCW && clip.pkVictim != null))
-      throw new IOException("Inconsistent replay details");
-    clip.kind = kind;
-    clip.unconfirmed = unconfirmed;
-    if (kind != HCW) clip.normalWorld = true;
-    ByteBuffer details = ByteBuffer.wrap(wire,4,n);
-    if (precise) ReplayPrecision.read(details, clip);
-    if (hasProfile) clip.profile = RecordedProfile.read(details);
-    if (hasOverflow) readOverflow(details,clip);
-    if (hasTargets) readTargets(details,clip);
-    if (hasLoot) clip.loot.read(details, clip);
-    (shared ? clip.sharedNames : clip.names).readCombat(details);
-    clip.levels.read(details,clip.availableFrom,clip.duration);
-    ReplayLevels.State state = clip.levels.at(clip.eventTime());
-    if (clip.profile != null && state != null && state.total != clip.profile.total)
-      throw new IOException("Inconsistent event level");
-    return clip;
-  }
+ static ReplayClip read(ByteBuffer in) throws IOException{
+   check(in.remaining()>=6,"Bad replay length");
+   boolean shared=in.get()==SHARED;
+   int flags=ubyte(in),length=ushort(in),tag=flags&~OPTIONS;
+   boolean unconfirmed=!shared &&(tag&128)!=0;
+   if(unconfirmed) tag&=127;
+   boolean precise=tag==ReplayPrecision.MOTION || tag==ReplayPrecision.BARS || tag==ReplayPrecision.BARS_AND_MOTION;
+   int kind=precise ? in.get(in.position())&255 : tag;
+   check(known(kind) && length+2<=in.remaining(),"Bad replay details");
+   var details=take(in,length);
+   byte inner=in.get(in.position());
+   check(shared ? inner==ReplayNames.SHARED : inner==ReplayNames.PRIVATE || baseTrack(inner),
+       "Bad replay details");
+   ReplayClip clip;
+   try{
+     ReplayPrecision columns=precise ? new ReplayPrecision(details,kind,tag) : null;
+     clip=ReplayNames.read(in,columns);
+     check(clip.rich && clip.publicTrack==shared &&(kind==HCW || clip.pkVictim==null),
+         "Inconsistent replay details");
+     clip.kind=kind;
+     clip.unconfirmed=unconfirmed;
+     if(kind!=HCW) clip.normalWorld=true;
+     if((flags&PROFILE)!=0) clip.profile=RecordedProfile.read(details);
+     readShots(details,clip,flags);
+     if((flags&LOOT)!=0) clip.loot.read(details,clip);
+     (shared ? clip.sharedNames : clip.names).readCombat(details);
+     clip.levels.read(details,clip.availableFrom,clip.duration);
+   } catch(BufferUnderflowException shortTrack){
+     throw new IOException("Truncated replay details",shortTrack);
+   }
+   ReplayLevels.State state=clip.levels.at(clip.eventTime());
+   check(clip.profile==null || state==null || state.total==clip.profile.total,"Inconsistent event level");
+   return clip;
+ }
 }

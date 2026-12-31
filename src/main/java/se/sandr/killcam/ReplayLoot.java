@@ -1,152 +1,154 @@
 package se.sandr.killcam;
 
+import static se.sandr.killcam.ReplayCodec.*;
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.zip.DataFormatException;
-import java.util.zip.Deflater;
-import java.util.zip.Inflater;
+import java.util.*;
 import lombok.AllArgsConstructor;
 
-/** One interval per visible tile/item/quantity, in the coordinates of the current replay scene. */
-final class ReplayLoot {
-  static final int RADIUS = 20, SIDE = RADIUS * 2 + 1, MAX = 4096;
-  private static final int STRIDE = 14;
-  private static final byte[] EMPTY = new byte[0];
-  final List<Drop> drops = new ArrayList<>();
+final class ReplayLoot{
+ static final int RADIUS=ReplayGround.RADIUS,SIDE=ReplayGround.SIDE,MAX=4096,WIRE_SIDE=41;
+ private static final int INSET=(SIDE-WIRE_SIDE)/2;
+ static final int STRIDE=14;
+ private static final Comparator<Drop>NEAREST=Comparator.comparingInt(Drop::distance).thenComparingInt(d -> d.tile);
+ final List<Drop>drops=new ArrayList<>();
+ private final List<Drop>outer=new ArrayList<>();
 
-  @AllArgsConstructor
-  static final class Stack {
-    final int x, y, id;
-    final long amount;
-  }
+ static int sceneTile(int wireTile){
+   return (wireTile/WIRE_SIDE+INSET)*SIDE+wireTile%WIRE_SIDE+INSET;
+ }
 
-  @AllArgsConstructor
-  static final class Drop {
-    final int tile, id;
-    final long amount;
-    final int start;
-    int end;
+ @AllArgsConstructor
+ static final class Stack{
+   final int x,y,id;
+   final long amount;
+ }
 
-    boolean visible(int time) { return start <= time && time < end; }
-    int key() { return tile << 16 | id; }
-    int distance() {
-      int x = tile / SIDE - RADIUS, y = tile % SIDE - RADIUS;
-      return x * x + y * y;
-    }
-  }
+ @AllArgsConstructor
+ static final class Drop{
+   final int tile,id;
+   final long amount;
+   final int start;
+   int end;
 
-  /** Construct on the worker once the death tile and all respawns are known. */
-  static final class Recorder {
-    private List<Stack> last = List.of();
-    private ReplayClip.Location previous;
-    private Map<Integer, Drop> active = Map.of();
+   boolean visible(int time){ return start<=time && time<end; }
+   int key(){ return tile<<16|id; }
+   int wireTile(){ return ReplayInstance.index(tile/SIDE-INSET,tile%SIDE-INSET,WIRE_SIDE); }
 
-    void observe(ReplayClip clip, int time, List<Stack> stacks) {
-      ReplayClip.Location base = clip.location(clip.sceneAt(time));
-      if (last == stacks && previous == base) return;
-      Map<Integer, Drop> next = new HashMap<>();
-      for (Stack s : stacks) {
-        int x = s.x - base.x + RADIUS, y = s.y - base.y + RADIUS;
-        if (x < 0 || y < 0 || x >= SIDE || y >= SIDE) continue;
-        int tile = x * SIDE + y, key = tile << 16 | s.id;
-        Drop d = previous == base ? active.get(key) : null;
-        if (d == null || d.amount != s.amount) {
-          if (clip.loot.drops.size() >= MAX) continue;
-          d = new Drop(tile, s.id, s.amount, time, clip.duration + 1);
-          clip.loot.drops.add(d);
-        }
-        next.put(key, d);
-      }
-      for (Drop d : active.values()) {
-        if (next.get(d.key()) != d) d.end = time;
-      }
-      active = next;
-      previous = base;
-      last = stacks;
-    }
-  }
+   void write(ByteBuffer out,int index){
+     putPair(out,start,end);
+     putPair(out,index,id);
+     out.putShort((short)(amount>>>32)).putInt((int)amount);
+   }
 
-  void finish() {
-    drops.removeIf(d -> d.start == d.end);
-    drops.sort(Comparator.comparingInt(Drop::distance).thenComparingInt(d -> d.tile));
-  }
+   int distance(){
+     int x=tile/SIDE-RADIUS,y=tile%SIDE-RADIUS;
+     return x*x+y*y;
+   }
+ }
 
-  // Optional data never displaces a death. If the track is unusually dense keep the nearest
-  // complete tiles. Every interval carries its own end, including when a stack was removed.
-  byte[] encode(int room) {
-    if (room < STRIDE + 4 || drops.isEmpty() || drops.size() > MAX) return EMPTY;
-    ByteBuffer raw = ByteBuffer.allocate(STRIDE * drops.size());
-    for (Drop d : drops) {
-      raw.putShort((short)d.start).putShort((short)d.end).putShort((short)d.tile)
-          .putShort((short)d.id).putShort((short)(d.amount >>> 32)).putInt((int)d.amount);
-    }
-    int count = drops.size();
-    Deflater zip = new Deflater(Deflater.BEST_SPEED, true);
-    try {
-      byte[] packed = new byte[raw.capacity()];
-      while (count > 0) {
-        int size = count * STRIDE;
-        zip.reset();
-        zip.setInput(raw.array(), 0, size);
-        zip.finish();
-        int n = zip.deflate(packed);
-        boolean compressed = zip.finished() && n < size;
-        if (!compressed) n = size;
-        if (n + 4 <= room)
-          return ByteBuffer.allocate(n + 4).putShort((short)count).putShort((short)n)
-              .put(compressed ? packed : raw.array(), 0, n).array();
-        // Limit compression retries even for data which compresses irregularly.
-        int next = Math.min(count * (room - 4) / n, count * 15 / 16);
-        while (next > 0 && drops.get(next - 1).tile == drops.get(next).tile) next--;
-        count = next;
-      }
-      return EMPTY;
-    } finally {
-      zip.end();
-    }
-  }
+ static final class Recorder{
+   private List<Stack>last=List.of();
+   private ReplayClip.Location previous;
+   private final Map<Integer,Drop>active=new HashMap<>();
 
-  void read(ByteBuffer in, ReplayClip clip) throws IOException {
-    if (in.remaining() < 4) throw new IOException("Missing ground items");
-    int count = in.getShort() & 65535, n = in.getShort() & 65535;
-    if (count < 1 || count > MAX || n < 1 || n > count * STRIDE || n > in.remaining())
-      throw new IOException("Bad ground item length");
-    byte[] bytes = new byte[count * STRIDE];
-    if (n == bytes.length) in.get(bytes);
-    else {
-      Inflater zip = new Inflater(true);
-      try {
-        ByteBuffer packed = in.slice();
-        packed.limit(n);
-        zip.setInput(packed);
-        if (zip.inflate(bytes) != bytes.length || !zip.finished() || zip.getRemaining() != 0)
-          throw new IOException("Incomplete ground items");
-        in.position(in.position() + n);
-      } catch (DataFormatException ex) {
-        throw new IOException("Invalid ground items", ex);
-      } finally {
-        zip.end();
-      }
-    }
-    ByteBuffer raw = ByteBuffer.wrap(bytes);
-    Map<Integer, Integer> ends = new HashMap<>();
-    for (int i = 0; i < count; i++) {
-      int start = raw.getShort(), end = raw.getShort(), tile = raw.getShort(), id = raw.getShort() & 65535;
-      long amount = (long)(raw.getShort() & 65535) << 32 | (raw.getInt() & 0xffffffffL);
-      if (start < clip.availableFrom || end <= start || end > clip.duration + 1
-          || clip.sceneAt(start) != clip.sceneAt(end - 1) || tile < 0 || tile >= SIDE * SIDE
-          || id > ReplayItems.MAX_ID || amount < 1 || amount > (long)MAX * Integer.MAX_VALUE)
-        throw new IOException("Invalid ground item");
-      Drop d = new Drop(tile, id, amount, start, end);
-      Integer previous = ends.put(d.key(), end);
-      if (previous != null && previous > start) throw new IOException("Overlapping ground items");
-      drops.add(d);
-    }
-    finish();
-  }
+   void observe(ReplayClip clip,int time,List<Stack>stacks){
+     var base=clip.location(clip.sceneAt(time));
+     if(last==stacks && previous==base) return;
+     // Mark old intervals closed. A matching stack below keeps the interval open.
+     for(var drop : active.values()) drop.end=time;
+     for(Stack s : stacks){
+       int tile=ReplayInstance.index(s.x-base.x+RADIUS,s.y-base.y+RADIUS,SIDE);
+       if(tile<0) continue;
+       int key=tile<<16|s.id;
+       Drop d=previous==base ? active.get(key) : null;
+       if(d==null || d.amount!=s.amount){
+         d=new Drop(tile,s.id,s.amount,time,clip.duration+1);
+         List<Drop>layer=d.wireTile()<0 ? clip.loot.outer : clip.loot.drops;
+         if(layer.size()>=MAX) continue;
+         layer.add(d);
+         active.put(key,d);
+       } else d.end=clip.duration+1;
+     }
+     active.values().removeIf(drop -> drop.end==time);
+     previous=base;
+     last=stacks;
+   }
+ }
+
+ void finish(){
+   drops.removeIf(d -> d.start==d.end);
+   if(!outer.isEmpty()){
+     outer.removeIf(d -> d.start==d.end);
+     outer.sort(NEAREST);
+     drops.addAll(outer.subList(0,Math.min(outer.size(),MAX-drops.size())));
+     outer.clear();
+   }
+   drops.sort(NEAREST);
+ }
+
+ void writeScene(ByteBuffer out){ for(Drop d : drops) d.write(out,d.tile); }
+
+ boolean includes(ReplayLoot base){
+   int i=0;
+   for(Drop d : drops){
+     if(i==base.drops.size()) break;
+     Drop b=base.drops.get(i);
+     if(d.key()==b.key() && d.amount==b.amount && d.start==b.start && d.end==b.end) i++;
+   }
+   return i==base.drops.size();
+ }
+
+ byte[] encode(int room){
+   if(room<STRIDE+4 || drops.isEmpty() || drops.size()>MAX) return EMPTY;
+   var raw=ByteBuffer.allocate(STRIDE*drops.size());
+   for(Drop d : drops){
+     int tile=d.wireTile();
+     if(tile>=0) d.write(raw,tile);
+   }
+   int count=raw.position()/STRIDE;
+   if(count==0) return EMPTY;
+   try(Block block=new Block(true,raw.position())){
+     while(count>0){
+       int size=count*STRIDE,n=block.encode(raw.position(size),0);
+       boolean compressed=n>=0 && n<size;
+       if(!compressed) n=size;
+       if(n+4<=room)
+         return ByteBuffer.allocate(n+4).putShort((short)count).putShort((short)n)
+             .put(compressed ? block.bytes : raw.array(),0,n).array();
+       int next=Math.min(count*(room-4)/n,count*15/16);
+       while(next>0 && raw.getShort((next-1)*STRIDE+4)==raw.getShort(next*STRIDE+4)) next--;
+       count=next;
+     }
+     return EMPTY;
+   }
+ }
+
+ void read(ByteBuffer in,ReplayClip clip) throws IOException{
+   check(in.remaining()>=4,"Missing ground items");
+   int count=ushort(in),n=ushort(in);
+   check(count>=1 && count<=MAX && n>=1 && n<=count*STRIDE && n<=in.remaining(),
+       "Bad ground item length");
+   var items=take(in,n);
+   int size=count*STRIDE;
+   readDrops(n==size ? items : inflate(items,size,true,size+1),clip,count,WIRE_SIDE);
+   finish();
+ }
+
+ void readDrops(ByteBuffer raw,ReplayClip clip,int count,int side) throws IOException{
+   check(count>=0 && count<=MAX && raw.remaining()>=count*STRIDE,"Bad item count");
+   Map<Integer,Integer>ends=new HashMap<>();
+   for(int i=0; i<count; i++){
+     int start=raw.getShort(),end=raw.getShort(),tile=raw.getShort(),id=ushort(raw);
+     long amount=(long)ushort(raw)<<32|(raw.getInt()&0xffffffffL);
+     check(start>=clip.availableFrom && end>start && end<=clip.duration+1
+         && clip.sceneAt(start)==clip.sceneAt(end-1) && tile>=0 && tile<side*side
+         && id<=ReplayItems.MAX_ID && amount>=1 && amount<=(long)MAX*Integer.MAX_VALUE,
+         "Invalid ground item");
+     Drop d=new Drop(side==SIDE ? tile : sceneTile(tile),id,amount,start,end);
+     Integer previous=ends.put(d.key(),end);
+     check(previous==null || previous<=start,"Overlapping ground items");
+     drops.add(d);
+   }
+ }
 }

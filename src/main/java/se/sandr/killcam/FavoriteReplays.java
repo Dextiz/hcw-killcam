@@ -1,291 +1,195 @@
 package se.sandr.killcam;
 
-import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.StandardCopyOption;
-import java.util.*;
-import java.util.regex.Pattern;
-import lombok.RequiredArgsConstructor;
+import java.io.*;
 import net.runelite.client.util.Filepath;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import se.sandr.killcam.RecentDeaths.Death;
-import se.sandr.killcam.RecentDeaths.Delivery;
+import static java.nio.file.StandardCopyOption.*;
+import java.util.*;
+import static se.sandr.killcam.ReplayCodec.check;
+import se.sandr.killcam.RecentDeaths.*;
 
-/** Stores starred clips and personal HCW replays in RuneLite's local plugin directory. */
-@RequiredArgsConstructor
-final class FavoriteReplays {
-  private static final Logger LOG = LoggerFactory.getLogger(FavoriteReplays.class);
-  private static final Pattern FILE = Pattern.compile("([0-9]{1,19})_([0-9a-f-]{36})\\.(hcw|temporary)");
-  private final KillCamRuntime.PluginDirectory pluginDirectory;
+@lombok.RequiredArgsConstructor
+final class FavoriteReplays{
+ private final KillCamRuntime.PluginDirectory root;
 
-  static final class Entry {
-    final UUID id;
-    final long receivedAt;
-    final String displayName, ownerName;
-    final boolean pk, fromRelay;
-    boolean starred = true;
+ static final class Entry extends RecentDeaths.Identity{
+   final String ownerName;
+   final Delivery delivery;
+   final boolean fromRelay;
+   final int total;
+   boolean star,seen;
 
-    boolean expired(long now) { return receivedAt <= now - ReplayNames.WEEK_MS; }
-    final int ownTotal;
-    final Delivery delivery;
+   Entry(UUID id,long at,boolean pk,String name,String owner,Delivery state,int kind,int revision,int total){
+     super(id,at,pk,name,kind,revision);
+     ownerName=owner;
+     delivery=state;
+     fromRelay=state==null;
+     this.total=total;
+   }
 
-    Entry(UUID id, long receivedAt, String displayName, boolean pk) {
-      this(id, receivedAt, displayName, pk, false);
-    }
+   boolean shareable(){
+     return !ownerName.isEmpty() &&(delivery==Delivery.PRIVATE || delivery==Delivery.FAILED);
+   }
 
-    Entry(UUID id, long receivedAt, String displayName, boolean pk, boolean fromRelay) {
-      this(id, receivedAt, displayName, pk, fromRelay, Delivery.LOCAL, -1, null);
-    }
+   Death live(RecentDeaths recent,long now,byte[] base){
+     Death d=recent.get(id,now);
+     return d!=null && !d.fromRelay && ownerName.equals(d.ownerName) && d.receivedAt==receivedAt
+         && Arrays.equals(base,d.data) ? d : null;
+   }
 
-    private Entry(UUID id, long receivedAt, String displayName, boolean pk, boolean fromRelay,
-        Delivery delivery, int ownTotal, String ownerName) {
-      this.ownerName = ownerName;
-      this.ownTotal = ownTotal;
-      this.delivery = fromRelay ? null : delivery;
-      this.fromRelay = fromRelay;
-      this.id = id;
-      this.receivedAt = receivedAt;
-      this.displayName = displayName;
-      this.pk = pk;
-    }
+   Death replay(FavoriteReplays store) throws IOException{
+     check(fromRelay,"Not a download");
+     var parts=store.load(this);
+     var packet=RealViewPacket.saved(parts[0],parts[1],parts[2]);
+     var clip=packet.publicClip();
+     validate(clip);
+     return packet.entry(id,clip,receivedAt,KillCamRuntime.now()+RecentDeaths.RETENTION_MS,true);
+   }
 
-    boolean shareable() {
-      return ownTotal >= 0 && !fromRelay && ownerName != null && displayName != null
-          && (delivery == Delivery.PRIVATE || delivery == Delivery.FAILED);
-    }
+   private void validate(ReplayClip clip) throws IOException{
+     check(identifies(clip),"Wrong replay");
+     clip.archiveTotalLevel=total;
+   }
+ }
 
-    private String basename() { return receivedAt + "_" + id; }
-  }
+ Entry save(Death d) throws IOException{
+   check(d.fromRelay==(d.delivery==null),"Wrong origin");
+   var e=new Entry(d.id,d.receivedAt,d.pk,d.displayName,d.ownerName,d.delivery,
+       d.kind,d.revision,d.ownTotal>=0 ? d.ownTotal : d.filterTotal);
+   write(e,d.data,d.playbackPov(),d.playbackScene());
+   return e;
+ }
 
-  synchronized List<Entry> load() throws IOException {
-    return load(System.currentTimeMillis());
-  }
+ synchronized void updateOwnDelivery(Entry e,Delivery state) throws IOException{
+   check(e.shareable(),"Not shareable");
+   write(new Entry(e.id,e.receivedAt,e.pk,e.displayName,e.ownerName,state,
+       e.kind,e.revision,e.total),load(e));
+ }
 
-  synchronized List<Entry> load(long now) throws IOException {
-    Filepath folder = directory();
-    if (!folder.exists()) return List.of();
-    List<Entry> result = new ArrayList<>();
-    scan(folder, now, result);
-    result.sort(Comparator.comparingLong((Entry entry) -> entry.receivedAt).reversed());
-    return result;
-  }
+ @lombok.RequiredArgsConstructor
+ static final class Recording{
+   final ReplayClip clip;
+   final byte[] base;
+ }
 
-  private static Entry readLabel(Filepath folder, UUID id, long at) throws IOException {
-    Entry entry = metadata(folder, id, at);
-    if (entry == null) entry = new Entry(id, at, null, false);
-    entry.starred = !folder.joinSegment(entry.basename()+".temporary").isFile();
-    return entry;
-  }
+ Recording decode(Entry e,boolean sharing,boolean camera,boolean scene) throws IOException{
+   check(!e.fromRelay &&(!sharing || e.shareable()),"Not a private recording");
+   var parts=load(e);
+   var base=parts[0];
+   ReplayClip clip=ReplayCodec.decode(base);
+   e.validate(clip);
+   check(!clip.publicTrack &&(!sharing || clip.isOwnRecording() && e.ownerName.equals(clip.name)),
+       "Recording ownership changed");
+   clip.playedFingerprint=Arrays.hashCode(base);
+   if(scene) SavedInstances.restore(clip,base,parts[2]);
+   if(camera) PovTrack.attach(clip,parts[1],base);
+   return new Recording(clip,base);
+ }
 
-  private static Entry metadata(Filepath folder, UUID id, long at) {
-    Filepath label = folder.joinSegment(at + "_" + id + ".meta");
-    try {
-      if (label.exists()) {
-        try (var input = label.openInputStream()) {
-          byte[] bytes = input.readNBytes(129);
-          if (bytes.length > 1 && bytes.length <= 128 && "DPdpVOK".indexOf(bytes[0]) >= 0) {
-            String[] fields = new String(bytes, 1, bytes.length - 1, StandardCharsets.UTF_8).split("\n", 4);
-            Delivery delivery = Delivery.LOCAL;
-            if (fields.length >= 2) {
-              for (Delivery state : Delivery.values())
-                if (state != Delivery.SENDING && state.name().equals(fields[1])) delivery = state;
-            }
-            // Old favorites and unlabelled files are playable but never gain a Share button.
-            int ownTotal = -1;
-            // K labels keep the victim as the display name and add the recording character last.
-            boolean ownPk = bytes[0] == 'K';
-            boolean ownDeath = bytes[0] == 'V' || bytes[0] == 'O';
-            String owner = null;
-            if ((ownPk && fields.length == 4 || ownDeath && fields.length == 3)
-                && fields[2].matches("[0-9]{1,4}") && Integer.parseInt(fields[2]) <= 3000) {
-              ownTotal = Integer.parseInt(fields[2]);
-              owner = ownPk ? fields[3] : fields[0];
-            }
-            return new Entry(id, at, fields[0], ownPk || bytes[0] == 'P' || bytes[0] == 'p',
-                bytes[0] == 'p' || bytes[0] == 'd', delivery, ownTotal, owner);
-          }
-        }
-      }
-    } catch (IOException e) {
-      LOG.debug("Could not read a saved replay label", e);
-      return null; // Unreadable, not a missing or malformed legacy label.
-    }
-    return new Entry(id, at, null, false);
-  }
+ private Filepath folder() throws IOException{
+   var path=root.get().joinSegment("history-v1");
+   path.createDirectories();
+   return path;
+ }
 
-  private static byte[] read(Filepath folder, Entry entry, String extension, int limit) throws IOException {
-    try (var input = folder.joinSegment(entry.basename() + extension).openInputStream()) {
-      return input.readNBytes(limit + 1);
-    }
-  }
+ private static Entry header(DataInputStream in,UUID id) throws IOException{
+   check(in.readInt()==0x48434d31,"Unknown replay");
+   long at=in.readLong();
+   boolean pk=in.readBoolean();
+   String player=in.readUTF(),owner=in.readUTF(),state=in.readUTF();
+   check(at>0 && at<=Long.MAX_VALUE-ReplayNames.WEEK_MS && ReplayNames.player(player)!=null
+       &&(owner.isEmpty() || ReplayNames.player(owner)!=null),"Bad metadata");
+   return new Entry(id,at,pk,player,owner,state.isEmpty() ? null : Delivery.valueOf(state),
+       in.readInt(),in.readInt(),in.readInt());
+ }
 
-  synchronized ReplayClip open(Entry entry) throws IOException {
-    Filepath folder = directory();
-    byte[] data = read(folder, entry, ".hcw", ReplayCodec.LOCAL_LIMIT);
-    ReplayClip clip = ReplayCodec.decode(data);
-    if (!entry.pk && entry.ownTotal > 0 && clip.name.equals(entry.displayName))
-      clip.archiveTotalLevel = entry.ownTotal;
-    clip.playedFingerprint = java.util.Arrays.hashCode(data);
-    clip.fromRelay = entry.fromRelay && clip.deceased().equals(entry.displayName)
-        && entry.pk == (clip.pkVictim != null) && ReplayCodec.validRelayPayload(clip);
-    if (entry.displayName == null) {
-      try {
-        // The label may only have been locked during the sidebar scan.
-        Entry current = metadata(folder, entry.id, entry.receivedAt);
-        if (current != null && current.displayName == null)
-          writeLabel(folder, new Entry(entry.id, entry.receivedAt, clip.deceased(), clip.pkVictim != null));
-      } catch (IOException e) {
-        LOG.debug("Could not cache a saved replay label", e);
-      }
-    }
-    return clip;
-  }
+ private static DataInputStream input(Filepath file) throws IOException{
+   return new DataInputStream(new BufferedInputStream(file.openInputStream()));
+ }
 
-  synchronized ReplayClip openForSharing(Entry entry) throws IOException {
-    Filepath folder = directory();
-    Entry current = readLabel(folder, entry.id, entry.receivedAt);
-    if (!entry.shareable() || !current.shareable() || !entry.displayName.equals(current.displayName)
-        || entry.pk != current.pk || !entry.ownerName.equals(current.ownerName)
-        || entry.ownTotal != current.ownTotal || entry.delivery != current.delivery)
-      throw new IOException("Saved replay changed");
-    byte[] data = read(folder, current, ".hcw", ReplayCodec.LOCAL_LIMIT);
-    ReplayClip clip = ReplayCodec.decode(data);
-    if (!clip.isOwnRecording() || !clip.name.equals(current.ownerName)
-        || (clip.pkVictim != null) != current.pk || !clip.deceased().equals(current.displayName))
-      throw new IOException("Not a private HCW replay");
-    // Keep the existing sidecar format. Older personal deaths have no selection file.
-    if (current.pk || folder.joinSegment(current.basename() + ".pk").exists())
-      SavedTracks.restore(clip, data, read(folder, current, ".pk", SavedTracks.LIMIT));
-    clip.archiveTotalLevel = current.ownTotal;
-    return clip;
-  }
+ synchronized List<Entry>list(long now) throws IOException{
+   var dir=folder();
+   var entries=new ArrayList<Entry>();
+   try(var stream=dir.walk(1)){
+     for(var it=stream.iterator(); it.hasNext();){
+       var file=it.next();
+       String name=file.getFileName();
+       if(!name.endsWith(".clip")) continue;
+       try{
+         UUID id=UUID.fromString(name.substring(0,name.length()-5));
+         Entry e;
+         try(var in=input(file)){ e=header(in,id); }
+         e.star=dir.joinSegment(id+".star").isFile();
+         var seen=dir.joinSegment(id+".seen");
+         e.seen=seen.isFile();
+         if(e.fromRelay && !e.star && e.receivedAt+ReplayNames.WEEK_MS<=now){
+           file.deleteIfExists();
+           seen.deleteIfExists();
+         } else entries.add(e);
+       } catch(IllegalArgumentException|IOException ignored){
+         // A damaged record must not hide intact recordings.
+       }
+     }
+   }
+   return entries;
+ }
 
-  synchronized Entry save(Death death) throws IOException {
-    Filepath folder = directory();
-    folder.createDirectories();
-    Entry entry = label(death);
-    String basename = entry.basename();
-    writeAtomically(folder, basename + ".hcw", death.data);
-    if (death.trackSelection != null) writeAtomically(folder, basename + ".pk", death.trackSelection);
-    writeLabel(folder, entry);
-    folder.joinSegment(basename + ".temporary").deleteIfExists();
-    return entry;
-  }
+ synchronized void mark(UUID id,String suffix,boolean on) throws IOException{
+   var dir=folder();
+   var marker=dir.joinSegment(id+suffix);
+   if(!on) marker.deleteIfExists();
+   else if(dir.joinSegment(id+".clip").isFile()) marker.write(new byte[0]);
+ }
 
-  private static Entry label(Death death) {
-    // An interrupted upload may be retried by hand. Never resume uploads on startup.
-    Delivery state = death.delivery;
-    if (state == Delivery.SENDING)
-      state = death.ownTotal >= 0 ? Delivery.FAILED : Delivery.LOCAL;
-    return new Entry(death.id, death.receivedAt, death.displayName, death.pk, death.fromRelay,
-        state, death.ownTotal, death.ownerName);
-  }
+ private synchronized void write(Entry e,byte[]... parts) throws IOException{
+   var dir=folder();
+   var temp=dir.createTempFile("replay",".tmp");
+   var file=dir.joinSegment(e.id+".clip");
+   try{
+     try(var out=new DataOutputStream(new BufferedOutputStream(temp.openOutputStream()))){
+       out.writeInt(0x48434d31);
+       out.writeLong(e.receivedAt);
+       out.writeBoolean(e.pk);
+       out.writeUTF(e.displayName);
+       out.writeUTF(e.ownerName);
+       out.writeUTF(e.fromRelay ? "" : e.delivery.name());
+       out.writeInt(e.kind);
+       out.writeInt(e.revision);
+       out.writeInt(e.total);
+       for(byte[] bytes : parts){
+         out.writeInt(bytes==null ? 0 : bytes.length);
+         if(bytes!=null) out.write(bytes);
+       }
+     }
+     try{
+       temp.moveTo(file,ATOMIC_MOVE,REPLACE_EXISTING);
+     } catch(java.nio.file.AtomicMoveNotSupportedException unavailable){
+       temp.moveTo(file,REPLACE_EXISTING);
+     }
+   } finally{
+     temp.deleteIfExists();
+   }
+ }
 
-  synchronized Entry updateDelivery(Death death) throws IOException {
-    return updateLabel(label(death));
-  }
+ private static byte[] read(DataInputStream in,int bound) throws IOException{
+   int length=in.readInt();
+   check(length>=0 && length<=bound,"Invalid replay size");
+   if(length==0) return null;
+   byte[] bytes=new byte[length];
+   in.readFully(bytes);
+   return bytes;
+ }
 
-  synchronized Entry updateOwnDelivery(Entry entry, Delivery status) throws IOException {
-    if (!entry.shareable()) return null;
-    return updateLabel(new Entry(entry.id, entry.receivedAt, entry.displayName, entry.pk, false,
-        status, entry.ownTotal, entry.ownerName));
-  }
-
-  private Entry updateLabel(Entry entry) throws IOException {
-    Filepath folder = directory();
-    if (entry.fromRelay || !folder.joinSegment(entry.basename() + ".hcw").isFile()) return null;
-    entry.starred = !folder.joinSegment(entry.basename() + ".temporary").isFile();
-    writeLabel(folder, entry);
-    return entry;
-  }
-
-  private static void writeLabel(Filepath folder, Entry entry) throws IOException {
-    String type = entry.fromRelay ? (entry.pk ? "p" : "d") : (entry.pk ? "P" : "D");
-    String status = entry.delivery == null || entry.delivery == Delivery.LOCAL
-        ? "" : "\n" + entry.delivery.name();
-    if (entry.ownTotal >= 0) {
-      type = entry.pk ? "K" : "O";
-      status += "\n" + entry.ownTotal + (entry.pk ? "\n" + entry.ownerName : "");
-    }
-    writeAtomically(folder, entry.basename() + ".meta",
-        (type + entry.displayName + status).getBytes(StandardCharsets.UTF_8));
-  }
-
-  static void writeAtomically(Filepath folder, String name, byte[] bytes) throws IOException {
-    Filepath destination = folder.joinSegment(name);
-    Filepath staging = folder.createTempFile("replay-", ".tmp");
-    try {
-      staging.write(bytes);
-      try {
-        staging.moveTo(destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-      } catch (AtomicMoveNotSupportedException e) {
-        staging.moveTo(destination, StandardCopyOption.REPLACE_EXISTING);
-      }
-    } finally {
-      staging.deleteIfExists();
-    }
-  }
-
-  // Absence of the expiry marker means permanent. Pre-existing favorites stay permanent.
-  synchronized void setStarred(Entry entry, boolean keep, long now) throws IOException {
-    Filepath folder = directory();
-    String base = entry.basename();
-    if (!folder.joinSegment(base + ".hcw").isFile()) throw new IOException("Replay no longer available");
-    if (keep) folder.joinSegment(base + ".temporary").deleteIfExists();
-    else if (entry.expired(now)) remove(entry);
-    else writeAtomically(folder, base + ".temporary", new byte[]{1});
-  }
-
-  synchronized boolean prune(long now) throws IOException {
-    Filepath folder = directory();
-    return folder.exists() && scan(folder, now, null);
-  }
-
-  // A prune-only pass needs the expiry markers, not every favorite's metadata.
-  private boolean scan(Filepath folder, long now, List<Entry> result) throws IOException {
-    boolean prune = result == null, changed = false;
-    try (var files = folder.walk(1)) {
-      for (var paths = files.iterator(); paths.hasNext(); ) {
-        Filepath path = paths.next();
-        String name = path.getFileName();
-        if (!name.endsWith(prune ? ".temporary" : ".hcw")) continue;
-        var match = FILE.matcher(name);
-        if (!match.matches()) continue;
-        try {
-          if (!path.isFile()) continue;
-          UUID id = UUID.fromString(match.group(2));
-          long at = Long.parseLong(match.group(1));
-          if (prune) {
-            Entry entry = new Entry(id, at, null, false);
-            if (entry.expired(now) && name.equals(entry.basename() + ".temporary")) {
-              remove(entry);
-              changed = true;
-            }
-          } else {
-            Entry entry = readLabel(folder, id, at);
-            if (!entry.starred && entry.expired(now)) remove(entry);
-            else result.add(entry);
-          }
-        } catch (IllegalArgumentException | IOException | UncheckedIOException e) {
-          LOG.debug("Skipping invalid or unavailable saved replay", e);
-        }
-      }
-    }
-    return changed;
-  }
-
-  synchronized void remove(Entry entry) throws IOException {
-    Filepath folder = directory();
-    // A missing label may hide a PK. Always remove its tracks and delete the marker last.
-    for (String extension : List.of(".hcw", ".meta", ".pk", ".temporary"))
-      folder.joinSegment(entry.basename() + extension).deleteIfExists();
-  }
-
-  private Filepath directory() throws IOException {
-    return pluginDirectory.get().joinSegment("saved-replays");
-  }
-
+ private synchronized byte[][] load(Entry e) throws IOException{
+   try(var in=input(folder().joinSegment(e.id+".clip"))){
+     Entry h=header(in,e.id);
+     check(e.receivedAt==h.receivedAt && e.delivery==h.delivery && e.ownerName.equals(h.ownerName)
+         && e.revision==h.revision && e.total==h.total && e.pk==h.pk
+         && e.displayName.equals(h.displayName) && e.kind==h.kind,"Replay changed");
+     byte[] base=read(in,ReplayCodec.LOCAL_LIMIT);
+     check(base!=null && base.length>=2,"Missing replay");
+     return new byte[][]{base,read(in,PovTrack.MAX_FILE),read(in,SavedInstances.LIMIT)};
+   } catch(IllegalArgumentException invalid){
+     throw new IOException(invalid);
+   }
+ }
 }

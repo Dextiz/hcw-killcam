@@ -25,19 +25,8 @@
 
 package se.sandr.killcam.cache;
 
-public enum IndexType
-{
-	SOUNDEFFECTS(4), TEXTURES(9), FONTS(13);
+public final class IndexType{
+ public static final int SOUNDEFFECTS=4,FONTS=13;
 
-	private final int id;
-
-	IndexType(int id)
-	{
-		this.id = id;
-	}
-
-	public int getNumber()
-	{
-		return id;
-	}
+ private IndexType(){}
 }

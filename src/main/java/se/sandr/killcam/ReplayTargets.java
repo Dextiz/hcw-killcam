@@ -1,101 +1,76 @@
 package se.sandr.killcam;
 
-import java.util.Arrays;
-import java.util.Map;
+import java.awt.Point;
+import java.awt.Rectangle;
+import java.util.*;
+import static se.sandr.killcam.ReplayGround.*;
 
-/** Reused with the rendered frame. Pixel 0 is scenery, the rest index the current actors. */
-final class ReplayTargets {
-  private static final int CAP = ReplayCrowd.ACTOR_LIMIT + 6; // background, player, opponent and three Olm parts
-  final byte[] pixels = new byte[ReplayWindow.WIDTH * ReplayWindow.HEIGHT];
-  private final int[] tileX = new int[CAP], tileY = new int[CAP], models = new int[CAP];
-  private final int[] combatLevels = new int[CAP];
-  private final String[] names = new String[CAP];
-  final ReplayLootView loot = new ReplayLootView();
-  private int size;
-  Map<Integer, ReplayMenu.Npc> npcs = Map.of();
-  byte current;
-  boolean hasActors() { return size != 0; }
+/** One raster's pick indices and actors. The presenter exchanges the entire object with the renderer. */
+final class ReplayTargets{
+ // Positive picks are actors, negative picks are complemented ground tiles.
+ final short[] pixels;
+ Map<Integer,String>items=Map.of();
+ int width;
+ interface Label{ void paint(java.awt.Graphics2D g,float ratio); }
+ final List<Label>labels=new ArrayList<>();
+ private final int[] models=new int[256],levels=new int[256];
+ private final long[] tiles=new long[256];
+ private final String[] names=new String[256];
+ private int count;
 
-  void repeat() {
-    size = current = 0;
-    loot.clear();
-  }
+ ReplayTargets(int capacity){ pixels=new short[capacity]; }
 
-  void clear() {
-    Arrays.fill(pixels, (byte) 0);
-    npcs = Map.of();
-    Arrays.fill(names, null);
-    repeat();
-  }
+ void reset(int size){
+   Arrays.fill(pixels,0,size,(short)0);
+   Arrays.fill(names,0,count+1,null);
+   labels.clear();
+   count=0;
+ }
 
-  void actor(int model, String label, float x, float y) {
-    actor(model, label, x, y, 0);
-  }
+ int actor(int model,String name,float x,float y,int level){
+   if(count==255) return 0;
+   int index=++count;
+   models[index]=model;
+   levels[index]=level;
+   names[index]=name;
+   tiles[index]=PovPaint.key((int) Math.floor(x),(int) Math.floor(y));
+   return index;
+ }
 
-  void actor(int model, String label, float x, float y, int combatLevel) {
-    current = 0;
-    if (size + 1 >= CAP) return;
-    current = (byte) ++size;
-    models[size] = model;
-    combatLevels[size] = combatLevel;
-    ReplayMenu.Npc info = model >= 0 && label == null ? npcs.get(model) : null;
-    names[size] = info == null ? label : info.name;
-    tileX[size] = (int) Math.floor(x);
-    tileY[size] = (int) Math.floor(y);
-  }
+ List<String>inspect(Point mouse,Rectangle image,int width,int height,ReplayClip clip,int time){
+   int x=sample(mouse.x-image.x,image.width,width);
+   int y=sample(mouse.y-image.y,image.height,height),front=pixels[x+y*width];
+   if(front==0) return List.of();
+   var lines=new ArrayList<String>();
+   int tile=~front;
+   if(front>0){
+     lines.add(label(front));
+     for(int i=1; i<=count; i++)
+       if(i!=front && tiles[i]==tiles[front]) lines.add(label(i));
+     var base=clip.location(clip.sceneAt(time));
+     int row=(int) tiles[front]-base.y+RADIUS;
+     if(row<0 || row>=SIDE) return lines;
+     tile=((int)(tiles[front]>>32)-base.x+RADIUS)*SIDE+row;
+   }
+   for(var d : clip.loot.drops) if(d.tile==tile && d.visible(time)){
+     lines.add(item(items,d.id,d.amount));
+   }
+   return lines;
+ }
 
-  static String member(ReplayClip clip, int key) {
-    if (!clip.publicTrack && !clip.fromRelay)
-      return clip.names.get(key);
-    if (clip.publicTrack && clip.sharedNames.get(key) != null) return clip.sharedNames.get(key);
-    // Older clients reserve slot zero for the observed opponent.
-    if (!clip.publicTrack || key != 0) return null;
-    return clip.pkVictim != null ? clip.pkVictim : clip.broadcastOpponent;
-  }
+ static String item(Map<Integer,String>items,int id,long amount){
+   String name=PovOptions.plain(items.get(id));
+   return "Examine "+(name==null ? "Item #"+id : name)
+       +(amount==1 ? "" : String.format(Locale.ROOT," (%,d)",amount));
+ }
 
-  private int[] hit(int x, int y, int width, int height) {
-    if (x < 0 || y < 0 || x >= width || y >= height) return null;
-    int sx = (2 * x + 1) * ReplayWindow.WIDTH / (2 * width);
-    int sy = (2 * y + 1) * ReplayWindow.HEIGHT / (2 * height);
-    int id = pixels[sy * ReplayWindow.WIDTH + sx] & 255;
-    if (id == 0 || id > size) return null;
-    int[] actors = new int[size];
-    int count = 0;
-    actors[count++] = id;
-    for (int i = 1; i <= size; i++) {
-      if (i != id && tileX[i] == tileX[id] && tileY[i] == tileY[id]) actors[count++] = i;
-    }
-    return Arrays.copyOf(actors, count);
-  }
+ private static int sample(int pixel,int span,int nativeSize){
+   return (int)(((2L*pixel+1)*nativeSize-1)/(2L*span));
+ }
 
-  ReplayMenu menu(int x, int y, int width, int height, String player, int combat, ReplayMenuFont font) {
-    int[] actors = hit(x, y, width, height);
-    ReplayMenu menu = new ReplayMenu(combat, font);
-    int tile = -1;
-    if (actors != null) for (int id : actors) {
-      tile = tileX[id] * ReplayLoot.SIDE + tileY[id];
-      int model = models[id];
-      ReplayMenu.Npc info = model < 0 ? null : npcs.get(model);
-      boolean self = model < 0 && player != null && player.equals(names[id]);
-      int level = self ? combat : model < 0 ? combatLevels[id] : info == null ? 0 : info.level;
-      menu.add(model, names[id], level);
-    }
-    loot.examine(menu, x, y, tile);
-    return menu.rows.isEmpty() ? null : menu;
-  }
-
-  String[] pick(int x, int y, int width, int height) {
-    int[] actors = hit(x, y, width, height);
-    if (actors == null) return null;
-    String[] lines = new String[actors.length];
-    for (int i = 0; i < actors.length; i++) lines[i] = line(actors[i]);
-    return lines;
-  }
-
-  private String line(int id) {
-    int model = models[id];
-    String name = names[id];
-    if (model < 0) return name == null ? "Player · name unavailable" : "Player · " + name;
-    return name == null ? "NPC #" + model : "NPC · " + name;
-  }
+ private String label(int index){
+   String name=PovOptions.plain(names[index]);
+   if(name==null || name.isBlank()) name=models[index]<0 ? "Player" : "NPC #"+models[index];
+   return "Examine "+name+(levels[index]>0 ? "  (level-"+levels[index]+")" : "");
+ }
 }

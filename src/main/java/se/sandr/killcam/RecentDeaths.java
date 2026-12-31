@@ -1,162 +1,166 @@
 package se.sandr.killcam;
 
 import java.util.*;
-import java.util.concurrent.TimeUnit;
+import java.io.IOException;
+import java.util.function.Predicate;
 
-/** Keeps compact local replays available to the chat menu. */
-final class RecentDeaths {
-  static final long RETENTION_MS = TimeUnit.HOURS.toMillis(1);
-  private static final long MAX_CLIP_DELAY_MS = TimeUnit.SECONDS.toMillis(90);
-  private static final long MAX_BROADCAST_DELAY_MS = TimeUnit.SECONDS.toMillis(15);
-  private static final int CAPACITY = 512;
-  private final Deque<Death> deaths = new ArrayDeque<>();
-  private boolean closed;
+final class RecentDeaths{
+ static final long RETENTION_MS=3_600_000,MAX_CLIP_DELAY_MS=90_000;
+ enum Delivery{ LOCAL,PRIVATE,SENDING,SENT,FAILED,UNCONFIRMED }
 
-  enum Delivery {
-    LOCAL("Local"), SENDING("Sending…"), SENT("Shared"), FAILED("Failed"), PRIVATE("Local only");
-    final String label;
-    Delivery(String label) { this.label = label; }
-  }
+ static String playerKey(String name){
+   return name.replace('\u00a0',' ').replace('_',' ').strip().toLowerCase(Locale.ROOT);
+ }
 
-  static final class Death {
-    final UUID id;
-    final String player;
-    final String displayName;
-    final int revision, kind;
-    int filterTotal;
-    final long receivedAt;
-    boolean estimatedTime, cacheQueued, chatLinked;
-    final long expiresAt;
-    final boolean pk;
-    final String pkKiller;
-    final ReplayStats stats;
-    final byte[] data, trackSelection;
-    final boolean fromRelay;
-    // Only the recorder sets ownerName. The archived level belongs to the deceased (0 if unknown).
-    final String ownerName;
-    final int ownTotal;
-    volatile Delivery delivery;
-    volatile ReplayUpload upload;
-    volatile boolean visible;
-    String broadcastOpponent;
+ static class Identity{
+   final UUID id;
+   final long receivedAt;
+   final boolean pk;
+   final String displayName,player;
+   final int kind,revision;
 
-    Death(UUID id, ReplayClip clip, byte[] data, long receivedAt, long expiresAt, boolean visible) {
-      this(id, clip, data, receivedAt, expiresAt, visible, false);
-    }
+   Identity(UUID id,long at,boolean pk,String name,int kind,int revision){
+     this.id=id;
+     receivedAt=at;
+     this.pk=pk;
+     displayName=name;
+     player=playerKey(name);
+     this.kind=kind;
+     this.revision=revision;
+   }
 
-    Death(UUID id, ReplayClip clip, byte[] data, long receivedAt, long expiresAt, boolean visible, boolean ownRecording) {
-      this.id = id;
-      ownTotal = ownRecording && clip.isOwnRecording() ? clip.archiveTotalLevel : -1;
-      ownerName = ownTotal >= 0 ? clip.name : null;
-      displayName = clip.deceased();
-      player = playerKey(displayName);
-      revision = clip.revision;
-      kind = clip.kind;
-      pk = clip.pkVictim != null;
-      pkKiller = pk && clip.name != null ? playerKey(clip.name) : null;
-      stats = ReplayStats.forClip(clip);
-      filterTotal = !pk && stats != null ? stats.total : clip.archiveTotalLevel;
-      this.receivedAt = receivedAt;
-      this.expiresAt = expiresAt;
-      this.data = data;
-      trackSelection = ownTotal >= 0 && (pk || clip.killer != null && !clip.names.empty()
-          || clip.crowd.shots.stream().anyMatch(shot -> shot.npcShot))
-          ? SavedTracks.encode(clip, data) : null;
-      fromRelay = clip.fromRelay;
-      delivery = fromRelay ? null : ownTotal >= 0 ? Delivery.PRIVATE : Delivery.LOCAL;
-      this.visible = visible;
-    }
+   boolean near(Identity other){
+     return player.equals(other.player) && Math.abs(receivedAt-other.receivedAt)<=MAX_CLIP_DELAY_MS;
+   }
 
-    boolean matches(String name, long announcedAt) {
-      return matchesKey(playerKey(name), announcedAt);
-    }
+   boolean identifies(ReplayClip clip){
+     return kind==clip.kind && revision==clip.revision && pk==(clip.pkVictim!=null)
+         && player.equals(playerKey(clip.deceased()));
+   }
+ }
 
-    private boolean matchesKey(String key, long announcedAt) {
-      long delay = receivedAt - announcedAt;
-      return player.equals(key) && delay >= -MAX_BROADCAST_DELAY_MS && delay <= MAX_CLIP_DELAY_MS;
-    }
-  }
+ static final class Death extends Identity{
+   final byte[] data;
+   final int marker,ownTotal;
+   final long expiresAt,recordedAt;
+   final ReplayStats stats;
+   final boolean fromRelay;
+   final String ownerName,pkKiller,opponent;
+   private byte[] remotePov,planes;
+   byte[] localPov;
+   boolean cacheQueued,pairedPreview;
+   volatile int filterTotal;
+   volatile boolean visible,opponentChecked;
+   volatile String broadcastOpponent;
+   volatile Death shared;
+   volatile ReplayUpload upload;
+   volatile Delivery delivery;
+   ReplayArchiveClient.Entry archiveSelection;
 
-  static String playerKey(String name) {
-    return name.replace('\u00a0', ' ').replace('_', ' ').strip().toLowerCase(Locale.ROOT);
-  }
+   Death(UUID id,ReplayClip clip,RealViewPacket packet,long at,long expires,boolean visible){
+     this(id,clip,packet.base,at,expires,visible,false);
+     if(!fromRelay) throw new IllegalArgumentException();
+     remotePov=packet.companion;
+     planes=packet.scene;
+   }
 
-  synchronized Death remember(ReplayClip clip, byte[] data, long receivedAt, long expiresAt, boolean visible) {
-    Death death = new Death(UUID.randomUUID(), clip, data, receivedAt, expiresAt, visible);
-    remember(death);
-    return death;
-  }
+   Death(UUID id,ReplayClip clip,byte[] base,long at,long expires,boolean visible,boolean save){
+     super(id,at,clip.pkVictim!=null,clip.deceased(),clip.kind,clip.revision);
+     data=base;
+     expiresAt=expires;
+     recordedAt=clip.recordedAt;
+     this.visible=visible;
+     fromRelay=clip.fromRelay;
+     marker=clip.eventTime();
+     stats=ReplayStats.forClip(clip);
+     filterTotal=!pk && stats!=null && stats.total>0 ? stats.total : clip.archiveTotalLevel;
+     ownTotal=save && clip.isOwnRecording() ? clip.archiveTotalLevel : -1;
+     ownerName=ownTotal<0 ? "" : clip.name;
+     delivery=fromRelay ? null : clip.unconfirmed ? Delivery.UNCONFIRMED : ownTotal<0 ? Delivery.LOCAL : Delivery.PRIVATE;
+     if(!fromRelay) planes=SavedInstances.encode(clip,base);
+     pkKiller=pk ? playerKey(clip.name) : null;
+     opponent=clip.sharedNames.get(0);
+     if(!fromRelay && !pk) broadcastOpponent=ReplayNames.player(clip.killer);
+   }
 
-  synchronized void remember(Death death) {
-    if (closed) return;
-    if (deaths.size() >= CAPACITY) deaths.removeFirst();
-    deaths.addLast(death);
-  }
+   byte[] playbackPov(){ return fromRelay ? remotePov : localPov; }
+   byte[] playbackScene(){ return planes; }
 
-  void remember(ReplayClip clip, byte[] data, long receivedAt, long expiresAt) {
-    remember(clip, data, receivedAt, expiresAt, true);
-  }
+   ReplayClip playback() throws IOException{
+     var clip=ReplayCodec.decode(data);
+     clip.playedId=id;
+     PovTrack.attach(clip,playbackPov(),data);
+     clip.fromRelay=fromRelay;
+     if(fromRelay) SavedInstances.restoreShared(clip,data,planes);
+     else SavedInstances.restore(clip,data,planes);
+     clip.stats=stats;
+     return clip;
+   }
 
-  synchronized List<Death> visibleDeaths(long now) {
-    expire(now);
-    List<Death> result = new ArrayList<>();
-    var newest = deaths.descendingIterator();
-    while (newest.hasNext()) {
-      Death death = newest.next();
-      if (death.visible) result.add(death);
-    }
-    return result;
-  }
+   void confirmOpponent(String name){
+     String valid=ReplayNames.player(name);
+     if(opponentChecked &&(broadcastOpponent==null || valid==null
+         || !playerKey(broadcastOpponent).equals(playerKey(valid)))) valid=null;
+     broadcastOpponent=valid;
+     opponentChecked=true;
+   }
 
-  synchronized Death find(String name, long announcedAt, int revision, long now) {
-    expire(now);
-    String key = playerKey(name);
-    Death match = null, pk = null;
-    boolean multiplePk = false;
-    for (Death death : deaths) {
-      if (!death.visible || death.revision != revision || !death.matchesKey(key, announcedAt)) continue;
-      if (death.pk) {
-        multiplePk |= pk != null;
-        pk = death;
-      } else {
-        if (match != null) return null;
-        match = death;
-      }
-    }
-    return match != null ? match : multiplePk ? null : pk;
-  }
+   boolean matches(String name,long at){
+     return player.equals(playerKey(name)) && receivedAt>=at-15_000 && receivedAt<=at+MAX_CLIP_DELAY_MS;
+   }
 
-  synchronized Death latest(String name, int revision, long now) {
-    expire(now);
-    String player = name == null ? null : playerKey(name);
-    var newest = deaths.descendingIterator();
-    while (newest.hasNext()) {
-      Death death = newest.next();
-      if (death.visible && death.revision == revision && (player == null || death.player.equals(player))) return death;
-    }
-    return null;
-  }
+   int size(){
+     var pov=playbackPov();
+     return data.length+(pov==null ? 0 : pov.length)+(planes==null ? 0 : planes.length);
+   }
+ }
 
-  synchronized boolean available() {
-    return !deaths.isEmpty();
-  }
+ private final Deque<Death>rows=new ArrayDeque<>();
+ private boolean closed;
 
-  synchronized Death get(UUID id, long now) {
-    expire(now);
-    for (Death death : deaths) if (death.visible && death.id.equals(id)) return death;
-    return null;
-  }
+ synchronized boolean remember(Death d){
+   if(closed) return false;
+   rows.removeIf(old -> old.id.equals(d.id));
+   rows.addFirst(d);
+   int size=rows.stream().mapToInt(Death::size).sum();
+   while(rows.size()>64 || size>16<<20) size-=rows.removeLast().size();
+   return d.visible;
+ }
 
-  synchronized void expire(long now) {
-    deaths.removeIf(death -> death.expiresAt <= now);
-  }
+ synchronized void clear(){ rows.clear(); }
+ synchronized void close(){ closed=true; clear(); }
+ synchronized void expire(long now){ rows.removeIf(d -> d.expiresAt<=now); }
+ synchronized boolean available(){ return rows.stream().anyMatch(d -> d.visible); }
 
-  synchronized void clear() {
-    deaths.clear();
-  }
+ synchronized List<Death>visibleDeaths(long now){
+   expire(now);
+   var list=new ArrayList<>(rows);
+   list.removeIf(d -> !d.visible);
+   return list;
+ }
 
-  synchronized void close() {
-    closed = true;
-    clear();
-  }
+ synchronized Death get(UUID id,long now){
+   for(Death d : rows) if(d.id.equals(id) && d.expiresAt>now) return d;
+   return null;
+ }
+
+ Death latest(String name,int revision,long now,Predicate<Death>allowed){
+   for(Death d : visibleDeaths(now))
+     if(d.revision==revision &&(name==null || d.player.equals(playerKey(name))) && allowed.test(d)) return d;
+   return null;
+ }
+
+ Death find(String name,long at,int revision,long now){
+   var candidates=visibleDeaths(now);
+   candidates.removeIf(d -> d.revision!=revision || !d.matches(name,at));
+   if(candidates.stream().anyMatch(d -> !d.pk)) candidates.removeIf(d -> d.pk);
+   return candidates.size()==1 ? candidates.get(0) : null;
+ }
+
+ void applyNotice(Death copy,long now){
+   if(copy==null || copy.pk) return;
+   Death d=get(copy.id,now);
+   if(d!=null && d!=copy && d.opponentChecked && d.marker==copy.marker && d.revision==copy.revision
+       && !d.pk && d.near(copy)) copy.confirmOpponent(d.broadcastOpponent);
+ }
 }

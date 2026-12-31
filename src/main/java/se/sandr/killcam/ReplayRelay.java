@@ -1,346 +1,368 @@
 package se.sandr.killcam;
 
 import java.io.IOException;
-import java.util.ArrayDeque;
-import java.util.Deque;
-import java.util.UUID;
-import java.util.concurrent.ThreadLocalRandom;
-import java.util.concurrent.TimeUnit;
+import java.util.*;
+import java.util.concurrent.*;
 import java.util.function.IntConsumer;
 import lombok.RequiredArgsConstructor;
 import net.runelite.api.events.ChatMessage;
 import okhttp3.*;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.extern.slf4j.Slf4j;
+import se.sandr.killcam.ReplayArchiveClient.TemporaryFailure;
+import static se.sandr.killcam.ReplayNetwork.*;
+import static se.sandr.killcam.ReplayCodec.*;
+import static se.sandr.killcam.RealViewPacket.*;
 
-/** Publishes one compact record and long-polls for new records from other players. */
-final class ReplayRelay implements AutoCloseable {
-  private static final Logger LOG = LoggerFactory.getLogger(ReplayRelay.class);
-  private static final MediaType EVENTS = MediaType.parse("application/octet-stream");
-  private static final String CURSOR = "HCW-Cursor";
-  private static final String PVP = "HCW-PvP";
-  private static final String PK = "HCW-PK";
-  static final String RICH = "HCW-Rich";
-  static final String ITEMS = "HCW-Items";
-  static final String MAX_PAYLOAD = "HCW-Max-Payload";
-  private static final long TEMPORARY_ERROR_DELAY_MS = 5_000;
-  private static final int MAX_UPLOADS = 8;
-  private final OkHttpClient http;
-  private final HttpUrl endpoint;
-  final ReplayArchiveClient archive;
-  // Keep the original arrival order and times while decoding is paused.
-  private static final int MAX_PACKETS = 64;
-  private static final int MAX_BROADCASTS = 128;
-  private final Deque<Event> events = new ArrayDeque<>();
-  private int packets;
+@Slf4j
+final class ReplayRelay implements AutoCloseable{
+ private static final MediaType EVENTS=MediaType.parse("application/octet-stream");
+ private static final String CURSOR="HCW-Cursor",PVP="HCW-PvP",PK="HCW-PK";
+ static final String RICH="HCW-Rich",ITEMS="HCW-Items",MAX_PAYLOAD="HCW-Max-Payload";
+ static final int SCENE_ROLLBACK=-400;
+ static final String IMPACTS="HCW-Impacts";
+ private static final long MIN_BACKOFF=5_000;
+ private static final int MAX_UPLOADS=8;
+ private final OkHttpClient http,reads;
+ private final HttpUrl endpoint;
+ final ReplayArchiveClient archive;
+ private static final int MAX_PACKETS=64,MAX_BROADCASTS=128;
+ private final Deque<Event>events=new ArrayDeque<>();
+ private int packets,pendingBytes;
 
-  static final class Event {
-    final byte[] data;
-    final DeathBroadcast.Death death;
-    final HcwNotice notice;
-    final int messageTime;
-    final long time = KillCamRuntime.now();
-    final long receivedAt, archiveId;
-    final boolean estimated;
+ static final class Event{
+   final byte[] data;
+   final DeathBroadcast.Death death;
+   final HcwNotice notice;
+   final int messageTime;
+   final long time=KillCamRuntime.now();
+   final long receivedAt,archiveId;
 
-    Event(byte[] data, DeathBroadcast.Death death, int messageTime) {
-      this(data, death, messageTime, 0, 0);
-    }
+   Event(byte[] data,DeathBroadcast.Death death,int messageTime,long archiveId,long publishedAt,HcwNotice notice){
+     this.notice=notice;
+     this.archiveId=archiveId;
+     long now=System.currentTimeMillis();
+     receivedAt=publishedAt<=0 || publishedAt>now+60000 ? now : publishedAt;
+     this.data=data;
+     this.death=death;
+     this.messageTime=messageTime;
+   }
+ }
 
-    Event(byte[] data, DeathBroadcast.Death death, int messageTime, long archiveId, long publishedAt) {
-      this(data, death, messageTime, archiveId, publishedAt, null);
-    }
+ synchronized void announce(DeathBroadcast.Death death,int messageTime){
+   if(closed) return;
+   if(events.size()-packets>=MAX_BROADCASTS){
+     var oldest=events.iterator();
+     while(oldest.hasNext()) if(oldest.next().data==null){
+       oldest.remove();
+       break;
+     }
+   }
+   events.addLast(new Event(null,death,messageTime,0,0,null));
+ }
 
-    Event(byte[] data, DeathBroadcast.Death death, int messageTime, long archiveId, long publishedAt, HcwNotice notice) {
-      this.notice = notice;
-      this.archiveId = archiveId;
-      long now = System.currentTimeMillis();
-      estimated = publishedAt <= 0 || publishedAt > now + 60000;
-      this.receivedAt = estimated ? now : publishedAt;
-      this.data = data;
-      this.death = death;
-      this.messageTime = messageTime;
-    }
-  }
+ synchronized Event nextEvent(){
+   var event=events.pollFirst();
+   if(event!=null && event.data!=null){
+     packets--;
+     pendingBytes-=event.data.length;
+   }
+   return event;
+ }
 
-  synchronized void announce(DeathBroadcast.Death death, int messageTime) {
-    if (closed) return;
-    if (events.size() - packets >= MAX_BROADCASTS) {
-      var oldest = events.iterator();
-      while (oldest.hasNext()) {
-        if (oldest.next().data == null) {
-          oldest.remove();
-          break;
-        }
-      }
-    }
-    events.addLast(new Event(null, death, messageTime));
-  }
+ private void cancelPoll(){
+   if(listening!=null) listening.cancel();
+   listening=null;
+   retryAt=0;
+ }
 
-  synchronized Event nextEvent() {
-    Event event = events.pollFirst();
-    if (event != null && event.data != null) packets--;
-    return event;
-  }
+ synchronized void resetSubscription(){
+   archive.reset(sources);
+   if(publisher!=null) publisher.clear();
+   cancelCheck();
+   cancelPoll();
+   capabilities=null;
+   cursor=-1;
+   events.clear();
+   packets=pendingBytes=0;
+ }
+ private int sources=ReplayDetails.HCW;
+ private boolean notices;
+ private HcwNoticePublisher publisher;
 
-  private void cancelPoll() {
-    if (listening != null) listening.cancel();
-    listening = null;
-    retryAt = 0;
-  }
+ synchronized void contributing(boolean eligible){
+   if(closed || eligible==(publisher!=null)) return;
+   if(publisher!=null) publisher.clear();
+   publisher=eligible ? new HcwNoticePublisher(http,endpoint) : null;
+   cancelPoll();
+ }
 
-  synchronized void resetSubscription() {
-    if (publisher != null) publisher.clear();
-    cancelPoll();
-    capabilities = null;
-    cursor = -1;
-    events.clear();
-    packets = 0;
-  }
-  private int sources = ReplayDetails.HCW;
-  private boolean notices;
-  private HcwNoticePublisher publisher;
+ synchronized void forwardAnnouncement(ChatMessage event){
+   if(!closed && !notices && publisher!=null) publisher.offer(event,System.currentTimeMillis());
+ }
 
-  synchronized void contributing(boolean eligible) {
-    if (closed || eligible == (publisher != null)) return;
-    if (publisher != null) publisher.clear();
-    publisher = eligible ? new HcwNoticePublisher(http, endpoint) : null;
-    // Keep the replay cursor, but invalidate any late response for the old world or mode.
-    cancelPoll();
-  }
+ synchronized void notices(boolean enabled){
+   if(enabled==notices) return;
+   notices=enabled;
+   if(!enabled) events.removeIf(event -> event.notice!=null);
+   cancelPoll();
+ }
 
-  synchronized void forwardAnnouncement(ChatMessage event) {
-    if (!closed && !notices && publisher != null) publisher.offer(event, System.currentTimeMillis());
-  }
+ synchronized void sources(int mask){
+   if(mask==sources) return;
+   sources=mask;
+   resetSubscription();
+ }
 
-  synchronized void notices(boolean enabled) {
-    if (enabled == notices) return;
-    notices = enabled;
-    if (!enabled) events.removeIf(event -> event.notice != null);
-    // Keep the replay cursor and queued packets while renegotiating this one header.
-    cancelPoll();
-  }
+ private final boolean loopback;
+ private final String session=UUID.randomUUID().toString();
+ private Call listening,sending,checking;
+ private long cursor=-1,retryAt,retryDelay=1500;
+ private boolean closed,reportedFailure,connected;
+ volatile Capabilities capabilities;
+ volatile String removed;
+ private final Deque<Upload>uploads=new ArrayDeque<>();
 
-  synchronized void sources(int mask) {
-    if (mask == sources) return;
-    sources = archive.sources = mask;
-    resetSubscription();
-  }
+ static final class Capabilities{
+   final boolean uploads,realView,scene,impacts;
+   final int limit;
 
-  private final boolean loopback;
-  private final String session = UUID.randomUUID().toString();
-  private Call listening;
-  private Call sending;
-  private long cursor = -1, retryAt;
-  private long retryDelay = 1500;
-  private boolean closed;
-  private boolean reportedFailure;
-  private boolean connected;
-  private volatile Capabilities capabilities;
-  private final Deque<Upload> uploads = new ArrayDeque<>();
+   private static boolean enabled(Headers h,String feature){ return "1".equals(h.get(feature)); }
 
-  static final class Capabilities {
-    final boolean pk, pvp, rich, items, names, details, precision;
-    final int limit;
+   Capabilities(Response r){
+     var h=r.headers();
+     boolean details=enabled(h,RICH) && enabled(h,ITEMS)
+         && ReplayNames.WEEK.equals(h.get(ReplayNames.HEADER)) && "7".equals(h.get(ReplayDetails.HEADER));
+     limit=details && ACCEPTED.get(BATTLE_HEADER).equals(h.get(BATTLE_HEADER)) ? LIMIT
+         : ACCEPTED.get(MAX_PAYLOAD).equals(h.get(MAX_PAYLOAD)) ? STANDARD_LIMIT : LEGACY_RELAY_LIMIT;
+     boolean bars=details && limit==LIMIT && enabled(h,ReplayPrecision.HEADER)
+         && enabled(h,ReplayPrecision.BARS_HEADER);
+     uploads=bars && enabled(h,PK);
+     realView=bars && enabled(h,HEADER);
+     scene=realView && uploads && enabled(h,SCENE_HEADER);
+     impacts=scene && enabled(h,IMPACTS);
+   }
 
-    Capabilities(Response response) {
-      pk = "1".equals(response.header(PK));
-      pvp = pk || "1".equals(response.header(PVP));
-      rich = "1".equals(response.header(RICH));
-      items = rich && "1".equals(response.header(ITEMS));
-      names = items && ReplayNames.WEEK.equals(response.header(ReplayNames.HEADER));
-      details = names && "7".equals(response.header(ReplayDetails.HEADER));
-      precision = details && "1".equals(response.header(ReplayPrecision.HEADER));
-      limit = details && Integer.toString(ReplayCodec.LIMIT).equals(response.header(ReplayCodec.BATTLE_HEADER))
-          ? ReplayCodec.LIMIT : Integer.toString(ReplayCodec.STANDARD_LIMIT).equals(response.header(MAX_PAYLOAD))
-          ? ReplayCodec.STANDARD_LIMIT : ReplayCodec.LEGACY_RELAY_LIMIT;
-    }
-  }
+   int wireLimit(){ return scene ? MAX_PACKET : limit; }
 
-  @RequiredArgsConstructor
-  private static final class Upload {
-    final byte[] bytes;
-    final int totalLevel;
-    final UUID id;
-    final IntConsumer result;
-  }
+   boolean accepts(byte[] packet){
+     return uploads && packet.length<=wireLimit() &&(!expanded(packet) || scene)
+         &&(!hasCamera(packet) || realView);
+   }
+ }
 
-  ReplayRelay(OkHttpClient http, HttpUrl endpoint) {
-    this.http = http.newBuilder().cookieJar(CookieJar.NO_COOKIES).followRedirects(false).followSslRedirects(false)
-        .readTimeout(25, TimeUnit.SECONDS).retryOnConnectionFailure(false).build();
-    this.endpoint = endpoint;
-    archive = new ReplayArchiveClient(this.http, endpoint);
-    loopback = "127.0.0.1".equals(endpoint.host());
-  }
+ @RequiredArgsConstructor
+ private static final class Upload{
+   final byte[] bytes;
+   final int totalLevel;
+   final UUID id;
+   final IntConsumer result;
+ }
 
-  static Request.Builder request(HttpUrl url, int mask) {
-    Request.Builder request = new Request.Builder().url(url).header("Cache-Control", "no-store")
-        .header(ReplayPrecision.HEADER, "1").header(ReplayDetails.HEADER, Integer.toString(mask))
-        .header(RICH, "1").header(ITEMS, "1").header(ReplayNames.HEADER, ReplayNames.WEEK)
-        .header(MAX_PAYLOAD, Integer.toString(ReplayCodec.STANDARD_LIMIT))
-        .header(ReplayCodec.BATTLE_HEADER, Integer.toString(ReplayCodec.LIMIT));
-    // The local JDK relay can close a socket after replying, before OkHttp detects it in its pool.
-    if ("127.0.0.1".equals(url.host())) request.header("Connection", "close");
-    return request;
-  }
+ ReplayRelay(OkHttpClient http,HttpUrl endpoint){
+   this.http=direct(http)
+       .readTimeout(25,TimeUnit.SECONDS).retryOnConnectionFailure(false).build();
+   this.endpoint=endpoint;
+   reads=this.http.newBuilder().retryOnConnectionFailure(true).build();
+   archive=new ReplayArchiveClient(reads,endpoint);
+   loopback="127.0.0.1".equals(endpoint.host());
+ }
 
-  Capabilities capabilities() { return capabilities; }
+ private static final Headers ACCEPTED=Headers.of(
+     "Cache-Control","no-store",
+     ReplayPrecision.HEADER,"1",
+     ReplayPrecision.BARS_HEADER,"1",
+     HEADER,"1",
+     SCENE_HEADER,"1",
+     IMPACTS,"1",
+     RICH,"1",
+     ITEMS,"1",
+     ReplayNames.HEADER,ReplayNames.WEEK,
+     MAX_PAYLOAD,Integer.toString(STANDARD_LIMIT),
+     BATTLE_HEADER,Integer.toString(LIMIT));
 
-  int payloadLimit() {
-    Capabilities known = capabilities;
-    return known == null ? ReplayCodec.LEGACY_RELAY_LIMIT : known.limit;
-  }
+ static Request.Builder request(HttpUrl url,int mask){
+   var request=new Request.Builder().url(url).headers(ACCEPTED)
+       .header(ReplayDetails.HEADER,Integer.toString(mask));
+   if("127.0.0.1".equals(url.host())) request.header("Connection","close");
+   return request;
+ }
 
-  synchronized void poll(long now) {
-    if (!closed && publisher != null) publisher.tick(System.currentTimeMillis());
-    if (closed || listening != null || packets >= MAX_PACKETS || now < retryAt
-        || sources == 0 && !notices && publisher == null && capabilities != null) return;
-    HttpUrl url = endpoint.newBuilder().addQueryParameter("session", session)
-        .addQueryParameter("after", Long.toString(cursor)).build();
-    Request.Builder reader = request(url, sources).header(PVP, "1").header(PK, "1");
-    if (notices) reader.header(HcwNotice.HEADER, "1");
-    else if (publisher != null) reader.header(HcwNotice.HEADER, HcwNotice.OFFER);
-    listening = http.newCall(reader.build());
-    listening.enqueue(new Callback() {
-      @Override public void onFailure(Call call, IOException e) {
-        reportFailure(call, e.getClass().getSimpleName() + ": " + e.getMessage());
-        complete(call, -1, null, true);
-      }
+ private Request.Builder subscription(String id,long after){
+   var url=endpoint.newBuilder().addQueryParameter("session",id)
+       .addQueryParameter("after",Long.toString(after)).build();
+   return request(url,sources).header(PVP,"1").header(PK,"1");
+ }
 
-      @Override public void onResponse(Call call, Response response) {
-        try (Response value = response) {
-          if (!endpoint.equals(value.request().url().newBuilder().query(null).build()))
-            throw new IOException("Unexpected relay redirect");
-          int status = value.code();
-          if (status == 408 || status == 429 || (status >= 500 && status < 600)) {
-            reportFailure(call, "HTTP " + status);
-            complete(call, -1, null, true);
-            return;
-          }
-          String header = value.header(CURSOR);
-          if (header == null || !value.isSuccessful()) {
-            throw new IOException("Unexpected relay response: HTTP " + status
-                + (header == null ? " lacks the replay cursor" : ""));
-          }
-          long next = Long.parseLong(header);
-          if (next < 0) throw new IOException("Invalid relay cursor");
-          ResponseBody body = value.body();
-          byte[] bytes = null;
-          boolean announcement = HcwNotice.TYPE.equalsIgnoreCase(value.header("Content-Type"));
-          if (status == 200) {
-            if (body == null) throw new IOException("Missing replay response body");
-            int limit = announcement ? HcwNotice.LIMIT : new Capabilities(value).limit;
-            bytes = body.byteStream().readNBytes(limit + 1);
-            if (announcement) {
-              HcwNotice notice = HcwNotice.read(bytes, System.currentTimeMillis(), 45);
-              synchronized (ReplayRelay.this) {
-                if (!closed && listening == call && notices && notice != null && events.size() - packets < MAX_BROADCASTS)
-                  events.addLast(new Event(null, null, notice.timestamp, 0, notice.timestamp * 1000L, notice));
-                complete(call, next, null, false);
-              }
-              return;
-            }
-            if (bytes.length == 0 || bytes.length > limit) throw new IOException("Invalid relay payload");
-          } else if (status != 204) {
-            throw new IOException("Unexpected replay response");
-          }
-          synchronized (ReplayRelay.this) {
-            if (!closed && listening == call) {
-              capabilities = new Capabilities(value);
-              if (!notices && publisher != null)
-                publisher.assignment(value.header(HcwNotice.HEADER), System.currentTimeMillis());
-            }
-            String published = value.header("HCW-Published");
-            complete(call, next, bytes, false, published == null ? 0 : Long.parseLong(published));
-          }
-        } catch (IOException | NumberFormatException e) {
-          reportFailure(call, e instanceof NumberFormatException ? "Invalid replay cursor" : e.getMessage());
-          complete(call, -1, null, false);
-        }
-      }
-    });
-  }
+ synchronized void poll(long now){
+   if(!closed && publisher!=null) publisher.tick(System.currentTimeMillis());
+   if(closed || listening!=null || packets>=MAX_PACKETS || pendingBytes>=MAX_PACKETS*LIMIT
+       || now<retryAt
+       || sources==0 && !notices && publisher==null && capabilities!=null) return;
+   var reader=subscription(session,cursor);
+   if(notices) reader.header(HcwNotice.HEADER,"1");
+   else if(publisher!=null) reader.header(HcwNotice.HEADER,HcwNotice.OFFER);
+   Call call=listening=reads.newCall(reader.build());
+   response(call,value ->{
+     receive(call,value);
+     return null;
+   },TemporaryFailure::new).whenComplete((unused,failure) ->{
+     if(failure!=null) failed(call,failure);
+   });
+ }
 
-  private synchronized void reportFailure(Call call, String reason) {
-    if (loopback && !closed && listening == call && !reportedFailure) {
-      LOG.debug("HCW local relay subscription failed: {}", reason);
-      reportedFailure = true;
-    }
-  }
+ private void receive(Call call,Response value) throws IOException{
+   check(endpoint.equals(value.request().url().newBuilder().query(null).build()),"Unexpected relay redirect");
+   int status=value.code();
+   if(temporary(status)) throw new TemporaryFailure(value);
+   String header=value.header(CURSOR);
+   if(header==null || !value.isSuccessful()) throw new IOException("Unexpected relay response: HTTP "+status
+       +(header==null ? " lacks the replay cursor" : ""));
+   long next=Long.parseLong(header);
+   check(next>=0,"Invalid relay cursor");
+   boolean announcement=HcwNotice.TYPE.equalsIgnoreCase(value.header("Content-Type"));
+   var caps=new Capabilities(value);
+   byte[] bytes=null;
+   if(status==200){
+     var body=value.body();
+     check(body!=null,"Missing replay response body");
+     int limit=announcement ? HcwNotice.LIMIT : caps.wireLimit();
+     bytes=read(body,limit);
+     if(!announcement) check(bytes.length>0 && bytes.length<=limit
+         &&(expanded(bytes) ? caps.scene : bytes.length<=caps.limit),"Invalid relay payload");
+   } else check(status==204,"Unexpected replay response");
+   synchronized(this){
+     if(!active(call)) return;
+     removed=value.header("HCW-Removed");
+     if(announcement && bytes!=null){
+       var notice=HcwNotice.read(bytes,System.currentTimeMillis(),45);
+       if(notices && notice!=null && events.size()-packets<MAX_BROADCASTS)
+         events.addLast(new Event(null,null,notice.timestamp,0,notice.timestamp*1000L,notice));
+     } else {
+       capabilities=caps;
+       if(!notices && publisher!=null) publisher.assignment(value.header(HcwNotice.HEADER),System.currentTimeMillis());
+       String published=value.header("HCW-Published");
+       long at=published==null ? 0 : Long.parseLong(published);
+       if(bytes!=null){
+         events.addLast(new Event(bytes,null,0,next,at,null));
+         packets++;
+         pendingBytes+=bytes.length;
+       }
+     }
+     if(loopback && !connected) log.debug("HCW local relay subscription acknowledged");
+     listening=null;
+     connected=true;
+     reportedFailure=false;
+     cursor=next;
+     retryDelay=1500;
+     retryAt=KillCamRuntime.now()+50;
+   }
+ }
 
-  private void complete(Call call, long next, byte[] bytes, boolean temporaryFailure) {
-    complete(call, next, bytes, temporaryFailure, 0);
-  }
+ private boolean active(Call call){ return !closed && listening==call; }
 
-  private synchronized void complete(Call call, long next, byte[] bytes, boolean temporaryFailure, long publishedAt) {
-    if (closed || listening != call) return;
-    listening = null;
-    if (loopback && !connected && next >= 0) LOG.debug("HCW local relay subscription acknowledged");
-    connected = next >= 0;
-    if (connected) {
-      reportedFailure = false;
-      if (bytes != null) {
-        events.addLast(new Event(bytes, null, 0, next, publishedAt));
-        packets++;
-      }
-      cursor = next;
-      retryDelay = 1500;
-      retryAt = KillCamRuntime.now() + 50;
-    } else if (temporaryFailure) {
-      retryAt = KillCamRuntime.now() + TEMPORARY_ERROR_DELAY_MS;
-    } else {
-      retryAt = KillCamRuntime.now() + retryDelay + ThreadLocalRandom.current().nextLong(500);
-      retryDelay = Math.min(60_000, retryDelay * 2);
-    }
-  }
+ private synchronized void failed(Call call,Throwable failure){
+   if(!active(call)) return;
+   if(loopback && !reportedFailure){
+     log.debug("HCW local relay subscription failed: {}",
+         failure instanceof NumberFormatException ? "Invalid replay cursor" : failure.getMessage());
+     reportedFailure=true;
+   }
+   listening=null;
+   connected=false;
+   long next=KillCamRuntime.now()+ThreadLocalRandom.current().nextLong(500);
+   if(failure instanceof TemporaryFailure){
+     retryAt=next+Math.max(MIN_BACKOFF,((TemporaryFailure) failure).minimumDelay);
+   } else {
+     retryAt=next+retryDelay;
+     retryDelay=Math.min(60_000,retryDelay*2);
+   }
+ }
 
-  synchronized void cancelUploads() {
-    uploads.clear();
-    if (sending != null) sending.cancel();
-    sending = null;
-  }
+ synchronized void cancelUploads(){
+   uploads.clear();
+   cancelCheck();
+   if(sending!=null) sending.cancel();
+   sending=null;
+ }
 
-  synchronized boolean publish(byte[] bytes, int totalLevel, UUID id, IntConsumer result) {
-    if (closed || uploads.size() >= MAX_UPLOADS || bytes.length > ReplayCodec.LIMIT) return false;
-    uploads.addLast(new Upload(bytes, totalLevel, id, result));
-    sendNext();
-    return true;
-  }
+ synchronized boolean cancelQueued(IntConsumer receipt){
+   return uploads.removeIf(upload -> upload.result==receipt);
+ }
 
-  private void sendNext() {
-    if (sending != null || uploads.isEmpty()) return;
-    Upload upload = uploads.removeFirst();
-    HttpUrl url = endpoint.newBuilder().addQueryParameter("session", session).build();
-    Request.Builder request = request(url, 7).header(ReplayArchiveClient.HEADER, "1")
-        .header("HCW-Upload-Id", upload.id.toString());
-    if (upload.totalLevel > 0) request.header("HCW-Total-Level", Integer.toString(upload.totalLevel));
-    sending = http.newCall(request.post(RequestBody.create(EVENTS, upload.bytes)).build());
-    sending.enqueue(new Callback() {
-      @Override public void onFailure(Call call, IOException e) {
-        sent(call, 0, upload.result);
-      }
+ synchronized boolean publish(byte[] bytes,int totalLevel,UUID id,IntConsumer result){
+   if(closed || uploads.size()>=MAX_UPLOADS || capabilities==null || !capabilities.accepts(bytes)) return false;
+   uploads.addLast(new Upload(bytes,totalLevel,id,result));
+   sendNext();
+   return true;
+ }
 
-      @Override public void onResponse(Call call, Response response) {
-        try (Response value = response) {
-          sent(call, url.equals(value.request().url()) ? value.code() : 0, upload.result);
-        }
-      }
-    });
-  }
+ private void sendNext(){
+   while(sending==null && !uploads.isEmpty()){
+     var upload=uploads.removeFirst();
+     if(capabilities==null || !capabilities.accepts(upload.bytes))
+       upload.result.accept(0);
+     else dispatch(upload);
+   }
+ }
 
-  private synchronized void sent(Call call, int status, IntConsumer result) {
-    if (!closed && sending == call) {
-      sending = null;
-      sendNext();
-      result.accept(status);
-    }
-  }
+ private void dispatch(Upload upload){
+   var url=endpoint.newBuilder().addQueryParameter("session",session).build();
+   var request=request(url,7).header(ReplayArchiveClient.HEADER,"1")
+       .header("HCW-Upload-Id",upload.id.toString());
+   if(upload.totalLevel>0) request.header("HCW-Total-Level",Integer.toString(upload.totalLevel));
+   Call call=sending=http.newCall(request.post(RequestBody.create(EVENTS,upload.bytes)).build());
+   response(call,value ->{
+     if(!url.equals(value.request().url())) return 0;
+     if(value.code()==400 && expanded(upload.bytes)
+         &&(value.header(SCENE_HEADER)==null || value.header(IMPACTS)==null)
+         && "1".equals(value.header(HEADER))
+         && "invalid_replay".equals(value.header("X-HCW-Upload-Result","invalid_replay"))) return SCENE_ROLLBACK;
+     return value.code();
+   })
+       .whenComplete((status,failure) -> sent(call,failure==null ? status : 0,upload));
+ }
 
-  @Override public synchronized void close() {
-    closed = true;
-    connected = false;
-    cancelUploads();
-    archive.close();
-    resetSubscription();
-  }
+ private synchronized void sent(Call call,int status,Upload upload){
+   if(!closed && sending==call){
+     sending=null;
+     if(status==0 && upload.bytes.length>LIMIT && expanded(upload.bytes))
+       checkSceneSupport();
+     sendNext();
+     upload.result.accept(status);
+   }
+ }
+
+ // An older server can close a large POST before its 413 arrives. Keep the existing feed and cursor.
+ private void checkSceneSupport(){
+   var prior=capabilities;
+   if(checking!=null || prior==null || !prior.scene) return;
+   var query=subscription(UUID.randomUUID().toString(),-1).build();
+   var call=reads.newCall(query);
+   call.timeout().timeout(3,TimeUnit.SECONDS);
+   checking=call;
+   response(call,response ->{
+     if(response.code()!=204 || !query.url().equals(response.request().url())
+         || Long.parseLong(response.header(CURSOR,"-1"))<0) return null;
+     return new Capabilities(response);
+   }).whenComplete((offer,failure) ->{
+     synchronized(ReplayRelay.this){
+       if(checking!=call) return;
+       checking=null;
+       if(!closed && capabilities==prior && offer!=null && offer.realView && offer.uploads) capabilities=offer;
+     }
+   });
+ }
+
+ private void cancelCheck(){
+   if(checking!=null) checking.cancel();
+   checking=null;
+ }
+
+ @Override public synchronized void close(){
+   closed=true;
+   connected=false;
+   cancelUploads();
+   archive.close();
+   resetSubscription();
+ }
 }

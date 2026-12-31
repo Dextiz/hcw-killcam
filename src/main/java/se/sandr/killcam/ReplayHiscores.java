@@ -1,141 +1,88 @@
 package se.sandr.killcam;
 
 import com.google.gson.Gson;
-import java.io.IOException;
 import java.io.Reader;
-import java.util.Arrays;
-import java.util.Comparator;
-import java.util.EnumMap;
-import java.util.HashSet;
-import java.util.Map;
-import java.util.Set;
+import java.util.*;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import javax.inject.Inject;
-import net.runelite.client.hiscore.HiscoreSkill;
-import net.runelite.client.hiscore.HiscoreSkillType;
-import net.runelite.client.hiscore.Skill;
-import okhttp3.Call;
-import okhttp3.Callback;
-import okhttp3.CookieJar;
-import okhttp3.HttpUrl;
-import okhttp3.OkHttpClient;
-import okhttp3.Request;
-import okhttp3.Response;
-import okhttp3.ResponseBody;
+import net.runelite.client.hiscore.*;
+import okhttp3.*;
 
-/** Optional event-time boss ranking. Playback and manual uploads never invoke this service. */
-final class ReplayHiscores {
-  private static final HttpUrl ENDPOINT = HttpUrl.get("https://hcw.sandr.se/api/killcam/hiscores");
-  private static final long MAX_RESPONSE = 128 * 1024;
-  private static final Pattern USERNAME = Pattern.compile("[A-Za-z0-9 _-]{1,12}");
-  private static final Map<String, HiscoreSkill> SKILLS = Arrays.stream(HiscoreSkill.values())
-      .collect(Collectors.toUnmodifiableMap(HiscoreSkill::getName, Function.identity()));
-  private static final Comparator<Skill> SKILL_ORDER =
-      Comparator.comparingInt(Skill::getLevel).thenComparingLong(Skill::getExperience);
-  private static final Comparator<Skill> BOSS_ORDER =
-      Comparator.comparingInt((Skill row) -> -row.getRank()).thenComparingInt(Skill::getLevel);
+final class ReplayHiscores{
+ private static final HttpUrl ENDPOINT=HttpUrl.get("https://hcw.sandr.se/api/killcam/hiscores");
+ private static final long MAX_RESPONSE=128*1024;
+ private static final Map<String,HiscoreSkill>SKILLS=Arrays.stream(HiscoreSkill.values())
+     .collect(Collectors.toUnmodifiableMap(HiscoreSkill::getName,Function.identity()));
+ private final OkHttpClient http;
+ private final Gson gson;
+ private final ReplayNetwork.Scope requests=new ReplayNetwork.Scope();
 
-  private final OkHttpClient http;
-  private final Gson gson;
-  private final Set<Call> requests = new HashSet<>();
+ @Inject
+ ReplayHiscores(OkHttpClient http,Gson gson){
+   this.http=ReplayNetwork.timed(http,6);
+   this.gson=gson;
+ }
 
-  @Inject
-  ReplayHiscores(OkHttpClient http, Gson gson) {
-    this.http = http.newBuilder().cookieJar(CookieJar.NO_COOKIES)
-        .followRedirects(false).followSslRedirects(false).callTimeout(6, TimeUnit.SECONDS).build();
-    this.gson = gson;
-  }
+ synchronized CompletableFuture<ReplayStats>atDeath(String name,boolean sharing){
+   if(!sharing || name==null) return CompletableFuture.completedFuture(null);
+   String player=name.replace('\u00a0',' ').strip();
+   if(!ReplayNames.valid(player)) return CompletableFuture.completedFuture(null);
 
-  synchronized CompletableFuture<ReplayStats> atDeath(String name, boolean sharing) {
-    if (!sharing || name == null) return CompletableFuture.completedFuture(null);
-    String player = name.replace('\u00a0', ' ').strip();
-    if (!USERNAME.matcher(player).matches()) return CompletableFuture.completedFuture(null);
+   Request request=new Request.Builder()
+       .url(ENDPOINT.newBuilder().addQueryParameter("player",player).build())
+       .cacheControl(okhttp3.CacheControl.FORCE_NETWORK)
+       .header("Accept","application/json")
+       .header("User-Agent",KillCamPlugin.NAME+" by SANDR (https://hcw.sandr.se/)").build();
+   return requests.request(http.newCall(request),
+       response -> ReplayNetwork.json(response,MAX_RESPONSE,this::read),Function.identity()).exceptionally(error -> null);
+ }
 
-    Request request = new Request.Builder()
-        .url(ENDPOINT.newBuilder().addQueryParameter("player", player).build())
-        .cacheControl(okhttp3.CacheControl.FORCE_NETWORK)
-        .header("Accept", "application/json")
-        .header("User-Agent", KillCamPlugin.NAME + " by SANDR (https://hcw.sandr.se/)").build();
-    var result = new CompletableFuture<ReplayStats>();
-    Call call = http.newCall(request);
-    requests.add(call);
-    call.enqueue(new Callback() {
-      @Override public void onFailure(Call failed, IOException error) {
-        complete(failed, result, null);
-      }
+ synchronized void cancel(){ requests.cancel(); }
 
-      @Override public void onResponse(Call received, Response response) {
-        ReplayStats stats = null;
-        try (Response value = response) {
-          ResponseBody body = value.body();
-          if (value.isSuccessful() && body != null && body.contentLength() <= MAX_RESPONSE
-              && !body.source().request(MAX_RESPONSE + 1)) stats = read(body.charStream());
-        } catch (IOException | RuntimeException invalidResponse) {
-          // The replay card still displays locally available fields when Hiscores is unavailable.
-        }
-        complete(received, result, stats);
-      }
-    });
-    return result;
-  }
+ private ReplayStats read(Reader json){
+   Rows response=gson.fromJson(json,Rows.class);
+   if(response==null || response.skills==null || response.activities==null) return null;
+   var entries=new EnumMap<HiscoreSkill,Row>(HiscoreSkill.class);
+   for(var row : response.skills){
+     var key=SKILLS.get(row.name);
+     if(key!=null && key.getType()!=HiscoreSkillType.BOSS) entries.put(key,row);
+   }
+   for(var row : response.activities){
+     var key=SKILLS.get(row.name);
+     if(key!=null && key.getType()==HiscoreSkillType.BOSS && row.score>0 && row.score<=Integer.MAX_VALUE)
+       entries.put(key,row);
+   }
 
-  synchronized void cancel() {
-    for (Call call : requests) call.cancel();
-    requests.clear();
-  }
+   Row highest=EMPTY,best=EMPTY;
+   HiscoreSkill skill=null,boss=null;
+   for(var key : entries.keySet()){
+     var row=entries.get(key);
+     if(key.getType()==HiscoreSkillType.SKILL && row.level>0
+         &&(row.level>highest.level || row.level==highest.level && row.xp>highest.xp)){
+       skill=key;
+       highest=row;
+     }
+     if(key.getType()==HiscoreSkillType.BOSS && row.rank>0
+         &&(row.score>best.score || row.score==best.score && row.rank<best.rank)){
+       boss=key;
+       best=row;
+     }
+   }
+   return new ReplayStats(entries.getOrDefault(HiscoreSkill.OVERALL,EMPTY).level,highest.level,
+       skill,boss,(int) best.score,best.rank);
+ }
 
-  private void complete(Call call, CompletableFuture<ReplayStats> result, ReplayStats stats) {
-    synchronized (this) {
-      if (!requests.remove(call)) stats = null;
-    }
-    result.complete(stats);
-  }
+ private static final Row EMPTY=new Row();
 
-  private ReplayStats read(Reader json) {
-    Rows response = gson.fromJson(json, Rows.class);
-    if (response == null || response.skills == null || response.activities == null) return null;
-    Map<HiscoreSkill, Skill> entries = new EnumMap<>(HiscoreSkill.class);
-    for (Row row : response.skills) {
-      HiscoreSkill skill = SKILLS.get(row.name);
-      if (skill != null && skill.getType() != HiscoreSkillType.BOSS)
-        entries.put(skill, new Skill(row.rank, row.level, row.xp));
-    }
-    for (Row row : response.activities) {
-      HiscoreSkill boss = SKILLS.get(row.name);
-      if (boss != null && boss.getType() == HiscoreSkillType.BOSS && row.score > 0 && row.score <= Integer.MAX_VALUE)
-        entries.put(boss, new Skill(row.rank, (int) row.score, -1));
-    }
-    Skill overall = entries.get(HiscoreSkill.OVERALL);
-    HiscoreSkill highest = null, bestBoss = null;
-    Skill top = null, boss = null;
-    for (var entry : entries.entrySet()) {
-      Skill row = entry.getValue();
-      if (row.getLevel() <= 0) continue;
-      if (entry.getKey().getType() == HiscoreSkillType.SKILL && (top == null || SKILL_ORDER.compare(row, top) > 0)) {
-        highest = entry.getKey();
-        top = row;
-      }
-      if (entry.getKey().getType() == HiscoreSkillType.BOSS && row.getRank() > 0
-          && (boss == null || BOSS_ORDER.compare(row, boss) > 0)) {
-        bestBoss = entry.getKey();
-        boss = row;
-      }
-    }
-    return new ReplayStats(overall == null ? 0 : overall.getLevel(), top == null ? 0 : top.getLevel(),
-        highest, bestBoss, boss == null ? 0 : boss.getLevel(), boss == null ? 0 : boss.getRank());
-  }
+ private static final class Rows{
+   Row[] skills,activities;
+ }
 
-  private static final class Rows {
-    Row[] skills, activities;
-  }
-
-  private static final class Row {
-    String name;
-    int rank, level;
-    long xp, score;
-  }
+ private static final class Row{
+   String name;
+   int rank,level;
+   long xp,score;
+ }
 }

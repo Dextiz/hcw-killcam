@@ -1,122 +1,89 @@
 package se.sandr.killcam;
 
-import java.util.Arrays;
-import java.util.List;
-import lombok.AllArgsConstructor;
-import net.runelite.api.ColorTextureOverride;
-import net.runelite.api.PlayerComposition;
+import java.util.*;
+import net.runelite.api.*;
 import net.runelite.api.kit.KitType;
 
-/** Local-only description of the assets to resolve on RuneLite's client thread. */
-final class CacheRequest {
-  int revision;
-  TerrainMap[] maps;
-  Look[] looks;
-  Pose[] poses;
-  int[] hitsplats;
-  int[][] overhead_sprites;
-  Effect[] effects;
-  List<ReplayLoot.Drop> loot = List.of();
-  Prop[] props = new Prop[0];
+final class CacheRequest{
+ static final class TerrainMap{
+   int x,y;
+   int[][] tiles;
+   List<ReplayArena.Prop>landmarks=List.of();
 
-  @AllArgsConstructor
-  static final class Prop {
-    final int mesh, object, type, sequence, frame;
+   int chunkAt(int worldX,int worldY){
+     int i=(worldX>>3)-(x>>3)+2,j=(worldY>>3)-(y>>3)+2;
+     return ReplayInstance.index(i,j,5);
+   }
+ }
 
-    Prop(int mesh, int object, int type) { this(mesh, object, type, -1, 0); }
-  }
+ @lombok.EqualsAndHashCode(callSuper=false)
+ static final class Look extends KillCamRuntime.Copyable<Look>{
+   int gender,morph;
+   int[] slots,colors;
+   short[][] dyes,textures;
 
-  static final class TerrainMap {
-    int x, y;
-    int[][] tiles;
-    List<ReplayArena.Prop> landmarks = List.of();
-  }
+   static Look from(PlayerComposition composition){
+     var l=new Look();
+     l.gender=composition.getGender();
+     l.morph=composition.getTransformedNpcId();
+     l.slots=composition.getEquipmentIds().clone();
+     l.colors=composition.getColors().clone();
+     l.dyes=new short[l.slots.length][];
+     l.textures=new short[l.slots.length][];
+     l.overrides(composition.getColorTextureOverrides(),true);
+     return l;
+   }
 
-  static final class Effect {
-    int id, spot, elapsed;
-    int frame = -1;
-  }
+   boolean matches(PlayerComposition current){
+     return gender==current.getGender() && morph==current.getTransformedNpcId()
+         && Arrays.equals(slots,current.getEquipmentIds()) && Arrays.equals(colors,current.getColors())
+         && overrides(current.getColorTextureOverrides(),false);
+   }
 
-  static final class Pose {
-    int id, look, npc, seq, frame, elapsed, confirmed, gait, gait_elapsed;
-    int movement = -1, movementFrame;
-    boolean hold, observed, action;
-    int cycles = 1;
-  }
+   private boolean overrides(ColorTextureOverride[] overrides,boolean capture){
+     for(int i=0; i<slots.length; i++){
+       var override=overrides==null || i>=overrides.length ? null : overrides[i];
+       short[] dye=override==null ? null : override.getColorToReplaceWith();
+       if(!capture && !Arrays.equals(dyes[i],dye)) return false;
+       short[] texture=override==null ? null : override.getTextureToReplaceWith();
+       if(capture){
+         if(dye!=null) dyes[i]=dye.clone();
+         if(texture!=null) textures[i]=texture.clone();
+       } else if(!Arrays.equals(textures[i],texture)) return false;
+     }
+     return true;
+   }
 
-  static final class Look {
-    int gender, morph;
-    int[] slots, colors;
-    short[][] dyes, textures;
+   Look withHandItems(int left,int right){
+     Look shield=item(this,KitType.SHIELD.getIndex(),left);
+     return item(shield,KitType.WEAPON.getIndex(),right);
+   }
 
-    static Look from(PlayerComposition composition) {
-      Look l = new Look();
-      l.gender = composition.getGender();
-      l.morph = composition.getTransformedNpcId();
-      l.slots = composition.getEquipmentIds().clone();
-      l.colors = composition.getColors().clone();
-      l.dyes = new short[l.slots.length][];
-      l.textures = new short[l.slots.length][];
-      ColorTextureOverride[] overrides = composition.getColorTextureOverrides();
-      if (overrides != null)
-        for (int i = 0; i < Math.min(l.slots.length, overrides.length); i++)
-          if (overrides[i] != null) {
-            short[] dyes = overrides[i].getColorToReplaceWith();
-            short[] textures = overrides[i].getTextureToReplaceWith();
-            l.dyes[i] = dyes == null ? null : dyes.clone();
-            l.textures[i] = textures == null ? null : textures.clone();
-          }
-      return l;
-    }
+   Look equipped(int[] gear){
+     if(morph>=0 || gear==null || gear.length!=ReplayItems.WORN.length*2) return this;
+     Look look=this;
+     for(int i=0; i<ReplayItems.WORN.length; i++){
+       int slot=ReplayItems.WORN[i],id=gear[i*2];
+       if(slot>KitType.BOOTS.getIndex() || slot>=slots.length || id>65535-PlayerComposition.ITEM_OFFSET) continue;
+       if(id>0) look=item(look,slot,id);
+       else if(id==0 && slots[slot]>=PlayerComposition.ITEM_OFFSET) look=item(look,slot,-2);
+     }
+     return look;
+   }
 
-    boolean sameAs(Look other) {
-      return gender == other.gender && morph == other.morph
-          && Arrays.equals(slots, other.slots) && Arrays.equals(colors, other.colors)
-          && Arrays.deepEquals(dyes, other.dyes) && Arrays.deepEquals(textures, other.textures);
-    }
-
-    // Compare with the live composition in place. Copy only when something has changed.
-    boolean matches(PlayerComposition current) {
-      if (gender != current.getGender() || morph != current.getTransformedNpcId()
-          || !Arrays.equals(slots, current.getEquipmentIds()) || !Arrays.equals(colors, current.getColors()))
-        return false;
-      ColorTextureOverride[] overrides = current.getColorTextureOverrides();
-      for (int i = 0; i < slots.length; i++) {
-        var override = overrides == null || i >= overrides.length ? null : overrides[i];
-        if (!Arrays.equals(dyes[i], override == null ? null : override.getColorToReplaceWith())
-            || !Arrays.equals(textures[i], override == null ? null : override.getTextureToReplaceWith())) return false;
-      }
-      return true;
-    }
-
-    Look withHandItems(int left, int right) {
-      int shield = KitType.SHIELD.getIndex(), weapon = KitType.WEAPON.getIndex();
-      int shieldValue = handEquipment(left), weaponValue = handEquipment(right);
-      boolean replaceShield = shield < slots.length && shieldValue >= 0 && slots[shield] != shieldValue;
-      boolean replaceWeapon = weapon < slots.length && weaponValue >= 0 && slots[weapon] != weaponValue;
-      if (!replaceShield && !replaceWeapon) return this;
-      Look look = new Look();
-      look.gender = gender;
-      look.morph = morph;
-      look.colors = colors;
-      look.slots = slots.clone();
-      look.dyes = dyes.clone();
-      look.textures = textures.clone();
-      if (replaceShield) look.replaceHand(shield, shieldValue);
-      if (replaceWeapon) look.replaceHand(weapon, weaponValue);
-      return look;
-    }
-
-    private static int handEquipment(int itemId) {
-      // Animation exposes item IDs. The cache's empty-slot override is exposed as -512.
-      if (itemId == -1) return -1;
-      return itemId < 0 ? 0 : PlayerComposition.ITEM_OFFSET + itemId;
-    }
-
-    private void replaceHand(int slot, int encodedItem) {
-      slots[slot] = encodedItem;
-      dyes[slot] = null;
-      textures[slot] = null;
-    }
-  }
+   private Look item(Look look,int slot,int item){
+     int value=item<0 ? 0 : PlayerComposition.ITEM_OFFSET+item;
+     if(item==-1 || value<0 || slot>=slots.length || slots[slot]==value) return look;
+     if(look==this){
+       look=copy();
+       look.slots=slots.clone();
+       look.dyes=dyes.clone();
+       look.textures=textures.clone();
+     }
+     look.slots[slot]=value;
+     look.dyes[slot]=null;
+     look.textures[slot]=null;
+     return look;
+   }
+ }
 }

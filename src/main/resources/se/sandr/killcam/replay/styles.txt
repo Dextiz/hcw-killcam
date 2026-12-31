@@ -1,0 +1,44 @@
+Chop
+Hack
+Smash
+Block
+Slash
+Stab
+Lunge
+Pound
+Pummel
+Spike
+Punch
+Kick
+Swipe
+Focus
+Bash
+Accurate
+Rapid
+Longrange
+Jab
+Reap
+Impale
+Long fuse
+Medium fuse
+Short fuse
+Flick
+Lash
+Deflect
+Scorch
+Flare
+Blaze
+Spell
+Poke
+Shove
+Stomp
+Crush
+Puncture
+Flail
+Stake
+Fend
+Slice
+Parry
+Hit
+Smack
+Long range

@@ -14,7 +14,6 @@ import okio.Buffer;
 import org.junit.Test;
 import static org.junit.Assert.*;
 
-/** No network. Await callback completion before advancing the client tick clock. */
 public class HcwNoticePublisherTest {
   private static final String GRANT = HcwNotice.LEASE + "3".repeat(32);
   private static final String LINE = "Example(975) was killed in Varlamore.";

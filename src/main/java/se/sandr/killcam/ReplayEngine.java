@@ -1,1354 +1,1490 @@
 package se.sandr.killcam;
 
-import static se.sandr.killcam.KillCamRuntime.now;
-import static se.sandr.killcam.RecentDeaths.RETENTION_MS;
-
-import java.io.IOException;
-import java.io.UncheckedIOException;
+import static se.sandr.killcam.ReplayUpload.*;
+import static java.lang.Math.*;
+import static java.util.concurrent.TimeUnit.*;
+import static se.sandr.killcam.CaptureQueue.Kind.*;
+import static se.sandr.killcam.KillCamRuntime.*;
+import static se.sandr.killcam.RecentDeaths.*;
+import static se.sandr.killcam.RecentDeaths.Delivery.*;
+import static se.sandr.killcam.ReplayDetails.HCW;
+import static se.sandr.killcam.ReplayPair.*;
+import static se.sandr.killcam.ReplayPlayback.*;
+import static se.sandr.killcam.ReplayRaster.*;
+import java.io.*;
 import java.lang.ref.SoftReference;
-import java.nio.ByteBuffer;
-import java.util.ArrayDeque;
-import java.util.ArrayList;
-import java.util.Deque;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ScheduledThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.LongSupplier;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+import java.util.function.*;
 import lombok.RequiredArgsConstructor;
-import net.runelite.api.Model;
 import net.runelite.api.events.ChatMessage;
-import okhttp3.HttpUrl;
-import okhttp3.OkHttpClient;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import okhttp3.*;
+import lombok.extern.slf4j.Slf4j;
+import se.sandr.killcam.CaptureQueue.Kind;
 import se.sandr.killcam.FavoriteReplays.Entry;
-import se.sandr.killcam.KillCamConfig.Display;
-import se.sandr.killcam.RecentDeaths.Death;
-import se.sandr.killcam.RecentDeaths.Delivery;
-
-/** Owns capture, playback and rendering on a single JVM worker thread. */
-final class ReplayEngine implements AutoCloseable {
-  private static final Logger LOG = LoggerFactory.getLogger(ReplayEngine.class);
-  private static final int MAX_PENDING = 64;
-  private static final long QUEUE_RETENTION_MS = TimeUnit.HOURS.toMillis(3);
-  private static final int MAX_PK_RECORDINGS = 8;
-  private static final long MIB = 1024L * 1024;
-  private static final long ASSET_BUDGET = 32 * MIB;
-  private static final long QUEUED_ASSET_BUDGET = 2 * MIB;
-  private static final long TERRAIN_BUDGET = 24 * MIB;
-  private static final long MEMORY_RETRY_MS = 5000;
-  static final String LOW_MEMORY_NOTICE = "RuneLite is low on memory. Try playing this replay again shortly.";
-  private enum AssetAdmission { LOAD, RETRY, SKIP }
-  private enum TaskKind { GENERAL, CAPTURE, DEATH, BOUNDARY }
-  private final ScheduledThreadPoolExecutor worker = new ScheduledThreadPoolExecutor(1, task -> {
-    Thread t = new Thread(task, "hcw-kill-cam");
-    t.setDaemon(true);
-    return t;
-  });
-  private final AtomicInteger tasks = new AtomicInteger();
-  private final ReplayRecorder recorder = new ReplayRecorder();
-  private final List<ReplayRecorder> pkRecorders = new ArrayList<>();
-  // Reserve the frame buffers before optional models. The JVM can reclaim them independently
-  // even when a mesh is being decoded and both threads still have the scene on their stack.
-  private volatile SoftReference<ReplayRaster> raster;
-  private final RecentDeaths recent = new RecentDeaths();
-  private final Deque<PendingReplay> pending = new ArrayDeque<>();
-  // Only the worker touches a matcher's contents. Replacing it also invalidates pending audience checks.
-  private volatile ReplayAnnouncements<Death> announcements = new ReplayAnnouncements<>();
-  private final Listener listener;
-  private final boolean reportSize;
-  private final LongSupplier clock;
-  private volatile long memoryRetryAt = Long.MIN_VALUE;
-  private long lastObservation = Long.MIN_VALUE; // Only accessed on the client thread.
-  private volatile ReplayRelay relay;
-  private volatile FavoriteReplays favorites;
-  private volatile String localPlayerName;
-  private volatile SavedShare activeShare;
-  private volatile boolean automaticEnabled;
-  private volatile Display display = Display.CAMERA;
-  private volatile boolean automaticPaused;
-  private volatile boolean sending;
-  private volatile long modeVersion;
-  private volatile long sessionVersion, clearedSession;
-  private volatile int clientRevision = -1;
-  private PendingReplay preparingReplay, manualPending, retryPending;
-  private volatile long autoVersion;
-  private volatile boolean closed;
-  private volatile ReplayScene scene;
-  private ReplayPlayback playback;
-  private int sceneId;
-  private long preparing, sceneExpiresAt, nextExpirySweep;
-  private boolean dirty;
-  private boolean automaticScene;
-  private ReplayDemo nextDemo = ReplayDemo.first();
-
-  @RequiredArgsConstructor
-  private static final class PendingReplay {
-    final ReplayClip directClip;
-    final Death entry;
-    final long expiresAt;
-    final boolean manual;
-    int attempts;
-  }
-
-  final ReplayInbox inbox = new ReplayInbox();
-  private volatile int sources = ReplayDetails.HCW;
-  private volatile boolean regularWorld, notices;
-  private boolean worldKnown;
-
-  synchronized void regularWorld(boolean regular) {
-    if (worldKnown && regularWorld == regular) return;
-    worldKnown = true;
-    regularWorld = regular;
-    announcements = new ReplayAnnouncements<>();
-    updateNoticeRole();
-  }
-
-  private void updateNoticeRole() {
-    if (relay == null) return;
-    relay.notices(regularWorld && notices);
-    relay.contributing(worldKnown && !regularWorld && clientRevision > 0 && sending);
-  }
-
-  synchronized void forwardAnnouncement(ChatMessage event) {
-    if (closed || !sending || !worldKnown || regularWorld || clientRevision <= 0 || relay == null) return;
-    relay.forwardAnnouncement(event);
-  }
-
-  synchronized void notices(boolean enabled) {
-    if (notices == enabled) return;
-    notices = enabled;
-    // Keep native HCW announcements and the replay cursor/queue intact when only the extra feed changes.
-    if (regularWorld) announcements = new ReplayAnnouncements<>();
-    if (relay != null) relay.notices(regularWorld && enabled);
-  }
-
-  void filters(int kinds,int minimum) {
-    sources = kinds;
-    inbox.configure(kinds,minimum);
-    ReplayRelay r = relay;
-    if (r != null) r.sources(kinds);
-    prunePending();
-  }
-
-  void audience(java.util.Set<String> players) {
-    if (inbox.audience(players)) prunePending();
-  }
-
-  void display(Display mode) {
-    display = mode;
-    inbox.icons(mode == Display.CAMERA);
-    setAutomaticEnabled(mode == Display.POPUP);
-  }
-
-  private void prunePending() {
-    submit(() -> {
-      pending.removeIf(p -> p.entry != null && !allowed(p.entry));
-      if (retryPending != null && retryPending.entry != null && !allowed(retryPending.entry)) retryPending = null;
-      if (automaticScene && preparingReplay != null && preparingReplay.entry != null && !allowed(preparingReplay.entry)) end();
-    });
-  }
-
-  private boolean allowed(Death entry) { return inbox.allowed(entry.kind,entry.filterTotal,entry.player); }
-  // Disk retention is independent of announcement matching, autoplay and icon deduplication.
-  private void cacheIncoming(Death entry) {
-    if (!entry.fromRelay || entry.cacheQueued || !allowed(entry)) return;
-    entry.cacheQueued = true;
-    listener.received(entry);
-  }
-
-  private void notifyReady(Death entry) {
-    // A broadcast can fill in a missing total and make the replay eligible here.
-    cacheIncoming(entry);
-    if (!inbox.offer(entry)) return;
-    // Popup playback owns its alert until the first frame succeeds. Manual play is silent.
-    Display mode = display;
-    if (!automaticEnabled && (mode == Display.CAMERA || mode == Display.SOUND))
-      listener.death();
-    link(entry);
-  }
-
-  private void link(Death entry) {
-    if (entry.chatLinked) return;
-    entry.chatLinked = true;
-    listener.newDeath(entry);
-  }
-
-  interface Listener {
-    default void received(Death entry) {}
-    default void newDeath(Death entry) {}
-    default void announcement(HcwNotice notice) {}
-    void loadAssets(Assets assets, CacheRequest request, ReplayClip clip);
-    void open(int id, ReplayClip replay, boolean cached);
-    /** Consume the frame before returning. The renderer reuses its buffer. */
-    void frame(byte[] frame);
-    default void frame(ReplayRaster source) { frame(source.packedFrame()); }
-    void end();
-    void death();
-    void notice(String message);
-    default void deliveryChanged(Death entry) {}
-    default void ownDeathSaved(Entry entry) {}
-    default CompletableFuture<ReplayStats> atDeath(String name) {
-      return CompletableFuture.completedFuture(null);
-    }
-
-    default CompletableFuture<Boolean> acceptsDeath(DeathBroadcast.Death death) {
-      return CompletableFuture.completedFuture(true);
-    }
-  }
-
-  ReplayEngine(Listener listener) {
-    this(listener, false);
-  }
-
-  ReplayEngine(Listener listener, boolean reportSize) {
-    this(listener, reportSize, KillCamRuntime::now);
-  }
-
-  ReplayEngine(Listener listener, boolean reportSize, LongSupplier clock) {
-    this.listener = listener;
-    this.reportSize = reportSize;
-    this.clock = clock;
-    worker.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
-    worker.execute(this::pump);
-  }
-
-  synchronized void setRelayMode(OkHttpClient http, HttpUrl endpoint, boolean send, FavoriteReplays store) {
-    if (closed) return;
-    ReplayRelay previous = relay;
-    relay = null;
-    if (previous != null) previous.close();
-    activeShare = null;
-    localPlayerName = null;
-    favorites = store;
-    sending = send;
-    try {
-      worker.execute(() -> {
-        recorder.reset();
-        pkRecorders.clear();
-        pending.clear();
-        manualPending = retryPending = null;
-        if (scene != null && automaticScene) end();
-        for (Death entry : recent.visibleDeaths(now())) {
-          entry.upload = null;
-          if (entry.delivery == Delivery.SENDING) setDelivery(entry, Delivery.PRIVATE);
-        }
-        announcements.clear();
-        inbox.clear();
-      });
-    } catch (RejectedExecutionException stopped) {
-      return;
-    }
-    modeVersion++;
-    if (endpoint != null) {
-      relay = new ReplayRelay(http, endpoint);
-      relay.sources(sources);
-      updateNoticeRole();
-    }
-  }
-
-  void setAutomaticPaused(boolean paused) { automaticPaused = paused; }
-
-  synchronized void setAutomaticEnabled(boolean enabled) {
-    if (closed || automaticEnabled == enabled) return;
-    autoVersion++;
-    automaticEnabled = enabled;
-    if (!enabled) {
-      worker.execute(() -> {
-        pending.clear();
-        retryPending = null;
-        if (scene != null && automaticScene && playback == null) end();
-      });
-    }
-  }
-
-  private boolean viewerOnly() { return !sending && relay != null && !closed; }
-
-  String uploadMode() {
-    if (viewerOnly()) return "Viewer only";
-    return automaticSharing() ? "Sharing on" : "Local only";
-  }
-
-  ReplayArchiveClient archive() {
-    ReplayRelay transport = relay;
-    return transport == null || closed ? null : transport.archive;
-  }
-
-  long session() { return sessionVersion; }
-
-  synchronized void setClientRevision(int revision) {
-    clientRevision = revision;
-    if (revision == 0) localPlayerName = null;
-    updateNoticeRole();
-  }
-
-  // This name is used locally to restrict the Share action to the recorded character.
-  void localPlayerName(String name) {
-    localPlayerName = favorites == null || name == null ? null : RecentDeaths.playerKey(name);
-  }
-
-  boolean automaticSharing() { return sending && relay != null && !closed; }
-
-  boolean hasRecentDeaths() { return !closed && clearedSession == sessionVersion && recent.available(); }
-
-  List<Death> visibleDeaths() {
-    if (clearedSession != sessionVersion) return List.of();
-    var entries = recent.visibleDeaths(now());
-    entries.removeIf(entry -> entry.fromRelay && !allowed(entry));
-    return entries;
-  }
-
-  Death findDeath(String player, long announcedAt, int revision) {
-    Death entry = clearedSession == sessionVersion ? recent.find(player, announcedAt, revision, now()) : null;
-    return entry != null && (!entry.fromRelay || allowed(entry)) ? entry : null;
-  }
-
-  void playRecentDeath(UUID id) {
-    submit(() -> {
-      var entry = recent.get(id, now());
-      if (entry == null) inbox.dismiss(id);
-      else if (!entry.fromRelay || allowed(entry)) playAgain(entry);
-    });
-  }
-
-  void playHistoryDeath(Death death, int revision) {
-    submit(() -> {
-      if (death.visible && death.expiresAt > now() && (!death.fromRelay || allowed(death))) playAgain(death, revision);
-    });
-  }
-
-  void playFavorite(FavoriteReplays favorites, Entry entry, int revision) {
-    submit(() -> {
-      if (!canPlay()) return;
-      try {
-        ReplayClip clip = favorites.open(entry);
-        clip.playedId = entry.id;
-        clip.revision = revision;
-        prioritize(clip, now() + RETENTION_MS);
-      } catch (IOException e) {
-        LOG.debug("Could not open the saved HCW replay", e);
-        listener.notice("HC Kill Cam could not open this saved replay.");
-      }
-    });
-  }
-
-  void playLatestDeath(String player, int revision) {
-    submit(() -> {
-      Death death = recent.latest(player, revision, now());
-      if (death == null) openDemo(ReplayDemo.first(), revision);
-      else playAgain(death);
-    });
-  }
-
-  void playDemo(ReplayDemo requested, int revision) {
-    submit(() -> {
-      ReplayDemo selected = requested == null ? nextDemo : requested;
-      if (openDemo(selected, revision)) nextDemo = selected.next();
-    });
-  }
-
-  void playBattle(int revision) {
-    if (reportSize) submit(() -> openDemo(null, revision));
-  }
-
-  // The dev-only battle fixture is outside the public demo rotation.
-  private boolean openDemo(ReplayDemo demo, int revision) {
-    if (!canPlay()) return false;
-    try {
-      ReplayClip clip = demo == null ? ReplayDemo.load("battle", revision) : demo.load(revision);
-      prioritize(clip, now() + RETENTION_MS);
-      return true;
-    } catch (IOException e) {
-      LOG.debug("Could not read the bundled {} replay", demo == null ? "battle" : demo, e);
-      listener.notice(demo == null ? "HC Kill Cam could not load the local battle test."
-          : "HC Kill Cam could not load the demo.");
-      return false;
-    }
-  }
-
-  private void playAgain(Death death) {
-    if (death != null) playAgain(death, death.revision);
-  }
-
-  private void playAgain(Death death, int revision) {
-    if (!canPlay()) return;
-    try {
-      ReplayClip clip = ReplayCodec.decode(death.data);
-      clip.playedId = death.id;
-      clip.playedFingerprint = java.util.Arrays.hashCode(death.data);
-      clip.broadcastOpponent = death.broadcastOpponent;
-      clip.fromRelay = death.fromRelay;
-      clip.stats = death.stats;
-      clip.revision = revision;
-      prioritize(clip, Math.min(death.expiresAt, now() + RETENTION_MS));
-    } catch (IOException e) {
-      LOG.debug("Could not replay the selected HCW replay", e);
-    }
-  }
-
-  private boolean canPlay() {
-    if (lowOnMemory()) {
-      listener.notice(LOW_MEMORY_NOTICE);
-      return false;
-    }
-    return true;
-  }
-
-  private void prioritize(ReplayClip clip, long expiresAt) {
-    if (!canPlay()) return;
-    if (scene != null) end();
-    manualPending = new PendingReplay(clip, null, expiresAt, true);
-  }
-
-  boolean observe(long now, KillCamRuntime.Sample sample) {
-    return observe(now, sample, null);
-  }
-
-  boolean lowOnMemory() { return clock.getAsLong() < memoryRetryAt; }
-
-  void allocationFailed() { memoryRetryAt = clock.getAsLong() + MEMORY_RETRY_MS; }
-
-  // Keep the rolling timeline at roughly game-tick resolution under pressure.
-  boolean captureDue(long now, boolean event) {
-    return event || !lowOnMemory() || lastObservation == Long.MIN_VALUE
-        || now < lastObservation || now - lastObservation >= 500;
-  }
-
-  boolean observe(long now, KillCamRuntime.Sample sample, String pkVictim) {
-    long version = modeVersion;
-    boolean marker = sample.death || sample.test || pkVictim != null || sample.fallenOpponent != null;
-    if (!captureDue(now, marker || sample.crowdShot != null || sample.state.hit != null || sample.state.shot != null)) return false;
-    boolean accepted = submit(() -> {
-      if (version != modeVersion) return;
-      for (ReplayRecorder pk : pkRecorders) pk.sample(now, sample);
-      if (pkVictim != null && (sending || (viewerOnly() && favorites != null))
-          && pkRecorders.size() < MAX_PK_RECORDINGS
-          && pkRecorders.stream().noneMatch(pk -> pk.recordingPkOf(pkVictim))) {
-        ReplayRecorder pk = recorder.forkForPk(now, sample, pkVictim);
-        if (pk != null) {
-          pkRecorders.add(pk);
-          if (automaticSharing()) pk.requestRanking(listener::atDeath);
-        }
-      }
-      boolean marked = recorder.sample(now, sample);
-      if (marked && reportSize && sample.death && sample.ordinaryDev()) localDeathStarted();
-      if (sample.test && reportSize) {
-        listener.notice(marked ? "HC Kill Cam test marked. Keep fighting for 4 seconds."
-            : "HC Kill Cam test unavailable. Let the current recording finish.");
-      }
-      finish(now, version);
-    }, marker ? TaskKind.DEATH : TaskKind.CAPTURE);
-    if (accepted) lastObservation = now;
-    return accepted;
-  }
-
-  void pulse(long now) {
-    long version = modeVersion;
-    submit(() -> finish(now, version), TaskKind.CAPTURE);
-  }
-
-  boolean confirm(long now, long death) {
-    long version = modeVersion;
-    return submit(() -> {
-      if (version != modeVersion) return;
-      recorder.confirm(now, death);
-      if (automaticSharing()) recorder.requestRanking(listener::atDeath);
-      finish(now, version);
-    }, TaskKind.DEATH);
-  }
-
-  private void localDeathStarted() {
-    LOG.info("Local dev death marked");
-    listener.notice("HC Kill Cam is recording your death locally. Saving in 4 seconds.");
-  }
-
-  void localDeath(long now, int world, String name) {
-    if (!reportSize) return;
-    long version = modeVersion;
-    submit(() -> {
-      if (version == modeVersion && recorder.localDeath(now, world, name)) localDeathStarted();
-    }, TaskKind.DEATH);
-  }
-
-  void leave(long now) { leave(now, false); }
-
-  void leave(long now, boolean loading) {
-    long version = modeVersion;
-    submit(() -> {
-      if (version != modeVersion) return;
-      if (loading && reportSize) recorder.loading(now);
-      else recorder.leave(now);
-      for (ReplayRecorder pk : pkRecorders) pk.leave(now);
-      finish(now, version);
-    }, TaskKind.BOUNDARY);
-  }
-
-  synchronized void clear() {
-    if (closed) return;
-    worldKnown = false;
-    updateNoticeRole();
-    long version = ++sessionVersion;
-    activeShare = null;
-    localPlayerName = null;
-    if (relay != null) {
-      relay.resetSubscription();
-      relay.cancelUploads();
-    }
-    lastObservation = Long.MIN_VALUE;
-    // Logout must run even when ordinary work admission is saturated.
-    worker.execute(() -> {
-      recorder.reset();
-      pkRecorders.clear();
-      recent.clear();
-      inbox.clear();
-      pending.clear();
-      manualPending = retryPending = null;
-      announcements.clear();
-      end();
-      clearedSession = version;
-    });
-  }
-
-  synchronized void clearAnnouncements() {
-    if (closed) return;
-    worldKnown = false;
-    updateNoticeRole();
-    if (relay != null) relay.resetSubscription();
-    worker.execute(announcements::clear);
-  }
-
-  void onBroadcast(ChatMessage event) {
-    onBroadcast(event, null);
-  }
-
-  void onBroadcast(ChatMessage event, String localPlayer) {
-    String line = DeathBroadcast.announcement(event);
-    if (line != null) onBroadcast(DeathBroadcast.parse(line), event.getTimestamp(), localPlayer);
-  }
-
-  void onBroadcast(DeathBroadcast.Death death, int timestamp, String localPlayer) {
-    ReplayRelay transport = relay;
-    // RuneLite can deliver the announcement while a map is loading. Keep its arrival
-    // order in the relay queue until tick() sees the client revision again.
-    if (death == null || transport == null) return;
-    long now = now();
-    boolean ownDeath = localPlayer != null
-        && RecentDeaths.playerKey(localPlayer).equals(RecentDeaths.playerKey(death.player));
-    long version = modeVersion;
-    transport.announce(death, timestamp);
-    if (ownDeath && death.killer != null) submit(() -> {
-      if (version == modeVersion) recorder.nameKiller(now, death.player, death.killer);
-    });
-  }
-
-  void control(int id, char op, int a, int b) {
-    submit(() -> {
-      if (scene == null || id != sceneId || playback == null) return;
-      if (op == 'x') {
-        end();
-      } else {
-        playback.control(op, a, b, scene, now());
-        dirty = true;
-      }
-    }, op == 'x' ? TaskKind.BOUNDARY : TaskKind.GENERAL);
-  }
-
-  private boolean submit(Runnable task) {
-    return submit(task, TaskKind.GENERAL);
-  }
-
-  private boolean submit(Runnable task, TaskKind kind) {
-    long session = sessionVersion;
-    if (closed) return false;
-    // Reserve room for a death and its confirmation behind queued render work.
-    // A scene exit and a viewer close must retain FIFO order even when that reserve is full.
-    boolean counted = kind != TaskKind.BOUNDARY;
-    if (counted && tasks.incrementAndGet() > (kind == TaskKind.DEATH ? 264 : 256)) {
-      tasks.decrementAndGet();
-      return false;
-    }
-    try {
-      worker.execute(() -> {
-        try {
-          if (!closed && session == sessionVersion && session == clearedSession) task.run();
-        } catch (OutOfMemoryError exhausted) {
-          if (kind != TaskKind.GENERAL) {
-            recorder.reset();
-            pkRecorders.clear();
-          }
-          releaseAfterExhaustion();
-        } catch (RuntimeException e) {
-          LOG.warn("Could not process HCW replay event", e);
-        } finally {
-          if (counted) tasks.decrementAndGet();
-        }
-      });
-      return true;
-    } catch (RejectedExecutionException closedWorker) {
-      if (counted) tasks.decrementAndGet();
-      return false;
-    }
-  }
-
-  private void finish(long now, long version) {
-    if (version != modeVersion) return;
-    ReplayClip clip = recorder.finish(now);
-    if (clip != null) finishClip(clip, now, version);
-    var pendingPk = pkRecorders.iterator();
-    while (pendingPk.hasNext()) {
-      ReplayRecorder recorder = pendingPk.next();
-      ReplayClip pk = recorder.finish(now);
-      if (pk != null) finishClip(pk, now, version);
-      if (!recorder.recordingEvent()) pendingPk.remove();
-    }
-  }
-
-  private void finishClip(ReplayClip clip, long now, long version) {
-    long expiresAt = now + RETENTION_MS;
-    Death entry = null;
-    FavoriteReplays store = favorites;
-    boolean local = reportSize && clip.devDeath && clip.test && clip.normalWorld;
-    boolean save = store != null && (local || clip.isOwnDeath() || (viewerOnly() && clip.isOwnRecording()));
-    try {
-      byte[] data = ReplayCodec.encodePrivate(clip);
-      entry = new Death(UUID.randomUUID(), clip, data, System.currentTimeMillis(), expiresAt, true, save);
-      if (save && !local && automaticSharing() && version == modeVersion) entry.delivery = Delivery.SENDING;
-      if (reportSize || clip.unconfirmed || ReplayCodec.eligibleForRelay(clip)) recent.remember(entry);
-      LOG.debug("HCW replay captured in {} event bytes", data.length);
-      if (clip.localMotion && !clip.arena.frames.isEmpty()) {
-        long floor = clip.arena.frames.stream().filter(frame -> !frame.snapshot.floor.isEmpty()).count();
-        long tornadoes = clip.arena.frames.stream().filter(frame -> !frame.snapshot.tornadoes.isEmpty()).count();
-        long impacts = clip.arena.frames.stream().filter(frame -> !frame.snapshot.impacts.isEmpty()).count();
-        long objects = clip.arena.frames.stream().filter(frame -> !frame.snapshot.props.isEmpty()).count();
-        LOG.info("Local arena replay: floor={}, tornado={}, impact={}, object={} snapshots",
-            floor, tornadoes, impacts, objects);
-      }
-      if (reportSize) listener.notice(String.format(Locale.ROOT,
-          "HC Kill Cam replay: %,d bytes (%.2f kB).", data.length, data.length / 1000.0));
-    } catch (IOException e) {
-      // Playback still works for a scene that is too large for the compact history.
-      LOG.debug("HCW replay could not be cached", e);
-      if (reportSize) listener.notice("HC Kill Cam could not measure this replay: " + e.getMessage());
-    }
-    if (clip.unconfirmed) {
-      if (entry != null) listener.notice("Hardcore loss unconfirmed. Replay kept locally only.");
-      return;
-    }
-    if (save) {
-      try {
-        if (entry == null) throw new IOException("Replay too large for local storage");
-        listener.ownDeathSaved(store.save(entry));
-        if (local) {
-          LOG.info("Local dev death saved ({} bytes)", entry.data.length);
-          listener.notice("HC Kill Cam saved your death in Local Deaths.");
-        }
-      } catch (IOException | UncheckedIOException e) {
-        LOG.debug("Could not save own HCW replay", e);
-        listener.notice(entry == null ? "HC Kill Cam could not save this replay."
-            : "HC Kill Cam could not save this replay permanently. Try the star in Death replays.");
-      }
-    }
-    // Local retention is independent of permission to upload and of the relay response.
-    if (!local) publish(clip, entry, version);
-    if (entry != null) {
-      notifyReady(entry);
-      if (allowed(entry)) enqueue(entry, now);
-    }
-    else if (automaticEnabled && !automaticPaused && !lowOnMemory() && scene == null && pending.isEmpty())
-      pending.addLast(new PendingReplay(clip, null, expiresAt, false));
-  }
-
-  boolean canShare(Entry entry) {
-    return activeShare == null && currentOwner(entry);
-  }
-
-  private boolean currentOwner(Entry entry) {
-    if (!entry.shareable() || closed || favorites == null || relay == null
-        || sessionVersion != clearedSession || clientRevision <= 0
-        || !RecentDeaths.playerKey(entry.ownerName).equals(localPlayerName)) return false;
-    Death live = recent.get(entry.id, now());
-    return live == null || live.delivery == Delivery.PRIVATE || live.delivery == Delivery.FAILED;
-  }
-
-  boolean sharing(UUID id) {
-    SavedShare share = activeShare;
-    return share != null && share.entry.id.equals(id);
-  }
-
-  synchronized SavedShare offerShare(Entry entry) {
-    return canShare(entry) ? new SavedShare(entry) : null;
-  }
-
-  // Created before the modal dialog opens. Consent cannot cross a mode switch or logout.
-  final class SavedShare {
-    private final Entry entry;
-    private final FavoriteReplays store = favorites;
-    final boolean sharingEnabled = sending;
-    private final long version = modeVersion, session = sessionVersion;
-    private boolean answered;
-    private ReplayUpload upload;
-
-    private SavedShare(Entry entry) { this.entry = entry; }
-
-    private boolean valid() {
-      return version == modeVersion && session == sessionVersion && currentOwner(entry);
-    }
-
-    void answer(boolean accepted) {
-      synchronized (ReplayEngine.this) {
-        if (answered) return;
-        answered = true;
-        if (!accepted || activeShare != null || !valid()) return;
-        activeShare = this;
-        if (submit(this::prepare)) return;
-        activeShare = null;
-      }
-      listener.notice("HC Kill Cam is busy. Please try Share again.");
-    }
-
-    private void prepare() {
-      boolean started = false;
-      try {
-        ReplayRelay transport = relay;
-        if (transport == null || !valid() || !canPlay()) return;
-        ReplayClip clip;
-        try {
-          clip = store.openForSharing(entry);
-        } catch (IOException | UncheckedIOException e) {
-          LOG.debug("Could not read the selected HCW replay", e);
-          listener.notice("Could not open this saved replay. Nothing was uploaded.");
-          return;
-        }
-        // An older recording may include a bank estimate from a different sharing mode.
-        if (!sharingEnabled || entry.pk) clip.bank = null;
-        upload = ReplayUpload.prepare(clip, version, session, transport.capabilities(), entry.id);
-        if (!valid()) return;
-        startUpload(upload, null);
-        started = true;
-      } catch (IOException e) {
-        LOG.debug("Could not prepare the selected HCW replay", e);
-        completeSavedShare(this, false);
-      } finally {
-        if (!started) release();
-      }
-    }
-
-    private void release() {
-      synchronized (ReplayEngine.this) {
-        if (activeShare == this) activeShare = null;
-      }
-    }
-  }
-
-  private void finishSavedShare(ReplayUpload upload, boolean accepted) {
-    SavedShare share = activeShare;
-    if (share != null && share.upload == upload) completeSavedShare(share, accepted);
-  }
-
-  private void completeSavedShare(SavedShare share, boolean accepted) {
-    if (share != activeShare) return;
-    Delivery status = accepted ? Delivery.SENT : Delivery.FAILED;
-    Death recentEntry = recent.get(share.entry.id, now());
-    if (recentEntry != null) recentEntry.delivery = status;
-    try {
-      Entry saved = share.store.updateOwnDelivery(share.entry, status);
-      if (saved != null) {
-        listener.ownDeathSaved(saved);
-        if (!accepted) listener.notice(UPLOAD_FAILED);
-      }
-    } catch (IOException | UncheckedIOException e) {
-      LOG.debug("Could not persist viewer upload status", e);
-      listener.notice(accepted ? "Shared, but the saved replay status could not be updated."
-          : "Upload failed. Your saved replay is still local.");
-    } finally {
-      share.release();
-    }
-  }
-
-  private void publish(ReplayClip clip, Death entry, long version) {
-    ReplayRelay transport = relay;
-    long session = clearedSession;
-    if (closed || version != modeVersion || transport == null || !sending || session != sessionVersion
-        || !ReplayCodec.eligibleForRelay(clip)) return;
-    try {
-      ReplayUpload upload = ReplayUpload.prepare(clip, version, session, transport.capabilities(),
-          entry == null ? UUID.randomUUID() : entry.id);
-      if (entry != null) entry.upload = upload;
-      startUpload(upload, entry);
-    } catch (IOException e) {
-      if (entry != null) setDelivery(entry, Delivery.FAILED);
-      LOG.debug("HCW replay could not be encoded for sharing", e);
-    }
-  }
-
-  private static final String UPLOAD_FAILED =
-      "HC Kill Cam upload failed. Your replay is saved locally. Open Death replays and select Try again.";
-
-  private void setDelivery(Death entry, Delivery state) {
-    if (entry.delivery == state) return;
-    entry.delivery = state;
-    FavoriteReplays store = favorites;
-    if (entry.ownTotal < 0 || store == null) {
-      listener.deliveryChanged(entry);
-      return;
-    }
-    try {
-      Entry saved = store.updateDelivery(entry);
-      if (saved != null) {
-        listener.ownDeathSaved(saved);
-        if (state == Delivery.FAILED) listener.notice(UPLOAD_FAILED);
-      }
-    } catch (IOException | UncheckedIOException e) {
-      LOG.debug("Could not update saved replay status", e);
-      listener.notice("HC Kill Cam could not update the upload status on this device.");
-    }
-  }
-
-  private boolean current(ReplayUpload upload) {
-    SavedShare share = activeShare;
-    return upload != null && !closed && relay != null && upload.mode == modeVersion
-        && upload.session == sessionVersion && sessionVersion == clearedSession
-        && (sending || share != null && share.upload == upload);
-  }
-
-  boolean canRetry(Death entry) {
-    return sending && entry.delivery == Delivery.FAILED && current(entry.upload)
-        && entry.expiresAt > now();
-  }
-
-  void retry(UUID id) {
-    submit(() -> {
-      Death entry = recent.get(id, now());
-      if (entry != null && canRetry(entry)) startUpload(entry.upload, entry);
-    });
-  }
-
-  private void startUpload(ReplayUpload upload, Death entry) {
-    upload.begin(clock.getAsLong());
-    if (entry != null) setDelivery(entry, Delivery.SENDING);
-    advanceUpload(upload, entry);
-  }
-
-  private void advanceUpload(ReplayUpload upload, Death entry) {
-    ReplayRelay transport = relay;
-    if (transport == null || !current(upload)) return;
-    applyUpload(upload, entry, upload.next(transport.capabilities(), clock.getAsLong()));
-  }
-
-  private void applyUpload(ReplayUpload upload, Death entry, ReplayUpload.Action action) {
-    if (!current(upload) || entry != null && entry.upload != upload) return;
-    switch (action) {
-      case WAIT:
-        worker.schedule(() -> advanceUpload(upload, entry), ReplayUpload.POLL_MS, TimeUnit.MILLISECONDS);
-        break;
-      case RETRY_LATER:
-        worker.schedule(() -> send(upload, entry), ReplayUpload.RETRY_MS, TimeUnit.MILLISECONDS);
-        break;
-      case SEND:
-        send(upload, entry);
-        break;
-      case SENT:
-      case FAILED:
-      case REJECTED:
-        if (entry == null) finishSavedShare(upload, action == ReplayUpload.Action.SENT);
-        else {
-          if (action != ReplayUpload.Action.FAILED) entry.upload = null;
-          setDelivery(entry, action == ReplayUpload.Action.SENT
-              ? Delivery.SENT : Delivery.FAILED);
-        }
-        break;
-    }
-  }
-
-  // Serialize the final permission check and POST with mode changes and logout.
-  private synchronized void send(ReplayUpload upload, Death entry) {
-    if (!current(upload) || entry != null && (entry.upload != upload || entry.expiresAt <= now())) return;
-    if (!upload.publish(relay, status -> {
-      try {
-        worker.execute(() -> {
-          if (current(upload) && (entry == null || entry.upload == upload))
-            applyUpload(upload, entry, upload.response(status));
-        });
-      } catch (RejectedExecutionException stopped) {
-        // Shutdown revoked this session.
-      }
-    })) {
-      if (entry != null) setDelivery(entry, Delivery.FAILED);
-      else finishSavedShare(upload, false);
-    }
-  }
-
-  private void receive(ReplayRelay.Event event) {
-    var matcher = announcements;
-    if (event.notice != null) {
-      // Never pass network notices through local status loss or PK capture. An HCW
-      // viewer uses only their own game client's broadcast for automatic playback.
-      if (!regularWorld || !notices) return;
-      DeathBroadcast.Death death = DeathBroadcast.parse(event.notice.text);
-      if (death == null || !death.player.equals(event.notice.victim)) return;
-      listener.announcement(event.notice);
-      showVerified(matcher, matcher.announce(death, event.messageTime, event.time));
-      return;
-    }
-    if (event.death != null) {
-      if (!regularWorld) showVerified(matcher, matcher.announce(event.death, event.messageTime, event.time));
-      return;
-    }
-    try {
-      ReplayClip clip = ReplayCodec.decode(event.data);
-      if ((clientRevision >= 0 && clip.revision != clientRevision) || !ReplayCodec.validRelayPayload(clip)) return;
-      clip.fromRelay = true;
-      UUID id = event.archiveId > 0 ? new UUID(0, event.archiveId) : UUID.randomUUID();
-      Death entry = new Death(id, clip, event.data,
-          event.receivedAt, event.time + RETENTION_MS, false);
-      entry.estimatedTime = event.estimated;
-      if ((sources & entry.kind) == 0) return;
-      if (entry.kind != ReplayDetails.HCW) {
-        checkAudience(entry);
-        return;
-      }
-      cacheIncoming(entry);
-      if (!entry.pk || regularWorld) recent.remember(entry);
-      if (regularWorld) checkAudience(entry);
-      if (!regularWorld || notices)
-        showVerified(matcher, matcher.receive(entry.displayName, entry.pk ? clip.name : null, event.time, entry));
-    } catch (IOException e) {
-      LOG.debug("Discarded invalid HCW relay replay", e);
-    }
-  }
-
-  // On regular worlds an unverified HCW replay gets only a chat link, never an alert.
-  private void checkAudience(Death entry) {
-    long version = modeVersion, session = clearedSession, automatic = autoVersion;
-    boolean linkOnly = entry.kind == ReplayDetails.HCW;
-    listener.acceptsDeath(new DeathBroadcast.Death(entry.displayName, null, Integer.toString(entry.filterTotal)))
-        .thenAccept(pass -> {
-          if (pass) submit(() -> {
-            if (version != modeVersion || session != sessionVersion || (linkOnly && !regularWorld) || !allowed(entry)) return;
-            entry.visible = true;
-            if (linkOnly) {
-              link(entry);
-              return;
-            }
-            recent.remember(entry);
-            notifyReady(entry);
-            if (automatic == autoVersion) enqueue(entry, entry.expiresAt - RETENTION_MS);
-          });
-        });
-  }
-
-  private void showVerified(ReplayAnnouncements<Death> matcher,
-                            ReplayAnnouncements.Match<Death> match) {
-    if (match == null || matcher != announcements) return;
-    Death entry = match.replay;
-    if (!entry.pk) entry.broadcastOpponent = ReplayNames.player(match.death.killer);
-    if (entry.pk && !regularWorld) recent.remember(entry);
-    long version = modeVersion, session = clearedSession, automatic = autoVersion;
-    DeathBroadcast.Death recorded = entry.filterTotal > 0
-        ? new DeathBroadcast.Death(match.death.player, match.death.killer, Integer.toString(entry.filterTotal))
-        : match.death;
-    listener.acceptsDeath(recorded).whenComplete((passes, failure) -> {
-      if (failure != null || !Boolean.TRUE.equals(passes)) return;
-      submit(() -> {
-        if (version != modeVersion || session != sessionVersion || matcher != announcements) return;
-        if (entry.filterTotal == 0) entry.filterTotal = match.death.totalLevel;
-        if (!allowed(entry)) return;
-        entry.visible = true;
-        notifyReady(entry);
-        if (automatic == autoVersion) enqueue(entry, entry.expiresAt - RETENTION_MS);
-      });
-    });
-  }
-
-  private void enqueue(Death entry, long queuedSince) {
-    if (!automaticEnabled) return;
-    if (pending.size() >= MAX_PENDING) pending.removeFirst();
-    pending.addLast(new PendingReplay(null, entry, queuedSince + QUEUE_RETENTION_MS, false));
-  }
-
-  private final ReplayPacer pacer = new ReplayPacer();
-
-  private void pump() {
-    long start = System.nanoTime();
-    try {
-      tick();
-    } finally {
-      if (!closed) {
-        long delay = pacer.delay(start, System.nanoTime(), playback != null && playback.playing);
-        try {
-          worker.schedule(this::pump, delay, TimeUnit.NANOSECONDS);
-        } catch (RejectedExecutionException stopped) {
-          if (!closed) throw stopped;
-        }
-      }
-    }
-  }
-
-  private void tick() {
-    if (closed || sessionVersion != clearedSession) return;
-    try {
-      long now = now();
-      ReplayRelay transport = relay;
-      if (transport != null && clientRevision != 0) transport.poll(now);
-      if (now >= nextExpirySweep) {
-        recent.expire(now);
-        inbox.expire(now);
-        nextExpirySweep = now + 1000;
-      }
-      if (scene != null && raster.get() == null) {
-        releaseAfterExhaustion();
-        return;
-      }
-      if (lowOnMemory()) {
-        if (scene != null) {
-          retainPreparingReplay();
-          end();
-          listener.notice(LOW_MEMORY_NOTICE);
-        }
-        return;
-      }
-      ReplayRelay.Event event = transport == null || clientRevision == 0 ? null : transport.nextEvent();
-      if (event != null) receive(event);
-      else announcements.expire(now);
-      if (scene != null && sceneExpiresAt <= now) end();
-      pending.removeIf(replay -> replay.expiresAt <= now);
-      if (manualPending != null && manualPending.expiresAt <= now) manualPending = null;
-      if (retryPending != null && retryPending.expiresAt <= now) retryPending = null;
-      PendingReplay ready = manualPending;
-      if (ready == null && automaticEnabled && !automaticPaused)
-        ready = retryPending != null ? retryPending : pending.peekFirst();
-      if (playback != null && playback.finished && ready != null) end();
-      if (scene == null && ready != null) {
-        if (ready.manual) manualPending = null;
-        else if (ready == retryPending) retryPending = null;
-        else pending.removeFirst();
-        preparingReplay = ready;
-        ReplayClip clip;
-        try {
-          clip = ready.entry == null ? ready.directClip : ReplayCodec.decode(ready.entry.data);
-          if (ready.entry != null) {
-            clip.stats = ready.entry.stats;
-            clip.broadcastOpponent = ready.entry.broadcastOpponent;
-            clip.fromRelay = ready.entry.fromRelay;
-          }
-        } catch (IOException invalid) {
-          preparingReplay = null;
-          LOG.debug("Could not open queued HCW replay", invalid);
-          return;
-        }
-        ReplayScene next = new ReplayScene(clip);
-        ReplayRaster buffers = new ReplayRaster();
-        raster = new SoftReference<>(buffers);
-        scene = next;
-        sceneExpiresAt = ready.expiresAt;
-        automaticScene = !ready.manual;
-        sceneId++;
-        preparing = now;
-        listener.loadAssets(new Assets(next), next.assets(), next.clip);
-      }
-      if (scene == null) return;
-      if (playback == null && now - preparing > 25000) startPlaying(now);
-      if (playback == null) return;
-      boolean wasPlaying = playback.playing;
-      playback.advance(now);
-      if (playback.expired(now)) {
-        LOG.debug("Replay closed after reaching {} ms", playback.duration);
-        end();
-      } else if (wasPlaying || dirty) {
-        dirty = false;
-        ReplayRaster buffers = raster.get();
-        if (buffers == null) {
-          releaseAfterExhaustion();
-          return;
-        }
-        scene.renderPixels(buffers, sceneId, playback.time(now), playback);
-        listener.frame(buffers);
-        if (preparingReplay != null) {
-          var opened = preparingReplay.entry;
-          UUID played = opened == null ? scene.clip.playedId : opened.id;
-          inbox.played(played,scene.clip);
-          if (played != null) {
-            pending.removeIf(p -> p.entry != null && played.equals(p.entry.id));
-            if (retryPending != null && retryPending.entry != null && played.equals(retryPending.entry.id))
-              retryPending = null;
-          }
-          preparingReplay = null;
-          if (automaticScene && automaticEnabled && (!scene.clip.test || reportSize)) listener.death();
-        }
-      }
-    } catch (OutOfMemoryError exhausted) {
-      releaseAfterExhaustion();
-    } catch (RuntimeException e) {
-      LOG.warn("Could not display HCW replay", e);
-      end();
-    }
-  }
-
-  private synchronized void startPlaying(long now) {
-    if (playback != null) return;
-    if (closed || sessionVersion != clearedSession || (automaticScene && !automaticEnabled)) {
-      end();
-      return;
-    }
-    if (raster.get() == null) {
-      releaseAfterExhaustion();
-      return;
-    }
-    boolean low = lowOnMemory();
-    if (low || !scene.hasPlayerModel()) {
-      if (low) retainPreparingReplay();
-      String message = low
-          ? LOW_MEMORY_NOTICE : "The player model is unavailable. Try playing this replay again shortly.";
-      end();
-      listener.notice(message);
-      return;
-    }
-    scene.prepareFlights();
-    boolean cached = scene.cached();
-    LOG.debug("Viewer opened: cache_3d={}, meshes={}, textures={}, maps={}, sprites={}, hitsplat_styles={}, projectile_poses={}",
-        cached, scene.meshes.size(), scene.textures.size(), scene.ground.length, scene.sprites.size(),
-        scene.hitsplats.size(), scene.meshes.keySet().stream().filter(key -> key < 0).count());
-    playback = new ReplayPlayback(scene.clip, now);
-    dirty = true;
-    scene.clip.stats = ReplayStats.forClip(scene.clip);
-    listener.open(sceneId, scene.clip, cached);
-  }
-
-  private void retainPreparingReplay() {
-    if (preparingReplay == null || ++preparingReplay.attempts > 2) return;
-    // An oversized local replay may only have its in-memory clip. The same retry cap applies.
-    if (preparingReplay.manual) manualPending = preparingReplay;
-    else if (automaticEnabled) retryPending = preparingReplay;
-  }
-
-  private void end() {
-    preparingReplay = null;
-    playback = null;
-    scene = null;
-    if (raster != null) raster.clear();
-    raster = null;
-    listener.end();
-  }
-
-  private void releaseAfterExhaustion() {
-    allocationFailed();
-    retainPreparingReplay();
-    end();
-    listener.notice(LOW_MEMORY_NOTICE);
-  }
-
-  @Override public synchronized void close() {
-    closed = true;
-    activeShare = null;
-    localPlayerName = null;
-    if (relay != null) relay.close();
-    recent.close();
-    worker.shutdownNow();
-  }
-
-  final class Assets {
-    private final ReplayScene target;
-    private final ReplayMesh.FaceCache faces = new ReplayMesh.FaceCache();
-    // Animation frames normally share the same packed length. Recycle only fully consumed
-    // buffers from this scene and keep at most 512 KiB outside the in-flight queue.
-    private final ByteBuffer[] spareModels = new ByteBuffer[4];
-    private int nextSpare;
-    private long assetBytes, queuedBytes;
-    private final SoftReference<ReplayRaster> buffers = raster;
-    private long assetLimit = ASSET_BUDGET;
-    private int queuedAssets;
-
-    Assets(ReplayScene target) { this.target = target; }
-
-    boolean active() { return !closed && scene == target && buffers.get() != null; }
-
-    boolean canLoad() { return active() && !lowOnMemory(); }
-
-    // Terrain warms first. Leave room for actor poses and projectiles on dense maps.
-    void loadingTerrain(boolean loading) {
-      assetLimit = loading ? TERRAIN_BUDGET : ASSET_BUDGET;
-    }
-
-    void exhausted() {
-      if (scene != target) return;
-      allocationFailed();
-      buffers.clear();
-    }
-
-    private boolean accept(Runnable task) {
-      if (!active()) return true;
-      return submit(() -> {
-        if (active()) task.run();
-      });
-    }
-
-    private synchronized AssetAdmission reserve(long bytes) {
-      if (!canLoad()) return AssetAdmission.SKIP;
-      if (bytes > assetLimit - assetBytes) {
-        // Pending models may still release part of their reservation when duplicate faces are shared.
-        return queuedAssets == 0 ? AssetAdmission.SKIP : AssetAdmission.RETRY;
-      }
-      // A single large model may pass when idle. Otherwise let the worker drain first.
-      if (queuedAssets > 0 && bytes > QUEUED_ASSET_BUDGET - queuedBytes) return AssetAdmission.RETRY;
-      queuedBytes += bytes;
-      assetBytes += bytes;
-      queuedAssets++;
-      return AssetAdmission.LOAD;
-    }
-
-    private boolean submitReserved(long bytes, Runnable task) {
-      if (accept(() -> {
-        try {
-          task.run();
-        } finally {
-          settle(bytes, 0);
-        }
-      })) return true;
-      settle(bytes, bytes);
-      return false;
-    }
-
-    private synchronized void settle(long bytes, long refunded) {
-      queuedBytes -= bytes;
-      assetBytes -= refunded;
-      queuedAssets--;
-    }
-
-    private synchronized void refund(long bytes) { assetBytes -= bytes; }
-
-    private boolean asset(long bytes, Runnable task) {
-      AssetAdmission admission = reserve(bytes);
-      return admission == AssetAdmission.LOAD ? submitReserved(bytes, task) : admission == AssetAdmission.SKIP;
-    }
-
-    boolean ready() { return ready(ReplayRaster.DEFAULT_BRIGHTNESS); }
-
-    boolean ready(double brightness) {
-      return ready(brightness, Map.of(), new ReplayLootView.Item[0]);
-    }
-
-    boolean ready(double brightness, Map<Integer, ReplayMenu.Npc> options,
-        ReplayLootView.Item[] loot) {
-      return accept(() -> {
-        target.npcOptions = options;
-        for (int i = 0; i < loot.length; i++) {
-          if (loot[i] == null) {
-            ReplayLoot.Drop d = target.clip.loot.drops.get(i);
-            loot[i] = new ReplayLootView.Item(d, null, d.id);
-          }
-        }
-        target.loot = loot;
-        target.brightness = brightness;
-        startPlaying(now());
-      });
-    }
-
-    boolean land(ReplayLand.Terrain map) {
-      long bytes = 576L * map.heights.length + 96L * map.props.size();
-      return asset(bytes, () -> target.ground[map.index] = new ReplayGround(map, target.clip.location(map.index)));
-    }
-
-    boolean style(ReplaySprites.Style style) {
-      return accept(() -> target.hitsplats.put(style.id, style));
-    }
-
-    boolean sprite(int id, int width, int height, int x, int y, int advance, int[] pixels) {
-      if (!active()) return true;
-      return asset(96L + pixels.length * 4L, () -> target.sprites.put(id,
-          new ReplayDecoration.Sprite(width, height, x, y, advance, pixels)));
-    }
-
-    boolean texture(int id, int side, int[] pixels) {
-      return texture(id, side, pixels, 0, 0);
-    }
-
-    boolean texture(int id, int side, int[] pixels, int direction, int speed) {
-      return asset(ReplayMesh.Texture.estimatedBytes(side),
-          () -> target.textures.put(id, new ReplayMesh.Texture(side, pixels, direction, speed)));
-    }
-
-    private synchronized ByteBuffer modelBuffer(int size) {
-      for (int i = 0; i < spareModels.length; i++) {
-        ByteBuffer buffer = spareModels[i];
-        if (buffer != null && buffer.capacity() == size) {
-          spareModels[i] = null;
-          return buffer.clear();
-        }
-      }
-      return ByteBuffer.allocate(size);
-    }
-
-    private synchronized void recycleModel(ByteBuffer buffer) {
-      if (buffer.capacity() > 128 * 1024) return;
-      spareModels[nextSpare] = buffer;
-      nextSpare = (nextSpare + 1) % spareModels.length;
-    }
-
-    boolean model(int id, Model model) {
-      return model(id, model, 128, 128, 0);
-    }
-
-    boolean model(int id, Model model, int scaleXZ, int scaleY, int rotationDegrees) {
-      if (!active() || model == null) return true;
-      int n = model.getVerticesCount(), f = model.getFaceCount();
-      if (n < 0 || f < 0 || n > 65536 || f > 100000) return true;
-      short[] tex = model.getFaceTextures();
-      int textured = 0;
-      if (tex != null) {
-        for (int i = 0; i < f; i++) if (tex[i] != -1) textured++;
-      }
-      long estimated = ReplayMesh.estimatedBytes(n, f, textured);
-      AssetAdmission admission = reserve(estimated);
-      if (admission != AssetAdmission.LOAD) return admission == AssetAdmission.SKIP;
-      // Exact packed size avoids resizing the buffer and copying it again on the game thread.
-      ByteBuffer payload = modelBuffer(8 + n * 12 + f * 28 + textured * 12);
-      payload.putInt(n);
-      payload.putInt(f);
-      float[] x = model.getVerticesX(), y = model.getVerticesY(), z = model.getVerticesZ();
-      float factorXZ = scaleXZ / 128f, factorY = scaleY / 128f;
-      double radians = Math.toRadians(rotationDegrees);
-      float sin = (float) Math.sin(radians), cos = (float) Math.cos(radians);
-      for (int i = 0; i < n; i++) {
-        payload.putFloat((x[i] * cos + z[i] * sin) * factorXZ);
-        payload.putFloat(y[i] * factorY);
-        payload.putFloat((z[i] * cos - x[i] * sin) * factorXZ);
-      }
-      int[] a = model.getFaceIndices1(), b = model.getFaceIndices2(), c = model.getFaceIndices3();
-      int[] p = model.getFaceColors1(), q = model.getFaceColors2(), r = model.getFaceColors3();
-      byte[] alpha = model.getFaceTransparencies(), mapping = model.getTextureFaces();
-      byte[] priorities = model.getFaceRenderPriorities();
-      int[] ta = model.getTexIndices1(), tb = model.getTexIndices2(), tc = model.getTexIndices3();
-      for (int i = 0; i < f; i++) {
-        payload.putInt(a[i]);
-        payload.putInt(b[i]);
-        payload.putInt(c[i]);
-        payload.putInt(p[i]);
-        payload.putInt(q[i]);
-        payload.putInt(r[i]);
-        int material = tex == null || tex[i] == -1 ? 0 : (tex[i] & 65535) + 1;
-        int priority = priorities == null || i >= priorities.length ? 0 : Math.min(11, priorities[i] & 255);
-        payload.putInt((alpha == null ? 0 : alpha[i] & 255) | (material << 8) | (priority << 25));
-        if (material == 0) continue;
-        int t = mapping == null || mapping[i] == -1 ? -1 : mapping[i] & 255;
-        boolean mapped = t >= 0 && ta != null && tb != null && tc != null
-            && t < ta.length && t < tb.length && t < tc.length;
-        payload.putInt(mapped ? ta[t] : a[i]);
-        payload.putInt(mapped ? tb[t] : b[i]);
-        payload.putInt(mapped ? tc[t] : c[i]);
-      }
-      payload.flip();
-      return submitReserved(estimated, () -> {
-        ReplayMesh mesh = new ReplayMesh(payload, faces);
-        recycleModel(payload);
-        target.meshes.put(id, mesh);
-        refund(mesh.sharedFaceBytes());
-      });
-    }
-  }
+import se.sandr.killcam.KillCamConfig.*;
+
+@Slf4j
+final class ReplayEngine implements AutoCloseable{
+ private static final int MAX_PENDING=64;
+ private static final long QUEUE_RETENTION_MS=HOURS.toMillis(3);
+ private static final int MAX_PK_RECORDINGS=8;
+ private static final long ASSET_BUDGET=32L<<20,MEMORY_RETRY_MS=5000;
+ static final String LOW_MEMORY_NOTICE="RuneLite is low on memory. Try playing this replay again shortly.";
+ static ThreadFactory daemon(String name){
+   return action ->{
+     var thread=new Thread(action,name);
+     thread.setDaemon(true);
+     return thread;
+   };
+ }
+
+ private final ScheduledThreadPoolExecutor worker=new ScheduledThreadPoolExecutor(1,daemon("hcw-kill-cam")){
+   @Override protected void terminated(){ releaseScene(); }
+ };
+ private final Semaphore tasks=new Semaphore(256),finalizations=new Semaphore(32);
+ private final CaptureQueue capture=new CaptureQueue();
+ private final Object gate=new Object();
+ private final ThreadPoolExecutor ranker=new ThreadPoolExecutor(1,1,0,MILLISECONDS,
+     new ArrayBlockingQueue<>(16),daemon("hcw-kill-cam-ranking"));
+ private volatile Epoch epoch=new Epoch(0,0,null,null,false);
+ private Epoch recording;
+ private final ReplayRecorder recorder=new ReplayRecorder();
+ private final List<ReplayRecorder>opponents=new ArrayList<>();
+ private volatile RasterBuffers raster;
+ private final RecentDeaths recent=new RecentDeaths();
+ private final List<Screening>pending=new ArrayList<>(MAX_PENDING+2);
+ private volatile ReplayAnnouncements<Death>announcements=new ReplayAnnouncements<>();
+ private final Listener listener;
+ private volatile long resumeAt=Long.MIN_VALUE;
+ private long sampledAt=Long.MIN_VALUE;
+ private volatile String ownerKey;
+ private volatile long ownerVersion;
+ private volatile Epoch.Transmission sharingJob;
+ private volatile boolean autoplay;
+ private volatile Display display=Display.CAMERA;
+ private volatile Epoch active=epoch;
+ private volatile int clientRevision=-1;
+ private Screening showing;
+ private volatile long query,autoVersion;
+ private volatile boolean closed;
+ private volatile ReplayScene scene;
+ private volatile ReplayPair pair;
+ private Death primary;
+ private final AtomicReference<ArchiveLookup>searchJob=new AtomicReference<>();
+ private long spare;
+ private ReplayPlayback playback;
+ private volatile int sceneId;
+ private long sweepAt;
+ private boolean dirty;
+ volatile IntPredicate smoothing;
+ private IntPredicate displayedFilter;
+
+ @RequiredArgsConstructor
+ private final class Screening{
+   final ReplayClip direct;
+   final Death entry;
+   final long expiresAt;
+   final boolean manual;
+   int attempts;
+   long started;
+   boolean shown,search;
+
+   boolean priority(){ return manual || attempts>0; }
+   boolean enabled(){ return manual || autoplay; }
+   boolean excluded(){ return !manual && entry!=null && !allowed(entry); }
+   boolean removed(){ return entry!=null && inbox.removed(entry.id); }
+
+   void open(long now) throws IOException{
+     started=now;
+     search=manual;
+     var clip=direct!=null ? direct : entry.playback();
+     scene=new ReplayScene(clip);
+     raster=new RasterBuffers(clip.pov,listener.replayWidth()>=0);
+     sceneId++;
+     primary=!clip.localOnly() && clip.kind==HCW ? entry : null;
+     spare=0;
+     load(scene,ASSET_BUDGET);
+   }
+
+   void firstFrame(){
+     played(scene.clip.playedId,scene.clip);
+     shown=true;
+     if(!manual && autoplay && !scene.clip.test) listener.death();
+     findPerspective();
+   }
+
+   void retry(){ if(!shown && enabled() && ++attempts<=2) pending.add(0,this); }
+ }
+
+ final ReplayInbox inbox=new ReplayInbox();
+ private volatile int sources=HCW;
+ private volatile boolean regularWorld,notices;
+ private boolean worldKnown;
+
+ synchronized void regularWorld(boolean regular){
+   if(worldKnown && regularWorld==regular) return;
+   worldKnown=true;
+   regularWorld=regular;
+   announcements=new ReplayAnnouncements<>();
+   updateNoticeRole();
+ }
+
+ private boolean contributing(){
+   return worldKnown && !regularWorld && clientRevision>0 && automaticSharing();
+ }
+
+ private void updateNoticeRole(){
+   var relay=epoch.relay;
+   if(relay!=null){
+     relay.notices(regularWorld && notices);
+     relay.contributing(contributing());
+   }
+ }
+
+ synchronized void forwardAnnouncement(ChatMessage event){
+   if(contributing()) epoch.relay.forwardAnnouncement(event);
+ }
+
+ synchronized void notices(boolean enabled){
+   if(notices==enabled) return;
+   notices=enabled;
+   if(regularWorld) announcements=new ReplayAnnouncements<>();
+   if(epoch.relay!=null) epoch.relay.notices(regularWorld && enabled);
+ }
+
+ void filters(int kinds,int minimum){
+   sources=kinds;
+   inbox.configure(kinds,minimum);
+   var r=epoch.relay;
+   if(r!=null) r.sources(kinds);
+   prunePending();
+ }
+
+ boolean audience(Set<String>players){
+   if(!inbox.audience(players)) return false;
+   prunePending();
+   return true;
+ }
+
+ void display(Display mode){
+   display=mode;
+   inbox.icons(mode==Display.CAMERA);
+   setAutomaticEnabled(mode==Display.POPUP);
+ }
+
+ private void prunePending(){
+   var lookup=searchJob.get();
+   if(lookup!=null && !lookup.eligible()) lookup.finish();
+   submit(() ->{
+     pending.removeIf(Screening::excluded);
+     if(showing!=null && !showing.shown && showing.excluded()) end();
+     if(pair!=null && !eligiblePair()) removeAlternate();
+     if(playback!=null && primary!=null && pair==null){
+       var loading=searchJob.get();
+       if(loading!=null && loading.active()) return;
+       query++;
+       showing.search=showing.manual;
+       findPerspective();
+     }
+   },null);
+ }
+
+ private boolean visible(Death entry){ return !entry.fromRelay || allowed(entry); }
+ private boolean allowed(Death entry){ return !inbox.removed(entry.id) && inbox.allowed(entry,entry.filterTotal); }
+
+ @RequiredArgsConstructor
+ final class ArchiveLookup{
+   final Death base;
+   private final long ticket=++query;
+   private final Epoch origin=epoch;
+   private ReplayArchiveClient.Entry other;
+
+   boolean current(){
+     return origin.current() && scene!=null && pair==null && query==ticket
+         && !lowOnMemory() && available(base,now());
+   }
+
+   private boolean eligible(){
+     return allowed(base) &&(other==null || inbox.allowed(other,other.total));
+   }
+
+   private boolean active(){ return searchJob.get()==this && eligible() && current(); }
+
+   private void finish(){ searchJob.compareAndSet(this,null); }
+
+   void searchArchive(){
+     var source=archive();
+     if(source==null || base.archiveSelection==null || !current()) return;
+     source.nearby(base.archiveSelection).thenAccept(entries ->{
+       for(var e : entries){
+         if(!possible(base,e)) continue;
+         if(other!=null) return;
+         other=e;
+       }
+       if(other==null || !current()) return;
+       if(eligible() && current()) searchJob.set(this);
+       if(!active()) return;
+       source.download(other,ReplayEngine.this::lowOnMemory).whenComplete((d,error) ->{
+         if(error==null && active()) found(d);
+         finish();
+       });
+     });
+   }
+
+   void found(Death candidate){
+     if(matches(base,candidate)) submit(() ->{
+       if(current() && base==shared(primary)){
+         query++;
+         loadAlternate(base,candidate);
+       }
+     });
+   }
+ }
+
+ private void cacheIncoming(Death entry){
+   if(!entry.fromRelay || entry.cacheQueued || !allowed(entry)) return;
+   entry.cacheQueued=true;
+   listener.received(entry);
+ }
+
+ private void remember(Death entry){ if(recent.remember(entry)) listener.historyChanged(); }
+
+ private boolean notifyReady(Death entry){
+   cacheIncoming(entry);
+   matchActive(entry);
+   if(!inbox.offer(entry)) return false;
+   var mode=display;
+   if(!autoplay &&(mode==Display.CAMERA || mode==Display.SOUND)) listener.death();
+   listener.newDeath(entry);
+   return true;
+ }
+
+ interface Listener{
+   default void moderated(String ids){}
+   void historyChanged();
+   void received(Death entry);
+   void newDeath(Death entry);
+   ReplayStyle replayStyle();
+   boolean loopReplays();
+   void announcement(HcwNotice notice);
+   void loadAssets(Assets assets);
+   void open(int id,ReplayClip replay);
+   void perspective(int id,ReplayClip clip);
+   void findPerspective(ArchiveLookup lookup);
+   void withRevision(IntConsumer action);
+   void frame(ReplayRaster source);
+   int replayWidth();
+   void end();
+   void death();
+   void notice(String message);
+   void deliveryChanged();
+   void ownDeathSaved();
+   CompletableFuture<ReplayStats>atDeath(String name);
+   CompletableFuture<Boolean>acceptsDeath(String player,int total);
+ }
+
+ ReplayEngine(Listener listener){
+   this.listener=listener;
+   worker.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+   worker.execute(this::pump);
+ }
+
+ synchronized void setRelayMode(OkHttpClient http,HttpUrl endpoint,boolean send,FavoriteReplays store){
+   if(closed) return;
+   synchronized(gate){
+     var old=epoch;
+     if(old.relay!=null) old.relay.close();
+     ReplayRelay client=null;
+     try{
+       if(endpoint!=null){
+         client=new ReplayRelay(http,endpoint);
+         client.sources(sources);
+       }
+     } finally{
+       new Epoch(old.mode+1,old.session,store,client,send).start(false);
+     }
+   }
+ }
+
+ synchronized void setAutomaticEnabled(boolean enabled){
+   if(closed || autoplay==enabled) return;
+   autoVersion++;
+   autoplay=enabled;
+   if(!enabled) worker.execute(() ->{
+     pending.removeIf(p -> !p.manual);
+     if(showing!=null && !showing.manual && playback==null) end();
+   });
+ }
+
+ String uploadMode(){
+   var run=epoch;
+   if(closed || run.relay==null) return "Local only";
+   return run.sending ? "Sharing on" : "Viewer only";
+ }
+
+ ReplayArchiveClient archive(){
+   var relay=epoch.relay;
+   return relay==null || closed ? null : relay.archive;
+ }
+
+ long session(){ return epoch.session; }
+ long account(){ return ownerVersion; }
+ Epoch captureEpoch(){ return epoch; }
+
+ private boolean sameSession(){ return active.session==epoch.session; }
+
+ synchronized void setClientRevision(int revision){
+   clientRevision=revision;
+   if(revision==0) localPlayerName(null);
+   updateNoticeRole();
+ }
+
+ synchronized void localPlayerName(String name){
+   String key=epoch.store==null || name==null ? null : playerKey(name);
+   if(Objects.equals(key,ownerKey)) return;
+   var share=sharingJob;
+   if(share!=null && share.cancel()) sharingJob=null;
+   ownerVersion++;
+   ownerKey=key;
+   listener.historyChanged();
+ }
+
+ boolean automaticSharing(){ return epoch.sharing(); }
+
+ boolean hasRecentDeaths(){ return !closed && sameSession() && recent.available(); }
+
+ List<Death>visibleDeaths(){
+   if(!sameSession()) return List.of();
+   var entries=recent.visibleDeaths(now());
+   entries.removeIf(entry -> !visible(entry));
+   return entries;
+ }
+
+ Death findDeath(String player,long announcedAt,int revision){
+   var entry=sameSession() ? recent.find(player,announcedAt,revision,now()) : null;
+   return entry!=null && visible(entry) ? entry : null;
+ }
+
+ void playRecentDeath(UUID id){
+   submit(() ->{
+     var entry=recent.get(id,now());
+     if(entry==null) inbox.dismiss(id);
+     else if(visible(entry)) replay(entry,entry.revision);
+   });
+ }
+
+ CompletableFuture<Boolean>acceptsDeath(ReplayArchiveClient.Entry entry){
+   return listener.acceptsDeath(entry.displayName,entry.total);
+ }
+
+ void playHistoryDeath(Death entry){
+   listener.withRevision(revision -> submit(() ->{
+     if(entry.visible && entry.expiresAt>now() && visible(entry)) replay(entry,revision);
+   }));
+ }
+
+ void playFavorite(FavoriteReplays store,Entry entry){
+   listener.withRevision(revision -> submit(() -> open(true,() ->{
+     if(entry.fromRelay) replay(entry.replay(store),revision);
+     else {
+       var file=store.decode(entry,false,true,true);
+       file.clip.playedId=entry.id;
+       prioritize(file.clip,revision,entry.live(recent,now(),file.base),Long.MAX_VALUE);
+     }
+   })));
+ }
+
+ void playLatestDeath(String player,int revision){
+   submit(() ->{
+     var entry=recent.latest(player,revision,now(),this::visible);
+     if(entry==null) listener.notice("No recent death replay available.");
+     else replay(entry,entry.revision);
+   });
+ }
+
+ private void replay(Death entry,int revision){
+   if(inbox.removed(entry.id)) return;
+   open(false,() ->{
+     recent.applyNotice(entry,now());
+     var clip=entry.playback();
+     clip.playedFingerprint=Arrays.hashCode(entry.data);
+     prioritize(clip,revision,entry,entry.expiresAt);
+   });
+ }
+
+ private interface Selection{ void load() throws IOException; }
+
+ private void open(boolean saved,Selection selection){
+   if(!canPlay()) return;
+   try{
+     selection.load();
+   } catch(IOException e){
+     log.debug("Could not open HCW replay",e);
+     if(saved) listener.notice("HC Kill Cam could not open this saved replay.");
+   }
+ }
+
+ private void prioritize(ReplayClip clip,int revision,Death entry,long deadline){
+   if(!canPlay()) return;
+   clip.revision=revision;
+   deadline=min(deadline,now()+RETENTION_MS);
+   if(scene!=null) end();
+   pending.removeIf(p -> p.manual);
+   pending.add(0,new Screening(clip,entry,deadline,true));
+ }
+
+ private boolean canPlay(){
+   if(!lowOnMemory()) return true;
+   listener.notice(LOW_MEMORY_NOTICE);
+   return false;
+ }
+
+ private ReplayScene activeScene(){ return pair!=null && pair.selected ? pair.scene : scene; }
+
+ private boolean isAlternate(ReplayScene target){
+   var current=pair;
+   return current!=null && current.scene==target;
+ }
+
+ private void matchActive(Death arrival){
+   if(primary==null || playback==null || !primary.player.equals(arrival.player)) return;
+   if(pair!=null){
+     Death view=shared(arrival);
+     if(!eligiblePair() || view!=null && !view.id.equals(pair.other.id)
+         && matches(shared(primary),view)) removeAlternate();
+   } else findPerspective();
+ }
+
+ private boolean eligiblePair(){ return eligiblePair(shared(primary),pair.other,now()); }
+
+ private boolean available(Death entry,long time){ return entry.expiresAt>time && allowed(entry); }
+
+ private boolean eligiblePair(Death base,Death other,long time){
+   return matches(base,other) && available(base,time) && available(other,time);
+ }
+
+ private void findPerspective(){
+   if(pair!=null || spare<=0 || lowOnMemory()) return;
+   Death base=shared(primary);
+   recent.applyNotice(base,now());
+   if(base==null || !available(base,now()) || killer(base)==null) return;
+   Death other=null;
+   for(Death entry : visibleDeaths()){
+     Death view=shared(entry);
+     if(!matches(base,view) || !allowed(view)) continue;
+     if(other==null) query++;
+     else if(!other.id.equals(view.id)) return;
+     other=view;
+   }
+   if(other!=null) loadAlternate(base,other);
+   else if(showing.search){
+     showing.search=false;
+     listener.findPerspective(new ArchiveLookup(base));
+   }
+ }
+
+ private void loadAlternate(Death base,Death other){
+   long time=now();
+   recent.applyNotice(base,time);
+   recent.applyNotice(other,time);
+   if(pair!=null || lowOnMemory() || !eligiblePair(base,other,time)) return;
+   try{
+     var clip=other.playback();
+     if(!ReplayCodec.validRelayPayload(clip) || !sameScene(scene.clip,clip)) return;
+     clip.playedFingerprint=Arrays.hashCode(other.data);
+     clip.revision=scene.clip.revision;
+     clip.stats=ReplayStats.forClip(clip);
+     pair=new ReplayPair(other,clip,scene);
+     load(pair.scene,spare);
+   } catch(IOException|RuntimeException|OutOfMemoryError error){
+     cameraFailed(error);
+   }
+ }
+
+ private void load(ReplayScene view,long budget){ listener.loadAssets(new Assets(view,budget)); }
+
+ private void finishAlternate(ReplayScene target){
+   if(pair.ready) return;
+   if(lowOnMemory() || !target.hasPlayerModel() || !eligiblePair()){
+     removeAlternate();
+     return;
+   }
+   raster.capacity=max(raster.capacity,capacity(target.clip.pov,raster.resolution!=null));
+   pair.ready=true;
+   if(pair.partner(false)!=null) dirty=true;
+   listener.perspective(sceneId,target.clip);
+ }
+
+ private void selectPerspective(int view){
+   if(pair==null || !pair.ready) return;
+   if(!eligiblePair()){
+     removeAlternate();
+     return;
+   }
+   boolean split=view==SPLIT_SCREEN;
+   if(split &&(!scene.clip.hasRealView() || !pair.scene.clip.hasRealView())) return;
+   boolean next=split ? pair.selected :(view==PK_CAM)!=(scene.clip.pkVictim!=null);
+   if(split==pair.split && next==pair.selected) return;
+   boolean in3d=playback.camera!=null || !activeScene().clip.hasRealView();
+   pair.split=split;
+   pair.selected=next;
+   long now=now();
+   var other=pair.visible() ? pair.scene.clip : scene.clip;
+   playback.switchRecording(scene.clip.startWith(other),scene.clip.endWith(other),now);
+   var target=activeScene();
+   if(!split && in3d && target.clip.hasRealView())
+     playback.camera=target.camera(playback.time(now)+target.clip.playbackOffset);
+   dirty=true;
+ }
+
+ private void leaveSplitFor3D(){
+   if(pair!=null && pair.split && playback.camera!=null){
+     pair.split=false;
+     if(!pair.selected) playback.range(scene.clip.availableFrom,scene.clip.availableUntil(),now());
+   }
+ }
+
+ private void removeAlternate(){
+   var previous=pair;
+   if(previous==null) return;
+   pair=null;
+   if(previous.visible()) playback.switchRecording(scene.clip,now());
+   if(previous.ready){
+     dirty=true;
+     listener.perspective(sceneId,null);
+   }
+ }
+
+ private void cameraFailed(Throwable error){
+   if(error instanceof OutOfMemoryError) abandonCamera();
+   else {
+     removeAlternate();
+     log.debug("Second replay camera unavailable",error);
+   }
+ }
+
+ private void abandonCamera(){
+   spare=0;
+   removeAlternate();
+ }
+
+ boolean lowOnMemory(){ return now()<resumeAt; }
+
+ void allocationFailed(){ resumeAt=now()+MEMORY_RETRY_MS; }
+
+ boolean captureDue(long now,boolean event){
+   return event || capture.roomForMotion() &&(!lowOnMemory() || sampledAt==Long.MIN_VALUE
+       || now<sampledAt || now-sampledAt>=500);
+ }
+
+ String takeCaptureWarning(){ return capture.takeWarning(); }
+
+ void pulse(long now){
+   var run=epoch;
+   run.queue(MOTION,() -> run.finish(now));
+ }
+
+ boolean confirm(long now,long death,Consumer<Boolean>ack){
+   return epoch.confirm(now,death,ack);
+ }
+
+ void leave(long now,boolean loading){
+   var run=epoch;
+   run.queue(BOUNDARY,() ->{
+     if(loading) recorder.loading(now);
+     else recorder.leave(now);
+     for(var pk : opponents) pk.leave(now);
+     run.finish(now);
+   });
+ }
+
+ private void resetOwner(){
+   ownerVersion++;
+   sharingJob=null;
+   ownerKey=null;
+ }
+
+ synchronized void clear(){
+   if(closed) return;
+   synchronized(gate){
+     var e=epoch;
+     new Epoch(e.mode,e.session+1,e.store,e.relay,e.sending).start(true);
+   }
+ }
+
+ synchronized void clearAnnouncements(){
+   if(closed) return;
+   worldKnown=false;
+   updateNoticeRole();
+   if(epoch.relay!=null) epoch.relay.resetSubscription();
+   announcements=new ReplayAnnouncements<>();
+ }
+
+ void onBroadcast(DeathBroadcast.Death death,int timestamp,String localPlayer){
+   var run=epoch;
+   if(death==null || run.relay==null || closed) return;
+   long now=now();
+   boolean ownDeath=localPlayer!=null && playerKey(localPlayer).equals(playerKey(death.player));
+   run.relay.announce(death,timestamp);
+   if(ownDeath && death.killer!=null) run.queue(DEATH,() ->{
+     recorder.nameKiller(now,death.player,death.killer);
+     submit(() ->{
+       if(run.current()) confirmOwnOpponent(death,now);
+     },null);
+   });
+ }
+
+ private void confirmOwnOpponent(DeathBroadcast.Death death,long time){
+   Death match=null;
+   for(Death entry : recent.visibleDeaths(now())){
+     if(entry.fromRelay || entry.pk || entry.kind!=HCW
+         || entry.recordedAt<time-DeathConfirmation.ANNOUNCEMENT_MS || entry.recordedAt>time
+         || !entry.player.equals(playerKey(death.player))
+         || entry.shared==null && entry.upload==null && entry.delivery!=FAILED) continue;
+     if(match!=null) return;
+     match=entry;
+   }
+   if(match==null || match.opponentChecked && match.broadcastOpponent==null) return;
+   String killer=match.broadcastOpponent==null || death.killedBy(match.broadcastOpponent) ? death.killer : null;
+   match.confirmOpponent(killer);
+   if(match.shared!=null) match.shared.confirmOpponent(killer);
+   matchActive(match);
+ }
+
+ void control(int id,char op,int a,int b){
+   var buffers=raster;
+   var queued=buffers!=null && id==sceneId &&(op=='t' || op=='d' || op=='p')
+       ? buffers.commands : null;
+   if(queued!=null) queued.incrementAndGet();
+   boolean accepted=submit(() ->{
+     if(queued!=null) queued.decrementAndGet();
+     if(scene==null || id!=sceneId || playback==null) return;
+     if(op=='x') end();
+     else if(op=='v' &&(a==PK_CAM || a==DEATH_CAM || a==SPLIT_SCREEN)) selectPerspective(a);
+     else if(playback.control(op,a,b,activeScene(),now())){
+       leaveSplitFor3D();
+       dirty=true;
+     }
+     if(op=='v' && dirty && !playback.playing && nextPump!=null && nextPump.cancel(false))
+       nextPump=schedule(this::pump,0,NANOSECONDS);
+   },op=='x' ? null : tasks);
+   if(!accepted && queued!=null) queued.decrementAndGet();
+ }
+
+ private boolean submit(Runnable task){ return submit(task,tasks); }
+
+ private boolean submit(Runnable task,Semaphore slots){
+   long ticket=session();
+   if(closed || slots!=null && !slots.tryAcquire()) return false;
+   if(schedule(() ->{
+     try{
+       if(!closed && ticket==session() && ticket==active.session) task.run();
+     } catch(RuntimeException|OutOfMemoryError error){
+       if(slots==finalizations) capture.criticalLoss(DEATH);
+       if(error instanceof OutOfMemoryError) outOfMemory();
+       else log.warn("Could not process HCW replay event",error);
+     } finally{
+       if(slots!=null) slots.release();
+     }
+   },0,NANOSECONDS)!=null) return true;
+   if(slots!=null) slots.release();
+   return false;
+ }
+
+ @RequiredArgsConstructor
+ final class Epoch{
+   final long mode,session;
+   final FavoriteReplays store;
+   final ReplayRelay relay;
+   final boolean sending;
+
+   boolean sharing(){ return sending && relay!=null && current(); }
+
+   boolean current(){ return !closed && epoch==this; }
+
+   boolean ready(){ return current() && active==this; }
+
+   void start(boolean logout){
+     epoch=this;
+     resetOwner();
+     if(logout) worldKnown=false;
+     updateNoticeRole();
+     if(logout){
+       listener.historyChanged();
+       if(relay!=null){
+         relay.resetSubscription();
+         relay.cancelUploads();
+       }
+       sampledAt=Long.MIN_VALUE;
+     }
+     worker.execute(() ->{
+       pending.clear();
+       inbox.clear();
+       announcements.clear();
+       if(logout) recent.clear();
+       else for(var entry : recent.visibleDeaths(now())){
+         entry.upload=null;
+         entry.shared=null;
+         if(entry.delivery==SENDING){
+           try{ delivery(entry,null,PRIVATE); }
+           catch(RuntimeException error){ log.warn("Could not update replay status",error); }
+         }
+       }
+       try{
+         if(logout || showing!=null && !showing.manual) end();
+         else if(primary!=null) removeAlternate();
+       } finally{
+         primary=null;
+         active=this;
+       }
+       if(logout) listener.historyChanged();
+     });
+     queue(BOUNDARY,() ->{});
+   }
+
+   private boolean queue(Kind kind,Runnable action){
+     return !closed && capture.submit(kind,() ->{
+       if(!current()) return;
+       if(recording!=this){
+         if(recording!=null && recording.store==store)
+           complete(recorder.takePending("session or mode changed"),now());
+         recorder.reset();
+         opponents.clear();
+         recording=this;
+       }
+       try{
+         action.run();
+       } catch(RuntimeException|OutOfMemoryError error){
+         capture.criticalLoss(kind);
+         if(error instanceof OutOfMemoryError){
+           recorder.reset();
+           opponents.clear();
+           allocationFailed();
+           submit(ReplayEngine.this::outOfMemory,null);
+         } else log.warn("Could not process HCW capture event",error);
+       }
+     });
+   }
+
+   private CompletableFuture<ReplayStats>rank(String player){
+     return CompletableFuture.supplyAsync(() ->{
+       synchronized(gate){
+         return sharing() ? listener.atDeath(player) : CompletableFuture.<ReplayStats>completedFuture(null);
+       }
+     },ranker).thenCompose(request -> request);
+   }
+
+   boolean observe(Sample sample,String pkVictim,Consumer<Boolean>ack){
+     long now=sample.time;
+     if(!current()) return false;
+     boolean marker=pkVictim!=null || sample.marker(),combat=sample.combat();
+     if(!captureDue(now,marker || combat)) return false;
+     var kind=marker ? DEATH : combat ? COMBAT : MOTION;
+     boolean accepted=queue(kind,() ->{
+       boolean marked=false;
+       try{
+         if(sample.death){
+           if(recorder.recordingEvent()) complete(recorder.finish(now,true),now);
+           complete(recorder.takePending("new death signal"),now);
+         }
+         marked=append(sample,pkVictim,combat);
+       } finally{
+         if(ack!=null) ack.accept(marked);
+       }
+       finish(now);
+     });
+     if(accepted) sampledAt=now;
+     return accepted;
+   }
+
+   private boolean append(Sample frame,String victim,boolean combat){
+     for(var pk : opponents) pk.sample(frame);
+     if(victim!=null &&(sending || relay!=null && store!=null)
+         && opponents.size()<MAX_PK_RECORDINGS && opponents.stream().noneMatch(pk -> pk.recordingPkOf(victim))){
+       var pk=recorder.forkForPk(frame,victim);
+       if(pk!=null){
+         opponents.add(pk);
+         if(sharing()) pk.requestRanking(this::rank);
+       }
+     }
+     var result=recorder.append(frame);
+     if(combat && result==ReplayRecorder.Recorded.CAPACITY) capture.criticalLoss(COMBAT);
+     if(frame.death && !result.marked) capture.criticalLoss(DEATH);
+     return result.marked;
+   }
+
+   boolean confirm(long now,long death,Consumer<Boolean>ack){
+     return queue(DEATH,() ->{
+       boolean confirmed=false;
+       try{
+         confirmed=recorder.confirm(now,death);
+         if(!confirmed) capture.criticalLoss(DEATH);
+       } finally{
+         if(ack!=null) ack.accept(confirmed);
+       }
+       if(confirmed && sharing()) recorder.requestRanking(this::rank);
+       finish(now);
+     });
+   }
+
+   private void finish(long now){
+     if(!current()) return;
+     complete(recorder.finish(now),now);
+     opponents.removeIf(pk ->{
+       complete(pk.finish(now),now);
+       return !pk.recordingEvent();
+     });
+   }
+
+   private void complete(ReplayClip clip,long now){
+     if(clip==null) return;
+     if(clip.incompletePov) capture.povGap();
+     synchronized(gate){
+       if(current() && !submit(() -> record(clip,now),finalizations)){
+         capture.criticalLoss(DEATH);
+         log.warn("Completed replay exceeded finalization queue capacity.");
+       }
+     }
+   }
+
+   private void record(ReplayClip clip,long when){
+     if(!current()) return;
+     boolean persist=store!=null &&(clip.isOwnDeath() || !sending && relay!=null && clip.isOwnRecording());
+     Death row=null;
+     boolean camera=false;
+     try{
+       var bytes=ReplayCodec.encodePrivate(clip);
+       row=new Death(UUID.randomUUID(),clip,bytes,System.currentTimeMillis(),when+RETENTION_MS,true,persist);
+       log.debug("HCW replay captured in {} event bytes",bytes.length);
+       camera=clip.pov!=null &&(clip.isOwnRecording() || persist && clip.localOnly());
+       if(camera){
+         try{
+           row.localPov=clip.pov.checkedRecording(bytes);
+         } catch(IOException|RuntimeException error){
+           log.debug("Skipping unavailable Real View data",error);
+           clip.pov=null;
+         }
+       }
+     } catch(IOException e){
+       log.debug("HCW replay could not be cached",e);
+     }
+     synchronized(gate){
+       if(!current()) return;
+       if(row!=null){
+         if(row.delivery==PRIVATE && sharing()) row.delivery=SENDING;
+         if(clip.localOnly() || ReplayCodec.eligibleForRelay(clip)) remember(row);
+       }
+     }
+     if(persist && current()) save(row,camera);
+     if(!current()) return;
+     if(clip.localOnly()){
+       if(clip.unconfirmed && row!=null) listener.notice("Hardcore loss unconfirmed. Replay kept locally only.");
+       return;
+     }
+     if(sharing()) new Transmission(null,row).encode(clip);
+     synchronized(gate){
+       if(!current()) return;
+       if(row!=null){
+         if(notifyReady(row)) enqueue(row,when);
+       } else if(autoplay && !lowOnMemory() && scene==null
+           && pending.stream().allMatch(Screening::priority)){
+         pending.add(new Screening(clip,null,when+RETENTION_MS,false));
+       }
+     }
+   }
+
+   private void save(Death row,boolean camera){
+     Entry saved=null;
+     String message=null;
+     if(row==null) message="HC Kill Cam could not save this replay.";
+     else try{
+       saved=store.save(row);
+       if(camera && row.localPov==null) message="HC Kill Cam saved this replay in 3D only.";
+     } catch(IOException|UncheckedIOException e){
+       log.debug("Could not save own HCW replay",e);
+       message="HC Kill Cam could not save this replay permanently. Try the star in Death replays.";
+     }
+     synchronized(gate){
+       if(!current()) return;
+       if(saved!=null) listener.ownDeathSaved();
+       if(message!=null) listener.notice(message);
+     }
+   }
+
+   boolean accepts(ReplayUpload upload){
+     return upload!=null && ready() && sending && relay!=null && session==upload.session && mode==upload.mode;
+   }
+
+   @RequiredArgsConstructor
+   final class Transmission implements IntConsumer{
+     final Entry choice;
+     final Death original;
+     final long owner=ownerVersion;
+     final boolean sharingEnabled=sending;
+     private boolean answered,published;
+     private ReplayUpload packet;
+     private byte[] approved;
+
+     boolean cancel(){ return !published || relay.cancelQueued(this); }
+
+     private boolean authorized(){ return current() && owner==ownerVersion && currentOwner(choice); }
+
+     void answer(boolean consent){
+       synchronized(ReplayEngine.this){
+         if(answered) return;
+         answered=true;
+         if(!consent || sharingJob!=null || !authorized()) return;
+         sharingJob=this;
+         if(submit(() -> encode(null))) return;
+         sharingJob=null;
+       }
+       listener.notice("HC Kill Cam is busy. Please try Share again.");
+     }
+
+     private void release(){
+       synchronized(ReplayEngine.this){
+         if(sharingJob!=this) return;
+         sharingJob=null;
+       }
+       listener.historyChanged();
+     }
+
+     private boolean valid(){
+       return choice!=null ? sharingJob==this && current() && owner==ownerVersion
+           : accepts(packet) &&(original==null || original.upload==packet);
+     }
+
+     private ReplayClip selected(ReplayRelay.Capabilities known){
+       if(!authorized() || !canPlay()) return null;
+       try{
+         var file=store.decode(choice,true,sending,known==null || known.scene);
+         approved=file.base;
+         if(!sending || choice.pk) file.clip.bank=null;
+         return file.clip;
+       } catch(IOException|UncheckedIOException e){
+         log.debug("Could not read the selected HCW replay",e);
+         listener.notice("Could not open this saved replay. Nothing was uploaded.");
+         return null;
+       }
+     }
+
+     void encode(ReplayClip clip){
+       boolean started=false;
+       try{
+         if(!ready() || relay==null) return;
+         var known=relay.capabilities;
+         if(choice!=null){
+           clip=selected(known);
+           if(clip==null) return;
+         } else if(!sending || !ReplayCodec.eligibleForRelay(clip)) return;
+         var key=choice!=null ? choice.id : original==null ? UUID.randomUUID() : original.id;
+         var data=prepare(clip,mode,session,known,key);
+         if(choice==null){
+           synchronized(gate){
+             if(!accepts(data)) return;
+             if(original!=null) original.upload=data;
+           }
+         } else if(!authorized()) return;
+         begin(data);
+         started=true;
+       } catch(IOException e){
+         log.debug("Could not prepare replay for sharing",e);
+         if(current()) complete(Action.FAILED);
+       } finally{
+         if(!started && choice!=null) release();
+       }
+     }
+
+     void begin(ReplayUpload data){
+       packet=data;
+       if(!valid()) return;
+       packet.begin(now());
+       if(original!=null) delivery(original,null,SENDING);
+       poll();
+     }
+
+     private void poll(){ if(valid()) advance(packet.next(relay.capabilities,now())); }
+
+     private void advance(Action action){
+       if(!valid()) return;
+       switch(action){
+         case WAIT: schedule(this::poll,POLL_MS,MILLISECONDS); break;
+         case RETRY_LATER: schedule(this::send,RETRY_MS,MILLISECONDS); break;
+         case SEND: send(); break;
+         default: complete(action);
+       }
+     }
+
+     private void send(){
+       synchronized(ReplayEngine.this){
+         if(!valid() || original!=null && original.expiresAt<=now()) return;
+         published=packet.publish(relay,this);
+       }
+       if(!published) advance(Action.FAILED);
+     }
+
+     @Override public void accept(int status){
+       schedule(() ->{
+         if(choice!=null){
+           if(status==204){
+             complete(Action.SENT);
+             return;
+           }
+           synchronized(ReplayEngine.this){
+             published=false;
+             if(owner!=ownerVersion){
+               release();
+               return;
+             }
+           }
+         }
+         if(valid()) advance(packet.response(status));
+       },0,MILLISECONDS);
+     }
+
+     private void complete(Action action){
+       if(choice==null ? original==null : sharingJob!=this) return;
+       if(original!=null && action!=Action.FAILED) original.upload=null;
+       try{
+         Death row=choice==null ? original : choice.live(recent,now(),approved);
+         boolean sent=action==Action.SENT;
+         delivery(row,choice,sent ? SENT : FAILED);
+         if(sent && row!=null &&(choice==null || owner==ownerVersion)){
+           row.upload=null;
+           row.shared=packet.sharedView(row);
+           if(row.shared!=null) matchActive(row);
+         }
+       } catch(IOException e){
+         log.debug("Shared camera unavailable",e);
+       } finally{
+         if(choice!=null) release();
+       }
+     }
+   }
+
+   private void delivery(Death row,Entry choice,Delivery state){
+     if(choice==null && row.delivery==state) return;
+     if(row!=null) row.delivery=state;
+     if(choice==null &&(row.ownTotal<0 || store==null)){
+       listener.deliveryChanged();
+       return;
+     }
+     try{
+       if(choice==null) store.save(row);
+       else store.updateOwnDelivery(choice,state);
+       listener.ownDeathSaved();
+       if(state==FAILED) listener.notice(UPLOAD_FAILED);
+     } catch(IOException|UncheckedIOException e){
+       if(choice==null) listener.historyChanged();
+       log.debug("Could not persist replay upload status",e);
+       listener.notice(choice==null ? "HC Kill Cam could not update the upload status on this device."
+           : state==SENT ? "Shared, but the saved replay status could not be updated."
+           : "Upload failed. Your saved replay is still local.");
+     }
+   }
+ }
+
+ boolean canShare(Entry entry){ return sharingJob==null && currentOwner(entry); }
+
+ private boolean currentOwner(Entry entry){
+   if(!entry.shareable() || closed || epoch.store==null || epoch.relay==null
+       || !sameSession() || clientRevision<=0
+       || !playerKey(entry.ownerName).equals(ownerKey)) return false;
+   Death live=recent.get(entry.id,now());
+   return live==null || live.delivery==PRIVATE || live.delivery==FAILED;
+ }
+
+ synchronized Epoch.Transmission offerShare(Entry entry){
+   return canShare(entry) ? epoch.new Transmission(entry,null) : null;
+ }
+
+ private static final String UPLOAD_FAILED=
+     "HC Kill Cam upload failed. Your replay is saved locally. Open Death replays and select Try again.";
+
+ boolean canRetry(Death entry){
+   return entry.delivery==FAILED && entry.expiresAt>now() && epoch.accepts(entry.upload);
+ }
+
+ void retry(UUID id){
+   if(!submit(() ->{
+     var entry=recent.get(id,now());
+     if(entry!=null && canRetry(entry)) epoch.new Transmission(null,entry).begin(entry.upload);
+     else listener.historyChanged();
+   })) listener.historyChanged();
+ }
+
+ private void receive(ReplayRelay.Event event){
+   var matcher=announcements;
+   var notice=event.notice;
+   var death=event.death;
+   if(notice!=null){
+     if(!regularWorld || !notices) return;
+     death=DeathBroadcast.parse(notice.text);
+     if(death==null || !death.player.equals(notice.victim)) return;
+     listener.announcement(notice);
+   } else if(death!=null && regularWorld) return;
+   if(death!=null){
+     verify(matcher,matcher.announce(death,event.messageTime,event.time));
+     return;
+   }
+
+   long deadline=publicDeadline(event.receivedAt,event.time+RETENTION_MS);
+   if(deadline<=now()) return;
+   try{
+     var packet=RealViewPacket.received(event.data);
+     var clip=packet.publicClip();
+     if(clientRevision>=0 && clip.revision!=clientRevision ||(sources&clip.kind)==0) return;
+     var id=event.archiveId>0 ? new UUID(0,event.archiveId) : UUID.randomUUID();
+     if(inbox.removed(id)) return;
+     var entry=packet.entry(id,clip,event.receivedAt,deadline,false);
+     if(entry.kind==HCW){
+       cacheIncoming(entry);
+       if(!active.current()) return;
+       if(regularWorld || !entry.pk) remember(entry);
+       if(regularWorld) checkAudience(entry);
+       if(!regularWorld || notices)
+         verify(matcher,matcher.receive(entry.displayName,entry.pk ? clip.name : null,event.time,entry));
+     } else checkAudience(entry);
+   } catch(IOException e){
+     log.debug("Discarded invalid HCW relay replay",e);
+   }
+ }
+
+ private void verify(ReplayAnnouncements<Death>matcher,ReplayAnnouncements.Match<Death>match){
+   if(match==null || matcher!=announcements) return;
+   checkAudience(match.replay,matcher,match.death);
+   if(match.also!=null) checkAudience(match.also,matcher,match.death);
+ }
+
+ private void checkAudience(Death entry){ checkAudience(entry,null,null); }
+
+ private void checkAudience(Death entry,ReplayAnnouncements<Death>matcher,DeathBroadcast.Death observed){
+   if(observed!=null){
+     if(entry.pk){
+       if(!regularWorld) remember(entry);
+     } else {
+       entry.confirmOpponent(observed.killer);
+       if(primary!=null && primary.id.equals(entry.id)) primary.confirmOpponent(observed.killer);
+       if(pair!=null && pair.other.id.equals(entry.id)) pair.other.confirmOpponent(observed.killer);
+       if(pair!=null && !eligiblePair()) removeAlternate();
+     }
+   }
+
+   var run=active;
+   if(!run.current()) return;
+   boolean regularHcw=observed==null && entry.kind==HCW;
+   long automatic=autoVersion;
+   String name=observed==null ? entry.displayName : observed.player;
+   int total=observed!=null && entry.filterTotal<=0 ? observed.totalLevel : max(0,entry.filterTotal);
+   listener.acceptsDeath(name,total).thenAccept(pass ->{
+     if(!Boolean.TRUE.equals(pass)) return;
+     submit(() ->{
+       if(!run.ready() || entry.expiresAt<=now()
+           ||(matcher!=null && matcher!=announcements) ||(regularHcw && !regularWorld)) return;
+       if(observed!=null && entry.filterTotal==0 && observed.totalLevel>0 && observed.totalLevel<=3000){
+         entry.filterTotal=observed.totalLevel;
+         entry.cacheQueued=false;
+       }
+       if(!allowed(entry)) return;
+       entry.visible=true;
+       if(observed==null && !regularHcw) remember(entry);
+       else listener.historyChanged();
+       if(notifyReady(entry) && automatic==autoVersion) enqueue(entry,entry.expiresAt-RETENTION_MS);
+     });
+   });
+ }
+
+ private static long publicDeadline(long published,long deadline){
+   long tick=now(),age=max(0,System.currentTimeMillis()-published);
+   return min(deadline,tick+ReplayNames.WEEK_MS-age);
+ }
+
+ private void enqueue(Death entry,long queuedSince){
+   if(!autoplay) return;
+   int oldest=pending.size()-MAX_PENDING;
+   if(oldest>=0 && !pending.get(oldest).priority()) pending.remove(oldest);
+   long until=queuedSince+QUEUE_RETENTION_MS;
+   if(entry.fromRelay) until=publicDeadline(entry.receivedAt,until);
+   pending.add(new Screening(null,entry,until,false));
+ }
+
+ private final ReplayPacer pacer=new ReplayPacer();
+ private ScheduledFuture<?>nextPump;
+
+ private static final class RasterBuffers{
+   final AtomicInteger commands=new AtomicInteger();
+   final ReplayResolution resolution;
+   private volatile SoftReference<ReplayRaster>storage;
+   private volatile boolean released;
+   private long retryAt=Long.MIN_VALUE;
+   private int capacity;
+
+   RasterBuffers(PovTrack tape,boolean interactive){
+     resolution=interactive ? new ReplayResolution() : null;
+     capacity=capacity(tape,interactive);
+     reserve();
+   }
+
+   private ReplayRaster reserve(){
+     var value=new ReplayRaster(capacity,resolution,commands);
+     storage=new SoftReference<>(value);
+     if(released) storage.clear();
+     return value;
+   }
+
+   ReplayRaster frame(long now){
+     if(released) return null;
+     var value=storage.get();
+     if(value==null){
+       if(now<retryAt) return null;
+       retryAt=now+MEMORY_RETRY_MS;
+       value=reserve();
+     } else if(value.rgb.length<capacity){
+       storage.clear();
+       value=reserve();
+     }
+     return released ? null : value;
+   }
+
+   void clear(){
+     released=true;
+     storage.clear();
+   }
+
+ }
+
+ private ScheduledFuture<?>schedule(Runnable action,long delay,TimeUnit unit){
+   try{
+     return closed ? null : worker.schedule(action,delay,unit);
+   } catch(RejectedExecutionException stopped){
+     if(!closed) throw stopped;
+     return null;
+   }
+ }
+
+ private void pump(){
+   long start=System.nanoTime();
+   try{
+     update(now());
+   } catch(IOException invalid){
+     showing=null;
+     log.debug("Could not open queued HCW replay",invalid);
+   } catch(OutOfMemoryError exhausted){
+     outOfMemory();
+   } catch(RuntimeException error){
+     log.warn("Could not display HCW replay",error);
+     end();
+   } finally{
+     long delay=pacer.delay(start,System.nanoTime(),playback!=null && playback.playing);
+     nextPump=schedule(this::pump,delay,NANOSECONDS);
+   }
+ }
+
+ private void update(long now) throws IOException{
+   if(!active.current()) return;
+   var relay=active.relay;
+   if(relay!=null && clientRevision!=0) relay.poll(now);
+   String removed=relay==null ? null : relay.removed;
+   if(inbox.moderate(removed)){
+     listener.moderated(removed);
+     pending.removeIf(Screening::removed);
+     if(showing!=null && showing.removed()) end();
+     listener.historyChanged();
+   }
+   if(now>=sweepAt){
+     sweepAt=now+1000;
+     recent.expire(now);
+     inbox.expire(now);
+   }
+   if(stalled()){
+     if(scene!=null) interrupted();
+     return;
+   }
+   var event=relay==null || clientRevision==0 ? null : relay.nextEvent();
+   if(!active.current()) return;
+   if(event==null) announcements.expire(now);
+   else receive(event);
+
+   if(showing!=null && showing.expiresAt<=now) end();
+   if(pair!=null && pair.other!=null &&(!available(primary,now) || !available(pair.other,now)))
+     removeAlternate();
+   pending.removeIf(item -> item.expiresAt<=now);
+   var first=pending.isEmpty() ? null : pending.get(0);
+   boolean ready=first!=null && first.enabled();
+   if(playback!=null && playback.expired(now,ready)){
+     if(!ready && playback.start<playback.duration && listener.loopReplays())
+       playback.control('p',0,0,scene,now);
+     else end();
+   }
+   if(scene==null && ready){
+     showing=pending.remove(0);
+     showing.open(now);
+   }
+   if(scene!=null && playback==null && now-showing.started>25000) startPlaying(now);
+   if(playback!=null) present(now);
+ }
+
+ private void present(long now){
+   boolean advancing=playback.playing;
+   playback.advance(now);
+   var resolution=raster.resolution;
+   if(resolution!=null && resolution.update(listener.replayWidth(),!playback.playing,now)) dirty=true;
+   if(!advancing && !dirty && smoothing==displayedFilter) return;
+   var buffers=raster.frame(now());
+   if(buffers==null){
+     outOfMemory();
+     return;
+   }
+   dirty=false;
+   long start=System.nanoTime();
+   renderFrame(buffers,playback.time(now));
+   if(advancing && playback.finished) playback.finalFrameRendered(now());
+   if(resolution!=null) resolution.rendered(now,System.nanoTime()-start);
+   if(!showing.shown) showing.firstFrame();
+   else if(pair!=null && pair.visible() && !pair.played){
+     played(pair.other.id,pair.scene.clip);
+     pair.played=true;
+   }
+ }
+
+ void renderFrame(ReplayRaster buffers,int time){
+   buffers.smoothing=displayedFilter=smoothing;
+   if(pair!=null && pair.visible()){
+     try{
+       if(pair.split){
+         renderPass(buffers,time,!pair.selected,Pass.COMPANION);
+         renderPass(buffers,time,pair.selected,Pass.FOCUS);
+       } else renderPass(buffers,time,true,Pass.SINGLE);
+       return;
+     } catch(RuntimeException|OutOfMemoryError error){
+       cameraFailed(error);
+     }
+     time=max(playback.start,min(time,playback.duration));
+   }
+   renderPass(buffers,time,false,Pass.SINGLE);
+ }
+
+ private void renderPass(ReplayRaster buffers,int time,boolean alternate,Pass pass){
+   buffers.pass=pass;
+   buffers.alternate=alternate;
+   var partner=pair==null ? null : pair.partner(alternate);
+   var target=alternate ? pair.scene : scene;
+   target.renderPixels(buffers,sceneId,time+target.clip.playbackOffset,playback,partner);
+   listener.frame(buffers);
+ }
+
+ private void played(UUID id,ReplayClip clip){
+   inbox.played(id,clip);
+   if(id==null) return;
+   pending.removeIf(p -> !p.manual && p.entry!=null && id.equals(p.entry.id));
+ }
+
+ private synchronized void startPlaying(long now){
+   if(playback!=null) return;
+   if(closed || !sameSession() || !showing.enabled()){
+     end();
+     return;
+   }
+   if(stalled()){
+     interrupted();
+     return;
+   }
+   if(!scene.hasPlayerModel()){
+     end();
+     listener.notice("The player model is unavailable. Try playing this replay again shortly.");
+     return;
+   }
+   playback=new ReplayPlayback(scene.clip,now,listener.replayStyle());
+   dirty=true;
+   scene.clip.stats=ReplayStats.forClip(scene.clip);
+   listener.open(sceneId,scene.clip);
+ }
+
+ private void releaseScene(){
+   searchJob.set(null);
+   query++;
+   showing=null;
+   playback=null;
+   scene=null;
+   primary=null;
+   pair=null;
+   if(raster!=null) raster.clear();
+   raster=null;
+ }
+
+ private void end(){
+   releaseScene();
+   listener.end();
+ }
+
+ private void outOfMemory(){
+   allocationFailed();
+   interrupted();
+ }
+
+ private boolean stalled(){
+   if(scene==null || !raster.released) return lowOnMemory();
+   allocationFailed();
+   return true;
+ }
+
+ private void interrupted(){
+   if(showing!=null) showing.retry();
+   end();
+   listener.notice(LOW_MEMORY_NOTICE);
+ }
+
+ @Override public synchronized void close(){
+   synchronized(gate){
+     closed=true;
+     resetOwner();
+     if(epoch.relay!=null) epoch.relay.close();
+     recent.close();
+     capture.close();
+     ranker.shutdownNow();
+     worker.shutdownNow();
+   }
+ }
+
+ final class Assets{
+   private final ReplayScene target;
+   private final RasterBuffers buffers=raster;
+   private final boolean optional;
+   final ReplayClip clip;
+   final long budget;
+
+   Assets(ReplayScene view,long limit){
+     target=view;
+     clip=view.clip;
+     optional=view!=scene;
+     budget=limit;
+   }
+
+   boolean active(){
+     return !closed && !buffers.released &&(optional ? isAlternate(target) : scene==target);
+   }
+
+   boolean ready(ReplayScene.World world){
+     return !active() || submit(() ->{
+       if(!active()) return;
+       target.world=world;
+       if(optional) finishAlternate(target);
+       else {
+         spare=ASSET_BUDGET-world.bytes;
+         startPlaying(now());
+       }
+     });
+   }
+
+   boolean exhausted(){
+     if(!optional){
+       allocationFailed();
+       buffers.clear();
+       return true;
+     }
+     return submit(() ->{ if(isAlternate(target)) abandonCamera(); },null);
+   }
+ }
 }
