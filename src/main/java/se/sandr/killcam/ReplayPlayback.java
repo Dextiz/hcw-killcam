@@ -22,18 +22,16 @@ final class ReplayPlayback {
   boolean playing = true, finished;
   Camera camera;
   private Camera saved3d;
-  private final boolean hasRealView;
   int speed = 2;
   private long anchor;
   private int halfMillis;
 
   ReplayPlayback(ReplayClip clip, long now, ReplayStyle style) {
     duration = clip.availableUntil();
-    hasRealView = clip.hasRealView();
     start = clip.availableFrom;
     halfMillis = start * 2;
     closeDelay = clip.test ? 3000 : FINAL_FRAME_MS;
-    if (hasRealView && style == ReplayStyle.REPLAY_3D_FIRST) selectView(REPLAY_3D, null, 0);
+    if (clip.hasRealView() && style == ReplayStyle.REPLAY_3D_FIRST) selectView(REPLAY_3D, null, 0);
     anchor = now;
   }
 
@@ -88,7 +86,7 @@ final class ReplayPlayback {
     }
     if (view != REPLAY_3D || camera != null) return false;
     if (scene != null) {
-      Camera recorded = PovProjection.manual(scene.clip, max(start, min(duration, time)));
+      Camera recorded = PovProjection.manual(scene.clip, time);
       if (recorded != null) saved3d = recorded;
     }
     if (saved3d == null) {
@@ -100,6 +98,7 @@ final class ReplayPlayback {
   }
 
   boolean control(char op, int a, int b, ReplayScene scene, long now) {
+    boolean hasRealView = scene.clip.hasRealView();
     if (op == 'v') return hasRealView
         && selectView(a, a == REPLAY_3D ? scene : null, b);
     if (hasRealView && camera == null && (op == 'r' || op == 'o' || op == 'z' || op == 'm')) return false;
@@ -130,7 +129,7 @@ final class ReplayPlayback {
       case 'o':
       case 'z':
       case 'm':
-        if (camera == null) camera = scene.camera(time(now));
+        if (camera == null) camera = scene.camera(time(now) + scene.clip.playbackOffset);
         moveCamera(op, a, b);
         break;
     }

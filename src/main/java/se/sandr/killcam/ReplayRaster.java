@@ -138,7 +138,7 @@ final class ReplayRaster {
   static final class Mesh {
     final short[] xyz, indices;
     final int[] colors;
-    final int height, radius;
+    final int height, radius, model;
     final Mapping[] maps;
     final boolean groundEffect;
   }

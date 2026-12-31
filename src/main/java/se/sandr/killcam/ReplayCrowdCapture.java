@@ -313,7 +313,15 @@ final class ReplayCrowdCapture {
   Actor shooter(Launch flight, Player local) {
     if (flight.source != null) return flight.source;
     Actor target = flight.target;
-    if (target == null || target == local || target != local.getInteracting()
+    if (target == local) {
+      Actor shooter = null;
+      for (Actor actor : actors) if (actor.getInteracting() == local && flight.startsAt(actor)) {
+        if (shooter != null || !(actor instanceof Player) || actor.getWorldView() != local.getWorldView()) return null;
+        shooter = actor;
+      }
+      return shooter;
+    }
+    if (target == null || target != local.getInteracting()
         || target.getWorldView() != local.getWorldView() || !flight.startsAt(local)) return null;
     for (Actor actor : actors)
       if (actor != target && actor.getInteracting() == target && flight.startsAt(actor)) return null;

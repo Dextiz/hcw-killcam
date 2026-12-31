@@ -78,7 +78,7 @@ final class ReplayUpload {
   }
 
   RecentDeaths.Death sharedView(RecentDeaths.Death local) throws IOException {
-    if (!RealViewPacket.hasCamera(bytes) || kind != ReplayDetails.HCW || !id.equals(local.id) || local.fromRelay) return null;
+    if (kind != ReplayDetails.HCW || !id.equals(local.id) || local.fromRelay) return null;
     var packet = RealViewPacket.received(bytes);
     var copy = packet.entry(id, ReplayArchiveClient.decodePublic(packet), local.receivedAt, local.expiresAt, true);
     if (copy.pk != local.pk || !copy.player.equals(local.player) || copy.revision != local.revision

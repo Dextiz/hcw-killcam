@@ -98,7 +98,7 @@ final class ReplayEngine implements AutoCloseable {
       scene = new ReplayScene(clip);
       raster = new RasterBuffers(clip.pov, listener.replayWidth() >= 0);
       sceneId++;
-      primaryEntry = !clip.localOnly() && clip.hasRealView() && clip.kind == ReplayDetails.HCW ? entry : null;
+      primaryEntry = !clip.localOnly() && clip.kind == ReplayDetails.HCW ? entry : null;
       spareAssetBytes = 0;
       load(scene, ASSET_BUDGET);
     }
@@ -483,7 +483,7 @@ final class ReplayEngine implements AutoCloseable {
     if (pair != null || lowOnMemory() || !matched(base, other, time)) return;
     try {
       ReplayClip clip = playbackClip(other);
-      if (!clip.hasRealView() || !ReplayCodec.validRelayPayload(clip) || !ReplayPair.sameScene(scene.clip, clip)) return;
+      if (!ReplayCodec.validRelayPayload(clip) || !ReplayPair.sameScene(scene.clip, clip)) return;
       clip.playedFingerprint = Arrays.hashCode(other.data);
       clip.revision = scene.clip.revision;
       clip.stats = ReplayStats.forClip(clip);
@@ -515,23 +515,25 @@ final class ReplayEngine implements AutoCloseable {
       return;
     }
     boolean split = view == ReplayPlayback.SPLIT_SCREEN;
+    if (split && (!scene.clip.hasRealView() || !pair.scene.clip.hasRealView())) return;
     boolean next = split ? pair.selected : (view == ReplayPlayback.PK_CAM) != (scene.clip.pkVictim != null);
-    if (split == pair.split && next == pair.selected && playback.camera == null) return;
+    if (split == pair.split && next == pair.selected) return;
+    boolean in3d = playback.camera != null || !activeScene().clip.hasRealView();
     pair.split = split;
     pair.selected = next;
-    int from = split ? max(scene.clip.availableFrom, pair.scene.clip.availableFrom)
-        : activeScene().clip.availableFrom;
-    int until = split ? min(scene.clip.availableUntil(), pair.scene.clip.availableUntil())
-        : activeScene().clip.availableUntil();
-    playback.switchRecording(from, until, now());
+    long now = now();
+    var other = pair.visible() ? pair.scene.clip : scene.clip;
+    playback.switchRecording(scene.clip.startWith(other), scene.clip.endWith(other), now);
+    var target = activeScene();
+    if (!split && in3d && target.clip.hasRealView())
+      playback.camera = target.camera(playback.time(now) + target.clip.playbackOffset);
     dirty = true;
   }
 
   private void leaveSplitFor3D() {
     if (pair != null && pair.split && playback.camera != null) {
       pair.split = false;
-      var clip = activeScene().clip;
-      playback.range(clip.availableFrom, clip.availableUntil(), now());
+      if (!pair.selected) playback.range(scene.clip.availableFrom, scene.clip.availableUntil(), now());
     }
   }
 
@@ -1385,7 +1387,8 @@ final class ReplayEngine implements AutoCloseable {
     buffers.pass = pass;
     buffers.alternate = alternate;
     var partner = pair == null ? null : pair.partner(alternate);
-    (alternate ? pair.scene : scene).renderPixels(buffers, sceneId, time, playback, partner);
+    var target = alternate ? pair.scene : scene;
+    target.renderPixels(buffers, sceneId, time + target.clip.playbackOffset, playback, partner);
     listener.frame(buffers);
   }
 

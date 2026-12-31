@@ -332,7 +332,7 @@ final class SceneArt {
       else cost += 24L + 40L * maps.length;
     }
     if (world.bytes + cost > budget) { world.complete = false; return; }
-    world.models.put(key, new Mesh(xyz, indices, colors, height, radius, maps, groundEffect));
+    world.models.put(key, new Mesh(xyz, indices, colors, height, radius, fx == null ? -1 : fx.modelId, maps, groundEffect));
     world.bytes += cost;
   }
 

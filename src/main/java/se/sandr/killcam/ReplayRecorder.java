@@ -12,7 +12,7 @@ import se.sandr.killcam.KillCamRuntime.Sample;
 
 final class ReplayRecorder {
   static final long CONFIRM_WINDOW = 60000, LOAD_GRACE_MS = 3000;
-  private static final long PK_GRACE = 3000;
+  private static final long PK_GRACE = 3000, PK_HISTORY = 6000;
 
   @RequiredArgsConstructor
   enum Recorded {
@@ -172,7 +172,7 @@ final class ReplayRecorder {
   }
 
   private Sample knockout(Sample notice, String victim) {
-    long earliest = notice.time - PK_GRACE;
+    long earliest = notice.time - PK_HISTORY;
     for (var it = history.descendingIterator(); it.hasNext();) {
       var row = it.next();
       if (row.time < earliest) break;
@@ -275,8 +275,8 @@ final class ReplayRecorder {
   private int offset(Sample row) { return (int)(row.time - marker.time + BEFORE); }
 
   private void trim(Sample sample) {
-    if (sample.hcw && sample.fallenOpponent != null) holdUntil = sample.time + PK_GRACE;
-    long start = sample.time - BEFORE - (holdUntil != 0 && sample.time <= holdUntil ? PK_GRACE : 0);
+    if (sample.hcw && sample.fallenOpponent != null) holdUntil = sample.time + PK_HISTORY;
+    long start = sample.time - BEFORE - (holdUntil != 0 && sample.time <= holdUntil ? PK_HISTORY : 0);
     while (history.size() > 1) {
       var seed = history.removeFirst();
       if (history.getFirst().time >= start) {

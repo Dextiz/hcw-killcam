@@ -163,22 +163,21 @@ final class ReplayScene {
     }
     try {
       Arrays.fill(r.rgb, 0, r.width * r.height, 0x242b2a);
-      scenery();
+      scenery(x, y, turn(a.yaw, b.yaw, u));
       if (f.state.visible) {
         hits.clear();
         r.targets.width = pov ? clip.pov.at(CAM, time)[8] : WIDTH;
         scale = (float) r.width / r.targets.width;
         var icons = clip.overheadAt(time);
-        figure(-1, ~f.look, clip.name, 0, a, b, u, h.hp, h.max, icons == null ? null : icons.player, world);
+        figure(-1, ~f.look, clip.name, 0, a, b, u, h.hp, h.max, icons == null ? null : icons.player, this);
         var npc = f.state.npc;
         if (npc != null) {
           var n = next.state.npc;
           figure(-2, npc.id, null, 0, npc.actor, n != null && n.id == npc.id ? n.actor : null,
-              part(f.time, next.time), npc.hp, npc.scale, icons == null ? null : icons.npc, world);
+              part(f.time, next.time), npc.hp, npc.scale, icons == null ? null : icons.npc, this);
           if (npc.crowdKey >= 0) hits.put(npc.crowdKey, hits.get(-2));
         }
-        crowd(partner, npc);
-        flights();
+        flights(crowd(partner, npc));
         r.finish();
         splats(i);
       } else r.finish();
@@ -206,7 +205,7 @@ final class ReplayScene {
     animated(key, pose, world.get(pose), null, 0, x, y, z, yaw, 0);
   }
 
-  private void scenery() {
+  private void scenery(float playerX, float playerY, float yaw) {
     r.targets.items = world.items;
     land.draw(r, false);
     int index = clip.arena.frameAt(time);
@@ -234,7 +233,8 @@ final class ReplayScene {
     for (var n : snap.tornadoes)
       draw(-3-n.index, storm(n), n.x, n.y, land.height(n.x/128f, n.y/128f), n.yaw);
     var next = index >= 0 && index+1 < clip.arena.frames.size() ? clip.arena.frames.get(index+1) : null;
-    int start = next == null ? 0 : clip.arena.frames.get(index).time;
+    int start = index < 0 ? 0 : clip.arena.frames.get(index).time;
+    var actor = snap.impacts.isEmpty() ? null : clip.stateAt(start).actor;
     float t = next == null || next.time - start > 240 ? 0 : part(start, next.time);
     for (var p : snap.impacts) {
       Mesh to = null;
@@ -245,6 +245,11 @@ final class ReplayScene {
         }
       var mesh = world.get(effect(p.id, p.frame));
       if (mesh == null) continue;
+      if (p.height > 16 && p.x == x(actor)*128 && p.y == y(actor)*128) {
+        if (!released(this, actor, mesh))
+          r.draw(mesh, to, t, playerX*128, playerY*128, land.height(playerX, playerY)+p.height, yaw, 0);
+        continue;
+      }
       float x = p.x/128f, y = p.y/128f;
       int cell = land.cell(x, y);
       var floor = land.floor(cell);
@@ -259,11 +264,11 @@ final class ReplayScene {
     }
   }
 
-  private void crowd(ReplayPair.Partner pair, KillCamRuntime.NpcData npc) {
+  private ReplayPair.Partner crowd(ReplayPair.Partner pair, KillCamRuntime.NpcData npc) {
     int i = clip.crowd.frameAt(time);
-    if (i < 0) return;
+    if (i < 0) return null;
     var f = clip.crowd.frames.get(i);
-    if (clip.sceneAt(f.time) != scene) return;
+    if (clip.sceneAt(f.time) != scene) return null;
     var next = clip.crowd.frames.get(min(i+1, clip.crowd.frames.size()-1));
     var paired = pair == null ? null : pair.member(clip, i, time);
     var names = clip.publicTrack || clip.fromRelay ? clip.sharedNames : clip.names;
@@ -274,13 +279,14 @@ final class ReplayScene {
       for (var n : next.members) if (n.key == m.key && n.model == m.model) { b = n.actor; break; }
       int hp = m.actor.barAt(time - f.time), max = ReplayPrecision.BAR_WIDTH;
       int[][] icons = null;
-      World source = world;
+      ReplayScene source = this;
       if (m == paired) {
-        source = pair.source.world;
-        var overhead = pair.source.clip.overheadAt(time);
+        source = pair.source;
+        int at = pair.peerTime(clip, time);
+        var overhead = pair.source.clip.overheadAt(at);
         if (overhead != null) icons = overhead.player;
         if (hp < 0) {
-          var h = pair.source.clip.healthAt(time);
+          var h = pair.source.clip.healthAt(at);
           hp = h.hp;
           max = h.max;
         }
@@ -288,6 +294,7 @@ final class ReplayScene {
       figure(m.key, m.model, names.get(m.key), names.combat(m.key), m.actor, b,
           part(f.time, next.time), hp, max, icons, source);
     }
+    return paired == null ? null : pair;
   }
 
   private static final int[] BARS = {2176,2431,2178,2180,2971,2182,5609,2184,0,2186,0,2188,0,2190};
@@ -297,8 +304,18 @@ final class ReplayScene {
     return scale % 10 == 0 && i >= 0 && i < BARS.length && BARS[i] != 0 ? BARS[i] : BARS[0];
   }
 
+  private boolean released(ReplayScene source, ActorData a, Mesh held) {
+    if (held != null) for (var s : source.clip.crowd.shots) {
+      int age = time - clip.playbackOffset + source.clip.playbackOffset - s.time - s.delay;
+      if (age < 0 || age > 150 || s.fromX != a.x || s.fromY != a.y) continue;
+      var shot = source.world.get(effect(s.effect, 0));
+      if (shot != null && shot.model == held.model) return true;
+    }
+    return false;
+  }
+
   private void figure(int key, int id, String label, int level, ActorData a, ActorData b, float t,
-      int hp, int max, int[][] icons, World source) {
+      int hp, int max, int[][] icons, ReplayScene source) {
     if (!near(a, b)) { b = a; t = 0; }
     Pose pose = actor(id, a);
     Mesh mesh = world.get(pose);
@@ -319,7 +336,8 @@ final class ReplayScene {
           to = world.models.get(effect(q.id, q.frame));
           break;
         }
-      r.draw(world.get(effect(s.id, s.frame)), to, t, x*128, y*128, z+s.height, yaw, 0);
+      var spot = world.get(effect(s.id, s.frame));
+      if (!released(source, a, spot)) r.draw(spot, to, t, x*128, y*128, z+s.height, yaw, 0);
     }
     int h = max(50, mesh.height);
     var middle = r.project(new Vertex(), x*128, y*128, z+(id < 0 ? 145 : min(145, h*.65f)));
@@ -330,7 +348,7 @@ final class ReplayScene {
       var top = r.project(new Vertex(), x*128, y*128, z+h+16);
       float cx = top.x/scale, cy = top.y/scale;
       middle.bar = round(cy);
-      var art = source.icons;
+      var art = source.world.icons;
       r.targets.labels.add((g,d) -> overhead(g, round(cx*d), round(cy*d), hp, max,
           key == -2 ? barId(max) : BARS[0], icons, art));
     }
@@ -407,40 +425,43 @@ final class ReplayScene {
     }
   }
 
-  private void projectile(int id, int age, float x, float y, float z, float yaw) {
-    var frames = world.phases.get(id);
+  private void projectile(World art, int id, int age, float x, float y, float z, float yaw) {
+    var frames = art.phases.get(id);
     if (frames == null) {
-      draw(null, effect(id, 0), x, y, z, yaw);
+      r.draw(art.get(effect(id, 0)), null, 0, x, y, z, yaw, 0);
       return;
     }
     int t = age % frames[frames.length-1], i = 0;
     while (t >= frames[i+1]) i++;
     float u = (float) (t-frames[i]) / (frames[i+1]-frames[i]);
-    r.draw(world.get(effect(id, i)), world.models.get(effect(id, (i+1) % (frames.length-1))), u, x, y, z, yaw, 0);
+    r.draw(art.get(effect(id, i)), art.models.get(effect(id, (i+1) % (frames.length-1))), u, x, y, z, yaw, 0);
   }
 
-  private void flights() {
-    var tape = clip.pov;
+  private void samples(ReplayClip recording, int at, Map<Integer, ReplayCrowd.Shot> selected) {
+    var tape = recording.pov;
     measured.clear();
-    paths.clear();
-    if (tape != null) for (int i = tape.index(PROJECTILE, time); i >= 0; i--) {
+    if (tape != null) for (int i = tape.index(PROJECTILE, at); i >= 0; i--) {
       var rows = tape.rows(PROJECTILE);
       var row = rows.get(i);
-      if (time - row.t > 75 || scene != clip.sceneAt(row.t)) break;
+      if (at - row.t > 75 || scene != recording.sceneAt(row.t)) break;
       int[] v = row.v;
+      if (selected != null) {
+        var shot = selected.get(v[KEY]);
+        if (shot == null || shot.effect != v[EFFECT]) continue;
+      }
       if (!measured.add(v[KEY])) continue;
-      int age = v[AGE]*CYCLE + time-row.t;
+      int age = v[AGE]*CYCLE + at-row.t;
       if (age >= (v[LIFE]+1)*CYCLE) continue;
       float yaw = v[YAW];
-      var a = clip.stateAt(row.t).actor;
+      var a = recording.stateAt(row.t).actor;
       float x = x(a)*128+v[X], y = y(a)*128+v[Y], z = land.height(x(a), y(a))+v[Z];
       for (int j = i+1; j < rows.size() && j <= i+MAX_ACTIVE*2; j++) {
         var next = rows.get(j);
-        if (next.t-row.t > 100 || clip.sceneAt(next.t) != scene) break;
+        if (next.t-row.t > 100 || recording.sceneAt(next.t) != scene) break;
         int[] q = next.v;
         if (q[KEY] != v[KEY] || q[EFFECT] != v[EFFECT] || q[AGE] <= v[AGE]) continue;
-        var b = clip.stateAt(next.t).actor;
-        float u = part(row.t, next.t);
+        var b = recording.stateAt(next.t).actor;
+        float u = part(row.t + time - at, next.t + time - at);
         x = mix(x, x(b)*128+q[X], u);
         y = mix(y, y(b)*128+q[Y], u);
         z = mix(z, land.height(x(b),y(b))+q[Z], u);
@@ -448,21 +469,34 @@ final class ReplayScene {
         age = Math.round(mix(v[AGE]*CYCLE, q[AGE]*CYCLE, u));
         break;
       }
-      paths.add(v[EFFECT], age, v[LIFE]*CYCLE, x, y);
-      projectile(v[EFFECT], age, x, y, z, yaw);
+      if (selected == null) paths.add(v[EFFECT], age, v[LIFE]*CYCLE, x, y);
+      projectile(world, v[EFFECT], age, x, y, z, yaw);
     }
+  }
+
+  private void flights(ReplayPair.Partner peer) {
+    paths.clear();
+    samples(clip, time, null);
+    if (peer != null && !peer.measured.isEmpty())
+      samples(peer.source.clip, peer.peerTime(clip, time), peer.measured);
     for (var f : clip.frames) {
       var shot = f.state.shot;
       if (shot == null || clip.sceneAt(f.time) != scene) continue;
       float x = x(f.state.actor), y = y(f.state.actor);
       float u = shot.outgoing ? 0 : 1;
-      flight(shot.id, time-f.time-shot.delay, shot.duration, x+shot.dx*u, y+shot.dy*u,
+      flight(this, shot.id, time-f.time-shot.delay, shot.duration, x+shot.dx*u, y+shot.dy*u,
           x+shot.dx*(1-u), y+shot.dy*(1-u), shot.outgoing
               ? f.state.npc == null ? ReplayCrowd.Shot.TILE : f.state.npc.crowdKey
               : ReplayCrowd.Shot.LOCAL);
     }
-    for (var s : clip.crowd.shots) if (scene == clip.sceneAt(s.time))
-      flight(s.effect, time-s.time-s.delay, s.duration, s.fromX+.5f, s.fromY+.5f, s.toX+.5f, s.toY+.5f, s.target);
+    for (var s : clip.crowd.shots) {
+      int age = time - s.time - s.delay;
+      if (age < 0 || age > s.duration || scene != clip.sceneAt(s.time) || peer != null && peer.measured.containsValue(s)) continue;
+      flight(this, s.effect, age, s.duration, s.fromX+.5f, s.fromY+.5f, s.toX+.5f, s.toY+.5f, s.target);
+    }
+    if (peer != null) for (var s : peer.missing)
+      flight(peer.source, s.effect, peer.peerTime(clip, time)-s.time-s.delay, s.duration,
+          s.fromX+.5f, s.fromY+.5f, s.toX+.5f, s.toY+.5f, ReplayCrowd.Shot.LOCAL);
   }
 
   private ActorData target(int key) {
@@ -479,7 +513,7 @@ final class ReplayScene {
     return null;
   }
 
-  private void flight(int id, int age, int duration, float a, float b, float x, float y, int key) {
+  private void flight(ReplayScene source, int id, int age, int duration, float a, float b, float x, float y, int key) {
     if (age < 0 || age > duration || duration <= 0) return;
     var recipient = target(key);
     if (recipient != null) {
@@ -489,6 +523,22 @@ final class ReplayScene {
     float t = age / (float) duration, px = mix(a,x,t)*128, py = mix(b,y,t)*128;
     if (paths.match(id, age, duration, px, py)) return;
     float z = mix(land.height(a, b), land.height(x, y), t) + 72 + 160*t*(1-t);
-    projectile(id, age, px, py, z, (float) atan2(a-x, b-y)/ANGLE);
+    float angle = (float) atan2(a-x, b-y);
+    var shot = source.world.get(effect(id, 0));
+    var arena = source.clip.arena;
+    int i = arena.frameAt(time - clip.playbackOffset + source.clip.playbackOffset - age);
+    if (shot != null && i >= 0) for (var p : arena.frames.get(i).snapshot.impacts) {
+      if (p.height <= 16 || p.x != a*128 || p.y != b*128) continue;
+      var held = source.world.get(effect(p.id, p.frame));
+      if (held == null || held.model != shot.model || held.xyz.length != shot.xyz.length) continue;
+      float shift = 0;
+      for (int j = 2; j < held.xyz.length; j += 3) shift += held.xyz[j] - shot.xyz[j];
+      shift *= 3*(1-t) / held.xyz.length;
+      px += shift*sin(angle);
+      py += shift*cos(angle);
+      z += (p.height + held.height - shot.height - 72)*(1-t);
+      break;
+    }
+    projectile(source.world, id, age, px, py, z, angle/ANGLE);
   }
 }

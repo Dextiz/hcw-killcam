@@ -129,16 +129,44 @@ public class ReplayPairTest {
     assertFalse(ReplayPair.matches(pk, death));
   }
 
-  @Test public void rejectsWrongIdentitiesVersionsAndMissingCameras() throws Exception {
+  @Test public void publicPairsDoNotRequireRealView() throws Exception {
+    var kill = recording(true);
+    var death = recording(false);
+    death.pov = null;
+    var view = entry(death, 100_001);
+    assertTrue(ReplayPair.matches(entry(kill, 100_000), view));
+    kill.pov = null;
+    var pk = entry(kill, 100_000);
+    assertTrue(ReplayPair.matches(view, pk));
+    assertTrue(ReplayPair.matches(pk, entry(recording(false), 100_001)));
+  }
+
+  @Test public void alignsOnlyCorroboratedHitsOnTheVictim() {
+    var death = recording(false);
+    var pk = recording(true);
+    death.frames.clear();
+    pk.frames.clear();
+    for (int i = 0; i < 2; i++) {
+      int t = death.eventTime() - 1800 + 1800 * i;
+      var hit = new KillCamRuntime.State();
+      hit.hit = new int[] {0, 3 + i};
+      death.frames.add(new ReplayClip.Frame(t, 0, hit));
+      var seen = hit.copy();
+      seen.hitPlayer = 25;
+      pk.frames.add(new ReplayClip.Frame(t - 4200 - i * 18, 0, seen));
+    }
+    assertEquals(4218, ReplayPair.delay(death, pk));
+    pk.frames.get(0).state.hitPlayer = 26;
+    assertEquals(-1, ReplayPair.delay(death, pk));
+  }
+
+  @Test public void rejectsWrongIdentitiesAndVersions() throws Exception {
     var pk = entry(recording(true), 100_000);
     var death = recording(false);
     death.name = "Another";
     assertFalse(ReplayPair.matches(pk, entry(death, 100_001)));
     death = recording(false);
     death.revision++;
-    assertFalse(ReplayPair.matches(pk, entry(death, 100_001)));
-    death = recording(false);
-    death.pov = null;
     assertFalse(ReplayPair.matches(pk, entry(death, 100_001)));
     death = recording(false);
     death.killer = null;

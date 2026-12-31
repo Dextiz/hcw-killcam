@@ -34,7 +34,7 @@ Search by player name across pages. Press **Esc** to clear the search. Use **Pre
 
 Turn off **Replay announcements** to hide new **Click to play** chat links. The camera icon and sound work even with **HCW on regular worlds** turned off. New profiles use **You Are Dead!** at 30% volume.
 
-When both players share matching HCW recordings with camera data, **PK Cam** and **Death Cam** switch perspectives at the current time. **Split Screen** shows both at once. Choose **Real Play First** or **3D Replay First** under **Replay style**. You can switch between all available views during playback. Clips without a recorded camera always open in 3D.
+When both players share matching, verified HCW recordings, **PK Cam** and **Death Cam** switch perspectives at the current time, even in 3D. **Real View** is available for each player who shared camera data. **Split Screen** requires both cameras. Choose **Real Play First** or **3D Replay First** under **Replay style**. Clips without a recorded camera always open in 3D.
 
 | PK Cam | Death Cam |
 | --- | --- |

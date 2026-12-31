@@ -29,7 +29,10 @@ final class ReplayClip {
   boolean test, normalWorld, localMotion, tenFour;
   boolean unconfirmed;
   boolean rich, publicTrack, fromRelay;
-  int availableFrom;
+  int availableFrom, playbackOffset;
+
+  int startWith(ReplayClip other) { return max(availableFrom, other.availableFrom - other.playbackOffset); }
+  int endWith(ReplayClip other) { return min(availableUntil(), other.availableUntil() - other.playbackOffset); }
 
   boolean hasRealView() { return pov != null && pov.hasCamera(); }
 
