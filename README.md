@@ -4,139 +4,131 @@ https://github.com/user-attachments/assets/a67d2f29-a850-4d43-a823-e9df238b9240
 
 **Run It Back** · [HC Kill Cam 2.0 preview](https://github.com/Dextiz/hcw-killcam/pull/4) · 57 seconds · Unmute for sound
 
-Formerly **HCW Kill Cam**. Version 1.2 adds optional Hardcore Ironman and Hardcore Group Ironman replays. Your settings and saved replays stay in place.
+**2.0.1** is [in review on the RuneLite Plugin Hub](https://github.com/runelite/plugin-hub/pull/23438). [Browse the 2.0.1 source](https://github.com/Dextiz/hcw-killcam/tree/c3536135af8fa36b9a89603965a97af375c1ad1c).
 
-Replay the last **10 seconds before** a hardcore death and **4 seconds after**. See the fight from the player’s perspective, move the camera and inspect the scene. The plugin records game events and reconstructs the fight in RuneLite using your local game cache. It never records your screen or microphone.
+Watch the last **10 seconds before** a Hardcore death and up to **4 seconds after**. Follow the player's camera, fly around the scene in 3D or watch both sides of a Hardcore Worlds fight on one timeline.
 
-[Install HC Kill Cam from the RuneLite Plugin Hub](https://runelite.net/plugin-hub/show/hcw-killcam) · [How it works](#how-it-works) · [Sharing and privacy](#sharing-and-privacy)
+[Plugin Hub](https://runelite.net/plugin-hub/show/hcw-killcam) · [Boss replays](#boss-replays) · [Controls](#watching-replays) · [How it works](#how-it-works) · [Sharing and privacy](#sharing-and-privacy)
+
+## What's new in 2.0.1
+
+- Replays loop by default unless another replay is queued. Turn off **Extra → Loop replays** to play each clip once.
+- Hide replay links in chat and choose which view opens first.
+- Switch between PK Cam and Death Cam in 3D when both players share an HCW fight.
+- See more accurate projectiles, hitsplats and boss effects.
+- Find ordinary deaths on regular worlds in Local Deaths. These stay on your device.
+
+[![Split Screen shows Ash Scout on 1 HP and Birch Guard on 0 HP at the same instant.](https://raw.githubusercontent.com/Dextiz/hcw-killcam/c3536135af8fa36b9a89603965a97af375c1ad1c/docs/media/2.0/split-screen.png)](https://raw.githubusercontent.com/Dextiz/hcw-killcam/c3536135af8fa36b9a89603965a97af375c1ad1c/docs/media/2.0/entrana.mp4)
+
+**[Watch the Entrana duel · 29 seconds](https://raw.githubusercontent.com/Dextiz/hcw-killcam/c3536135af8fa36b9a89603965a97af375c1ad1c/docs/media/2.0/entrana.mp4)** · A simulated Dharok fight. The two cameras share the same clock. The video is silent.
+
+## Supported modes
+
+| World | Event |
+| --- | --- |
+| Hardcore Worlds (HCW) | Your death or an announced player kill |
+| Regular worlds · Hardcore Ironman (HCIM) | Confirmed loss of Hardcore status |
+| Regular worlds · Hardcore Group Ironman (HCGIM) | Confirmed loss of a group life |
+
+Ordinary deaths on regular worlds stay in **Local Deaths** and cannot be shared. Unconfirmed Hardcore losses also stay local. Under **Types of deaths**, choose which replays to receive. **Normal Worlds** offers **HCIM**, **HCGIM** or **Both** and defaults to **Off**. You can also filter by friends, clan or minimum total level. Viewing filters never enable sharing.
 
 ## Try a replay
 
-Open **Death replays → Local Deaths** and press **Play** beside a demo. Or type `::killcamdemo` in game to cycle through Corrupted Gauntlet, Doom and Obor. Pick a specific one with `::killcamdemo cg`, `::killcamdemo doom` or `::killcamdemo obor`. The three bundled demos play locally. **Hide demos** collapses the list.
+1. Open **HC Kill Cam** in the RuneLite sidebar. Choose **Viewer only** under **Recent Deaths** to watch shared clips without automatic uploads.
+2. Select **Play** on a gold entry. Watched clips turn gray and show **Replay**.
+3. Choose **Real View** to follow the recorded camera or **3D Replay** to control the camera yourself. An older recording without a camera opens in 3D.
 
-## What's new in 1.2.0
-
-- **Death and PK replays** use the new 10 + 4 second timeline. A PK can show damage on the opponent, including the final hit. Existing recordings keep their original timing.
-- **Recent Deaths** opens first. Browse up to seven days of shared replays. Switch to **Local Deaths** for your recordings, downloads, favorites and demos.
-- Enable **Types of deaths → Normal Worlds** to choose **Hardcore Ironman** or **Hardcore Group Ironman**. Turning Normal Worlds off hides both options and remembers your choices. Ordinary deaths are excluded.
-- **New Kill Cam** adds a clickable chat line. Choose a camera icon, automatic playback, sound only or no extra alert.
-- **Replay details** include recorded skill levels, inventory, equipment, ground items, NPCs and players. New recordings can include larger fights and more projectile paths.
-- **Sharing requires your choice.** If you previously enabled automatic uploads, review the new notice before they resume. Open **What's shared?** to see the details without accepting.
-
-**Upgrading from 1.1.3?** Open **Local Deaths** to find your favorites, even before you choose a sharing mode. They stay in the same RuneLite data folder until you unstar them. Unstarred downloads from 1.1.3 keep their original 24-hour limit. If you use another computer or a separate RuneLite data folder, your favorites stay in the original folder.
-
-## Obor demo
-
-![The Obor death replay in RuneLite with its timeline and playback controls visible.](docs/media/latest-replay.webp)
-
-https://github.com/user-attachments/assets/cbd9e27e-0387-4878-8d7f-b6c16e8cd544
-
-[Download the 26-second MP4](docs/media/obor-demo.mp4). This recording shows the development build, including the experimental boss and bank stats.
-
-## Doom and Dragons replays
-
-![Doom replay in RuneLite showing a projectile mid-flight.](docs/media/doom-replay.png)
-
-![Dragons replay in RuneLite showing two dragons and hitsplats in a purple cave.](docs/media/dragons-replay.png)
+Search by player name across pages. Press **Esc** to clear the search. Use **Prev page** and **Next page** to browse up to 40 entries at a time. Sort the shared archive by time, total level or bank value. **Local Deaths** holds your own recordings. Star a clip to keep it under **★**.
 
 ## Watching replays
 
-Click **New Kill Cam → Click to play**, choose **Play Kill Cam** on a matching game broadcast or type `::deathreplay` to replay the latest available death. The chat action works while the replay is available in your session. If no recent replay is available, the command can fall back to Demo CG.
+Turn off **Replay announcements** to hide new **Click to play** chat links. The camera icon and sound work even with **HCW on regular worlds** turned off. New profiles use **You Are Dead!** at 30% volume.
 
-| Control | Action |
+When both players share matching, verified HCW recordings, **PK Cam** and **Death Cam** switch perspectives at the current time, even in 3D. **Real View** is available for each player who shared camera data. **Split Screen** requires both cameras. Choose **Real Play First** or **3D Replay First** under **Replay style**. Clips without a recorded camera always open in 3D.
+
+| PK Cam | Death Cam |
 | --- | --- |
-| Hover and use the play button or timeline | Pause, resume or seek |
-| Drag, Shift-drag or scroll | Rotate, pan or zoom |
-| Double-click the middle mouse button | Reset the replay camera |
-| Alt-drag the window or camera icon | Move it. Hold Alt to reveal the icon even with no unread replays |
-| Alt-right-click | Reset the position |
-| Drag the bottom-right corner | Resize the window |
-| Click the backpack, helmet or stats icon | Show recorded items, gear or skills where available |
-| Right-click a player or NPC | Inspect its name and combat level where recorded. Playback continues |
+| ![Ash Scout lands the last hit at 1 HP.](https://raw.githubusercontent.com/Dextiz/hcw-killcam/c3536135af8fa36b9a89603965a97af375c1ad1c/docs/media/2.0/pk-cam.png) | ![Birch Guard takes a 99.](https://raw.githubusercontent.com/Dextiz/hcw-killcam/c3536135af8fa36b9a89603965a97af375c1ad1c/docs/media/2.0/death-cam.png) |
 
-**Recent Deaths** lists up to 40 entries per page. Sort by **Newest**, **Highest total** or **Highest bank value**. Browsing asks for a small list of metadata. **Play** and the star fetch a replay if there is no usable local copy. Incoming live replays arrive separately. Cached replays can play again after a restart, including when the relay is unavailable.
+| Action | Control |
+| --- | --- |
+| Pause or seek | Click play or drag the timeline |
+| Adjust replay audio | Click the speaker to mute. Drag or scroll over the volume slider |
+| Turn, pan or zoom in 3D | Drag, **Shift + drag** or use the mouse wheel. Double middle-click to reset |
+| Inspect an actor or a pile of items | Right-click in the replay. Scroll through long lists |
+| View inventory, equipment or skills | Click **HC Kill Cam**. Use **−** or **+** by the name to collapse or restore the card |
+| Check a profile value | Hover over the highest skill, highest boss kill count or bank estimate |
+| Move or resize the window | **Alt + drag** to move. Drag the lower-right corner to resize |
+| See the controls | Right-click the title bar |
 
-## Settings
+![A read-only replay menu lists 62 dragon bones and 3,400 coins.](https://raw.githubusercontent.com/Dextiz/hcw-killcam/c3536135af8fa36b9a89603965a97af375c1ad1c/docs/media/2.0/inspect-loot.png)
 
-- **New deaths** defaults to **Camera icon** for new users. Click the icon to play the oldest unread replay or right-click to dismiss its alert. **Automatic popup** is opt-in. **Sound only** and **Nothing** keep the chat link for eligible replays.
-- **Types of deaths** starts with **Hardcore Worlds**. Expand **Normal Worlds** to opt into either ironman mode. **Show** filters by all deaths, friends, clan or either group. The client checks friends and clan membership locally.
-- **Recording & sharing** lets you stop sharing at any time. Choose **Viewer only** to keep watching or turn both settings off to disconnect. Switching off automatic sharing cancels pending uploads and retries. Switching it back on requires fresh approval. Replays already received by the server or saved by other users cannot be recalled from this menu.
-- **Extra** sets the minimum total level, sound and volume. Ice Barrage starts at 20%. You can select a local WAV, AIFF or AU file. **HCW on regular worlds** is off by default.
+The inspection menu reads recorded data. It cannot issue game actions. New replay alerts and recorded game effects have separate sound settings.
 
-### HCW on regular worlds
+## Boss replays
 
-Turn on **Extra → HCW on regular worlds** to see public Hardcore Worlds death announcements while playing on a regular world. **Viewer only** is enough. The option is off by default. On a Hardcore World the game already shows the announcement, so the plugin stops requesting copies when you switch there.
+[![The Corrupted Hunllef on the tiled arena floor.](https://raw.githubusercontent.com/Dextiz/hcw-killcam/c3536135af8fa36b9a89603965a97af375c1ad1c/docs/media/2.0/gauntlet-smoothing.png)](https://raw.githubusercontent.com/Dextiz/hcw-killcam/c3536135af8fa36b9a89603965a97af375c1ad1c/docs/media/2.0/gauntlet-smoothing.mp4)
 
-An announcement stays on its own unless a matching replay arrives. A match within 90 seconds adds **Click to play** to the same line, whichever arrives first. You can still open received replays from chat with announcements off. A manual link alone does not trigger an automatic popup.
+**[Corrupted Gauntlet · 14 seconds](https://raw.githubusercontent.com/Dextiz/hcw-killcam/c3536135af8fa36b9a89603965a97af375c1ad1c/docs/media/2.0/gauntlet-smoothing.mp4)** · Rendered from a replay in 2.0 with RuneLite's Animation Smoothing enabled. The floor stays visible beneath overlapping effects.
 
-When you **Accept sharing** and play on a Hardcore World, the relay can select your client to forward the game's public death announcements. These can include other players' names, total levels, killers, damage, regions and the time of the announcement. The plugin accepts only recognized public game messages. It does not forward private, clan, friends or player chat. **Viewer only** never forwards announcements.
+<details>
+<summary>Earlier 2.0 clips from the Gauntlet and Doom of Mokhaiotl</summary>
 
-The relay selects up to eight sharing sessions at a time. Two distinct sessions must report the same announcement within 15 seconds before the relay forwards it. A session does not prove a player's identity. Announcements can be missed if too few players are reporting. Repeated reports are combined and standalone announcements do not create replay archive entries.
+Choose a screenshot to watch that camera angle. Each row shows the same moment from two views. The controls have changed since these clips were made.
+
+| Real View | 3D Replay |
+| :---: | :---: |
+| [<img src="https://raw.githubusercontent.com/Dextiz/hcw-killcam/c3536135af8fa36b9a89603965a97af375c1ad1c/docs/media/2.0/gauntlet-real-view.png" alt="The Corrupted Hunllef hits for 57 with the Prayer tab open." width="480">](https://raw.githubusercontent.com/Dextiz/hcw-killcam/c3536135af8fa36b9a89603965a97af375c1ad1c/docs/media/2.0/gauntlet-real-view.mp4)<br>[Corrupted Gauntlet · Real View](https://raw.githubusercontent.com/Dextiz/hcw-killcam/c3536135af8fa36b9a89603965a97af375c1ad1c/docs/media/2.0/gauntlet-real-view.mp4) | [<img src="https://raw.githubusercontent.com/Dextiz/hcw-killcam/c3536135af8fa36b9a89603965a97af375c1ad1c/docs/media/2.0/gauntlet-3d.png" alt="The same 57 hit from above the red floor tiles." width="480">](https://raw.githubusercontent.com/Dextiz/hcw-killcam/c3536135af8fa36b9a89603965a97af375c1ad1c/docs/media/2.0/gauntlet-3d.mp4)<br>[Corrupted Gauntlet · 3D Replay](https://raw.githubusercontent.com/Dextiz/hcw-killcam/c3536135af8fa36b9a89603965a97af375c1ad1c/docs/media/2.0/gauntlet-3d.mp4) |
+| [<img src="https://raw.githubusercontent.com/Dextiz/hcw-killcam/c3536135af8fa36b9a89603965a97af375c1ad1c/docs/media/2.0/doom-real-view.png" alt="Doom of Mokhaiotl faces a player on 5 HP beside a yellow orb." width="480">](https://raw.githubusercontent.com/Dextiz/hcw-killcam/c3536135af8fa36b9a89603965a97af375c1ad1c/docs/media/2.0/doom-real-view.mp4)<br>[Doom of Mokhaiotl · Real View](https://raw.githubusercontent.com/Dextiz/hcw-killcam/c3536135af8fa36b9a89603965a97af375c1ad1c/docs/media/2.0/doom-real-view.mp4) | [<img src="https://raw.githubusercontent.com/Dextiz/hcw-killcam/c3536135af8fa36b9a89603965a97af375c1ad1c/docs/media/2.0/doom-3d.png" alt="The same yellow orb, player and boss from the free camera." width="480">](https://raw.githubusercontent.com/Dextiz/hcw-killcam/c3536135af8fa36b9a89603965a97af375c1ad1c/docs/media/2.0/doom-3d.mp4)<br>[Doom of Mokhaiotl · 3D Replay](https://raw.githubusercontent.com/Dextiz/hcw-killcam/c3536135af8fa36b9a89603965a97af375c1ad1c/docs/media/2.0/doom-3d.mp4) |
+
+</details>
 
 ## How it works
 
-The plugin keeps a rolling buffer of game state. A confirmed loss or an eligible HCW PK marks the event. When possible, the victim's death time anchors the PK even if the announcement arrives later. A recording after login or a scene change can have a shorter lead-in. Playback uses a standard starting camera and local terrain, models, sprites and animations. The viewer controls the replay camera independently.
+The plugin keeps a short rolling record of gameplay events. It uses RuneLite's local game cache to recreate models, animations, terrain, icons and item stacks. **Real View** also reconstructs supported interface panels, the recorded camera, cursor and game sound effects when available. The chat area displays the HC Kill Cam title.
 
-The recorder supports up to 50 nearby players and 50 NPCs. It records movement, attacks, changing models, hitsplats, projectiles, scene changes and visible drops. Skills and item snapshots come from the recording. Available boss statistics are captured at the event. Older replays, missing assets and size limits can reduce detail.
+- A scene can include visible ground items across **59 × 59 tiles** and **9 × 9 chunks per plane** with rotations, heights and bridges across four planes.
+- Health bars, hitsplats, projectiles and effects use recorded positions and timing where available. Overheads and interface graphics scale separately from the 3D scene.
+- With **Animation Smoothing** enabled, the viewer interpolates compatible poses between recorded changes. Toggling it also works while paused. The replay clock and damage timings stay the same.
+- Replay graphics use RuneLite's game cache. The viewer renders the scene independently of your in-game GPU or 117 HD settings.
 
-If a projectile is missing, playback can reconstruct an elemental spell or trident shot from a recorded cast and a matching impact on a single target. For Twinflame staff casts, two matching hits on that target can restore the missing Bolt, Blast or Wave echo. A matching trident impact can also reveal the end of a flight that was underway when recording began. These visual estimates leave the saved replay and damage unchanged.
-
-New clients and a compatible relay support up to **80,000 bytes** per compressed replay. The standard compatibility limit is **20,480 bytes**. The plugin tries stronger compression and can reduce detail to fit. A smaller upload can be attempted after a size rejection. If the replay still cannot fit, it stays local when possible. A synthetic 50-player, 50-NPC test with 700 projectiles used 70,014 bytes before HTTP overhead. Actual size depends on the fight.
-
-The relay returns a compatible timeline to older clients when possible. On HCW, automatic playback checks the game's own death broadcast. On a regular world, an HCW replay needs a matching forwarded announcement for automatic playback. The client matches the victim and, for the PK perspective, the killer. This checks the playback match. It cannot independently verify a reported death.
+Playback depends on the game revision, data captured, available assets and memory. Some map decorations and interfaces are simplified. Older recordings may open in 3D without the camera or extended scene. Uploading requires a relay that supports the 80,000-byte format with player health bars. The hosted relay also serves compatible versions to older viewers. The plugin cannot recover events missing from a recording.
 
 ## Sharing and privacy
 
-Select **Accept sharing** to upload eligible recordings automatically and help forward public HCW death announcements. An earlier replay-only agreement does not enable this. The plugin asks again on startup if neither online mode is active. Closing the prompt leaves the plugin offline. You can still play local demos and saved replays.
+Open **Recording & sharing** to review your choice. Closing the initial sharing prompt keeps the plugin offline.
 
-To watch without automatic uploads, choose **Viewer only** in **Recent Deaths** or **Settings → Recording & sharing**. Your viewing filters do not limit who can see a replay you choose to share.
-
-| Event | Automatic upload requires |
+| Mode | What happens |
 | --- | --- |
-| Hardcore Worlds death | Evidence of your own death and confirmation of HCW status loss |
-| HCW player kill | A game announcement naming you as the killer and evidence of the matching opponent |
-| Hardcore Ironman death | Your own death and a transition out of hardcore status |
-| Hardcore Group Ironman death | Your own death, a personal loss message and a group life or status change |
+| Viewer only | Watch shared replays. Your eligible deaths and HCW kills stay local in 3D without cursor or clicks. A one-time share requires confirmation and leaves out the bank estimate. No automatic uploads or announcement forwarding |
+| Death Replay Sharing | After consent, eligible replays are shared automatically. Selected HCW clients can also forward the game's public death announcements |
+| Both settings off | Stay disconnected from the replay relay |
 
-Ordinary deaths and unconfirmed losses are ineligible for automatic sharing. A change to a group counter alone is insufficient.
+A shared replay may show your name and other combatants' names, combat and skill levels, location, game mode, visible items and quantities, inventory, gear, terrain, boss KC, rank and a bank estimate. Bank contents stay local. Real View can include in-game cursor movement, clicks, interface actions and sound effect IDs. There is no screen capture, keystroke logging, microphone recording or chat history.
 
-### What can be included?
+Public HCW notices may include names, total levels, damage, killers and regions. Starting with 2.0.1, **HCW on regular worlds** defaults to on for new and existing profiles. Turn it off under **Extra** to hide these notices. This setting only controls what you receive. Private, friends and clan chat are excluded.
 
-- Character names, combat levels, location, game mode, skills, total level, appearance, combat events and visible ground items with quantities. Shared player tracks are filtered to combat participants. A PK can include both character names and the names of other recorded combat participants.
-- The recording player's inventory and equipment, including stack sizes, at the event. When automatically sharing, the plugin can request boss KC and rank from the relay using the recording player's name.
-- An estimated bank total for the recording player's own death if available. The replay contains no bank item list. A missing estimate appears as `null`. PKs and one-time shares in Viewer only exclude the bank estimate.
-- Our relay sees your connection IP address and a random session ID in either online mode. Replay recipients do not receive your IP address. An uploaded character name can be linked to the uploading connection.
+The community relay at `hcw.sandr.se/api/killcam/events` sees your IP address and a random session ID. RuneLite does not operate or verify the relay. The plugin can fetch prices from `/api/prices` to estimate value locally. With automatic sharing enabled it can send your player name to `/api/killcam/hiscores` for boss KC and rank.
 
-### Viewer only
+Public recordings and downloaded copies expire after **up to seven days**. Viewers can keep starred copies. Public replays may be recorded and featured in livestreams, YouTube videos and other community content.
 
-**Viewer only never uploads replays automatically or forwards announcements.** Your confirmed deaths and your announced HCW PKs are saved on this device. Choose **Share** and confirm to send one recording without your bank estimate. The next recording stays private. You must be logged in as the character that recorded it.
-
-### Storage and delivery
-
-- Shared recordings and included player names can appear in **Recent Deaths** for up to seven days after publication. Older uploads can expire earlier. Viewing a replay again does not restart its expiry period.
-- Downloads are temporary. Starred copies and your saved deaths remain on the device until unstarred. Removing a star from a replay at least seven days old deletes the local copy immediately. The plugin asks before removing it. Other viewers can keep starred copies after the shared replay expires.
-- **Shared** means the relay acknowledged the upload. It does not count how many people watched. Temporary failures can trigger retries five seconds apart. If a saved upload fails, use **Try again** and confirm. Logging out or changing modes cancels pending uploads.
+Your own saved recordings and favorites stay on your device. This build uses `history-v1` and does not migrate older storage formats. Keep a backup before changing versions.
 
 ## Development
 
-Build and run the automated tests with JDK 17.
+To build 2.0.1, check out [the submitted commit](https://github.com/Dextiz/hcw-killcam/tree/c3536135af8fa36b9a89603965a97af375c1ad1c) and use JDK 17 with the Gradle wrapper. The client targets Java 11 and compiles against RuneLite 1.13.10.
 
-```shell
-./gradlew build
-./gradlew run
+```sh
+./gradlew clean build offlineJar
 ```
 
-The public JAR uses only `src/main`. The offline JAR adds `src/dev` for `::killcamtest`, local capture tools and the upload preview. It includes a synthetic battle alongside the three public demos and omits the live relay marker. **Enable local test** only saves replays on this device. If a development profile is shared with a live client, accepting local testing clears previous live approval.
+On Windows use `gradlew.bat clean build offlineJar`. Under `build/libs`, `hcw-killcam.jar` is the standard build. `hcw-killcam-offline.jar` omits the live relay marker. Load only one build at a time. Neither JAR includes the recordings or preview videos.
 
-Run `./gradlew verifyReleaseJar verifyDevJar` to check the packaged classes, Java 11 target, notices, markers, palette and demos without launching a client. The release check also runs during `build`. Use `node src/test/review-size.cjs` with `js-tiktoken` available, or pass a local directory containing `tikTokenizerWorker.js` and both encoding tables. This optional estimate covers production Java without comments. The Plugin Hub bot determines eligibility.
-
-Run `./gradlew --continuous publishDevBundle` in a second terminal to rebuild and reload the plugin after source changes. The development launcher watches the last successful build. To share builds between development clients, start them with the same `-PhcwDevBundle` path. `-PhcwDevHome` selects an existing development profile directory when launching a client.
-
-The plugin targets Java 11 and uses the Plugin Hub standard build. The renderer compiles the map and definition readers it uses from [RuneLite cache source](src/main/java/se/sandr/killcam/cache). The tests cover death confirmation, respawn, ordinary-world and safe deaths, the replay codec, layered terrain, crowd playback, and session and seven-day expiry. The tests also cover short recordings, compatibility, privacy, upload retries and the first rendered frame.
-
-For dev-client login, follow [Using Jagex Accounts](https://github.com/runelite/runelite/wiki/Using-Jagex-Accounts).
+[License](https://github.com/Dextiz/hcw-killcam/blob/c3536135af8fa36b9a89603965a97af375c1ad1c/LICENSE) · [Third-party notices](https://github.com/Dextiz/hcw-killcam/blob/c3536135af8fa36b9a89603965a97af375c1ad1c/src/main/resources/META-INF/THIRD-PARTY-NOTICES.txt)
 
 ## Credits
+
+*Created using intellectual property belonging to Jagex Limited under the terms of [Jagex's Fan Content Policy](https://legal.jagex.com/docs/policies/fan-content-policy). This content isn't endorsed by or affiliated with Jagex.*
 
 - Thanks to the [Hardcore Death Cannon](https://github.com/Bitter-Coast/hardcore-death-cannon) team for inspiring the connection to Hardcore Worlds death broadcasts.
 - [Tick Replay Logger](https://github.com/rstubbs94/tick-replay-logger) inspired logging game events tick by tick for compact replays.
