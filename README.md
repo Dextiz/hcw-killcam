@@ -100,7 +100,9 @@ Public HCW notices may include names, total levels, damage, killers and regions.
 
 The community relay at `hcw.sandr.se/api/killcam/events` sees your IP address and a random session ID. RuneLite does not operate or verify the relay. The plugin can fetch prices from `/api/prices` to estimate value locally. With automatic sharing enabled it can send your player name to `/api/killcam/hiscores` for boss KC and rank.
 
-Public recordings and downloaded copies expire after **up to seven days**. Viewers can keep starred copies. Your own saved recordings and favorites stay on your device. This build uses `history-v1` and does not migrate older storage formats. Keep a backup before changing versions.
+Public recordings and downloaded copies expire after **up to seven days**. Viewers can keep starred copies. Public replays may be recorded and featured in livestreams, YouTube videos and other community content.
+
+Your own saved recordings and favorites stay on your device. This build uses `history-v1` and does not migrate older storage formats. Keep a backup before changing versions.
 
 ## Development
 
