@@ -23,20 +23,20 @@ final class ReplayPair {
   static int delay(ReplayClip death, ReplayClip pk) {
     int victim = (pk.fromRelay ? pk.sharedNames : pk.names).uniqueSlot(death.name);
     if (victim < 0) return -1;
-    var hits = new HashMap<Integer, Integer>();
+    var hits = new HashMap<Integer, ArrayDeque<Integer>>();
     for (var f : pk.frames) {
       var s = f.state;
       if (f.time <= pk.eventTime() + 100 && s.hitPlayer == victim && s.hit != null && !ReplayClip.npcHit(s.hit))
-        hits.put(s.hit[1], f.time);
+        hits.computeIfAbsent(s.hit[1], k -> new ArrayDeque<>()).add(f.time);
     }
     int last = -1, offset = 0;
     for (int i = death.frames.size() - 1; i >= 0; i--) {
       var f = death.frames.get(i);
       var s = f.state;
       if (f.time > death.eventTime() + 100 || s.hitPlayer >= 0 || s.hit == null || s.hit[1] == 0 || ReplayClip.npcHit(s.hit)) continue;
-      Integer at = hits.remove(s.hit[1]);
-      if (at == null) continue;
-      int delta = f.time - at;
+      var times = hits.get(s.hit[1]);
+      if (times == null || times.isEmpty()) continue;
+      int delta = f.time - times.removeLast();
       if (last < 0) {
         if (death.eventTime() - f.time > 600 || delta < -100) return -1;
         last = f.time;

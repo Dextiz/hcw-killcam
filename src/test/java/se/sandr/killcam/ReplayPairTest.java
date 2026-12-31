@@ -156,6 +156,9 @@ public class ReplayPairTest {
       pk.frames.add(new ReplayClip.Frame(t - 4200 - i * 18, 0, seen));
     }
     assertEquals(4218, ReplayPair.delay(death, pk));
+    for (var clip : new ReplayClip[]{death, pk})
+      for (var frame : clip.frames) frame.state.hit[1] = 12;
+    assertEquals(4218, ReplayPair.delay(death, pk));
     pk.frames.get(0).state.hitPlayer = 26;
     assertEquals(-1, ReplayPair.delay(death, pk));
   }
