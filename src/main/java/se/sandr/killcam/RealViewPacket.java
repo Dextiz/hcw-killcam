@@ -17,19 +17,18 @@ final class RealViewPacket {
 
   private RealViewPacket(byte[] base, byte[] companion) { this(base, companion, null, null); }
 
-  static byte[] encodeScene(byte[] base, ReplayClip source) {
+  static byte[] encodeScene(ReplayClip source, Map<String, Integer> slots, boolean extended) throws IOException {
+    byte[] base = source.project(slots, extended ? ReplayClip.Format.FULL : ReplayClip.Format.SCENE);
     var scene = SavedInstances.encodeShared(source, base);
-    byte[] view = source.hasRealView() ? publicView(base, source.pov, MAX_FILE) : null;
-    return join(base, view, scene);
+    byte[] view = publicView(base, source.pov, MAX_FILE);
+    return extended || scene != null || base.length + (view == null ? 0 : PREFIX + view.length) > ReplayCodec.LIMIT
+        ? packet(base, view, scene, true) : null;
   }
-
-  static byte[] join(byte[] base, byte[] view, byte[] scene) { return packet(base, view, scene, true); }
 
   static byte[] join(byte[] base, byte[] view) { return packet(base, view, null, false); }
 
-  private static byte[] packet(byte[] base, byte[] view, byte[] scene, boolean allowScene) {
+  private static byte[] packet(byte[] base, byte[] view, byte[] scene, boolean wide) {
     int v = view == null ? 0 : view.length, s = scene == null ? 0 : scene.length;
-    boolean wide = allowScene && (s > 0 || base.length + (v == 0 ? 0 : PREFIX + v) > ReplayCodec.LIMIT);
     if (!wide && view == null) return base;
     var out = ByteBuffer.allocate((wide ? SCENE_PREFIX : PREFIX) + base.length + v + s);
     out.putInt(wide ? SCENE_MAGIC : MAGIC).putInt(base.length);
@@ -46,12 +45,10 @@ final class RealViewPacket {
     return bytes != null && bytes.length >= 4 && ByteBuffer.wrap(bytes).getInt() == SCENE_MAGIC;
   }
 
-  static boolean hasSceneCamera(byte[] wire) {
-    return expanded(wire) && wire.length >= SCENE_PREFIX && ByteBuffer.wrap(wire).getInt(8) > 0;
-  }
-
   static boolean hasCamera(byte[] wire) {
-    return wire.length >= PREFIX && (ByteBuffer.wrap(wire).getInt() == MAGIC || hasSceneCamera(wire));
+    if (wire.length < PREFIX) return false;
+    var in = ByteBuffer.wrap(wire);
+    return in.getInt(0) == MAGIC || in.getInt(0) == SCENE_MAGIC && wire.length >= SCENE_PREFIX && in.getInt(8) > 0;
   }
 
   private static byte[] part(ByteBuffer in, int n, int checksum, boolean strict) throws IOException {

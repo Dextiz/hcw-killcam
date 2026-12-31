@@ -38,15 +38,6 @@ final class ReplayCodec {
         && clip.revision > 0;
   }
 
-  static byte[] publicTrack(ReplayClip clip, Map<String, Integer> fighters, boolean scene) throws IOException {
-    check(clip.isOwnRecording(), "expected own recording");
-    int limit = scene ? LOCAL_LIMIT : LIMIT;
-    var names = ReplayNames.fighters(clip, fighters);
-    var info = new ReplayDetails(clip);
-    byte[] events = clip.project(fighters, info, limit - names.bytes());
-    return info.encode(events, names, limit, scene);
-  }
-
   static Map<String, Integer> pvpFighters(ReplayClip clip) {
     String opponent = clip.pkVictim == null ? clip.killer : RecentDeaths.playerKey(clip.pkVictim);
     if (opponent == null || !clip.combatants.containsValue(opponent)) return Map.of();
@@ -300,7 +291,7 @@ final class ReplayCodec {
     ReplayPrecision columns;
     BitSet pendingHits;
     boolean marked;
-    int duration;
+    int duration, impactLimit = MAX_IMPACTS;
 
     Wire() { this(null); }
     Wire(ByteBuffer in) {
@@ -317,17 +308,20 @@ final class ReplayCodec {
       int version = version(clip);
       clip(clip, version, clip.tenFour, retained, overflow);
       int body = size();
-      check(body <= rawLimit(version), "too many event bytes");
       if (clip.items != null) {
         var items = clip.items;
         check(clip.rich && (items.inventory != null || items.equipment != null), "invalid item snapshot");
         stacks(items.inventory, CAPACITY);
         stacks(items.equipment, WORN.length);
       }
-      return packet(body, version, clip, budget);
+      byte[] data = body <= rawLimit(version) ? packet(body, version, clip, budget) : null;
+      if (data != null) return data;
+      check(impactLimit > LEGACY_IMPACTS && clip.arena.extended(), "replay exceeds encoded size limit");
+      impactLimit = LEGACY_IMPACTS;
+      return encode(clip, budget, retained, overflow);
     }
 
-    byte[] packet(int body, int version, ReplayClip clip, int budget) throws IOException {
+    private byte[] packet(int body, int version, ReplayClip clip, int budget) throws IOException {
       int limit = min(budget, wireLimit(version));
       check(limit > 1, "replay exceeds encoded size limit");
       int items = count - body, available = items == 0 ? limit : limit - items - 3;
@@ -342,12 +336,9 @@ final class ReplayCodec {
           packed = smaller;
         }
       }
-      check(size > 0, "replay exceeds encoded size limit");
+      if (size <= 0 || size > available && !clip.publicTrack) return null;
       packed[0] = (byte)(version | (clip.tenFour ? TEN_FOUR : 0));
-      if (items == 0 || size > available) {
-        check(items == 0 || clip.publicTrack, "local replay with items exceeds encoded size limit");
-        return Arrays.copyOf(packed, size);
-      }
+      if (items == 0 || size > available) return Arrays.copyOf(packed, size);
       return ByteBuffer.allocate(3 + items + size).put((byte)WITH_ITEMS).putShort((short)items)
           .put(buf, body, items).put(packed, 0, size).array();
     }
@@ -819,7 +810,8 @@ final class ReplayCodec {
         var snapshot = reading ? Snapshot.EMPTY : frame.snapshot;
         if (f(!snapshot.floor.equals(floor))) floor = rows(snapshot.floor, MAX_FLOORS, Wire.this::floor);
         var tornadoes = rows(snapshot.tornadoes, MAX_TORNADOES, Wire.this::tornado);
-        var impacts = rows(snapshot.impacts, MAX_IMPACTS, Wire.this::impact);
+        var hits = snapshot.impacts;
+        var impacts = rows(hits.size() > impactLimit ? hits.subList(0, impactLimit) : hits, impactLimit, Wire.this::impact);
         if (objects && f(!snapshot.props.equals(props))) {
           List<Prop> previous = props;
           props = rows(snapshot.props, MAX_PROPS, value -> {

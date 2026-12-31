@@ -319,12 +319,13 @@ final class ReplayGround {
     return color;
   }
 
-  float height(float x, float y) {
-    int cell = (int) clamp(x - left, 0, SIDE - 1) * GRID + (int) clamp(y - bottom, 0, SIDE - 1);
-    return floor(cell).height(x, y);
+  float height(float x, float y) { return floor(cell(x, y)).height(x, y); }
+
+  int cell(float x, float y) {
+    return (int) clamp(x - left, 0, SIDE - 1) * GRID + (int) clamp(y - bottom, 0, SIDE - 1);
   }
 
-  private Layer floor(int cell) {
+  Layer floor(int cell) {
     Layer deck = surface < 3 && bridges.get(cell) ? layers[surface + 1] : null;
     return deck == null ? layers[surface] : deck;
   }

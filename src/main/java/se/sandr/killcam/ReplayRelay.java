@@ -19,6 +19,7 @@ final class ReplayRelay implements AutoCloseable {
   private static final String CURSOR = "HCW-Cursor", PVP = "HCW-PvP", PK = "HCW-PK";
   static final String RICH = "HCW-Rich", ITEMS = "HCW-Items", MAX_PAYLOAD = "HCW-Max-Payload";
   static final int SCENE_ROLLBACK = -400;
+  static final String IMPACTS = "HCW-Impacts";
   private static final long TEMPORARY_ERROR_DELAY_MS = 5_000;
   private static final int MAX_UPLOADS = 8;
   private final OkHttpClient http, reads;
@@ -130,7 +131,7 @@ final class ReplayRelay implements AutoCloseable {
   private final Deque<Upload> uploads = new ArrayDeque<>();
 
   static final class Capabilities {
-    final boolean pk, details, precision, playerBars, realView, scene;
+    final boolean pk, details, precision, playerBars, realView, scene, impacts;
     final int limit;
 
     private static boolean advertised(Response response, String header) {
@@ -148,6 +149,7 @@ final class ReplayRelay implements AutoCloseable {
           ? STANDARD_LIMIT : LEGACY_RELAY_LIMIT;
       realView = playerBars && limit == ReplayCodec.LIMIT && advertised(response, HEADER);
       scene = realView && pk && advertised(response, SCENE_HEADER);
+      impacts = scene && advertised(response, IMPACTS);
     }
 
     int wireLimit() { return scene ? MAX_PACKET : limit; }
@@ -184,6 +186,7 @@ final class ReplayRelay implements AutoCloseable {
       ReplayPrecision.BARS_HEADER, "1",
       HEADER, "1",
       SCENE_HEADER, "1",
+      IMPACTS, "1",
       RICH, "1",
       ITEMS, "1",
       ReplayNames.HEADER, ReplayNames.WEEK,
@@ -329,7 +332,7 @@ final class ReplayRelay implements AutoCloseable {
     response(call, value -> {
       if (!url.equals(value.request().url())) return 0;
       if (value.code() == 400 && expanded(upload.bytes)
-          && value.header(SCENE_HEADER) == null
+          && (value.header(SCENE_HEADER) == null || value.header(IMPACTS) == null)
           && "1".equals(value.header(HEADER))
           && "invalid_replay".equals(value.header("X-HCW-Upload-Result", "invalid_replay"))) return SCENE_ROLLBACK;
       return value.code();

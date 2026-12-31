@@ -17,6 +17,7 @@ final class ReplayUpload {
   private final UUID id;
   private final int total, kind;
   private byte[] bytes, fallback;
+  private boolean extended;
   private long deadline;
   private int retries;
 
@@ -24,12 +25,13 @@ final class ReplayUpload {
       throws IOException {
     var upload = new ReplayUpload(mode, session, id, clip.archiveTotalLevel, clip.kind);
     var slots = pvpFighters(clip);
-    byte[] base = publicTrack(clip, slots, false);
+    byte[] base = clip.project(slots, ReplayClip.Format.COMPACT);
     upload.bytes = known == null || known.realView ? RealViewPacket.encode(base, clip.pov, LIMIT) : base;
     if (known == null || known.scene) {
       try {
-        byte[] scene = RealViewPacket.encodeScene(publicTrack(clip, slots, true), clip);
-        if (RealViewPacket.expanded(scene)) {
+        upload.extended = known != null && known.impacts && clip.arena.extended();
+        byte[] scene = RealViewPacket.encodeScene(clip, slots, upload.extended);
+        if (scene != null) {
           upload.fallback = upload.bytes;
           upload.bytes = scene;
         }
@@ -53,7 +55,7 @@ final class ReplayUpload {
 
   private boolean select(Capabilities known) {
     if (known == null || !known.uploads()) return false;
-    if (!known.scene && fallback != null) compact();
+    if (fallback != null && (!known.scene || extended && !known.impacts)) compact();
     return known.realView || !RealViewPacket.hasCamera(bytes) || stripCamera();
   }
 

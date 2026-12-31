@@ -57,6 +57,7 @@ final class SceneArt {
   private final ArrayDeque<Integer> cold = new ArrayDeque<>();
   private int retries;
   private final Map<Integer, SpotAnimDefinition> spots = new HashMap<>();
+  private final Map<Integer, NPCComposition> npcs = new HashMap<>();
   private final Map<Pose, Model> bases = new LinkedHashMap<>(16, .75f, true);
   private final Map<Integer, Animation> animations = new HashMap<>();
 
@@ -95,7 +96,6 @@ final class SceneArt {
   }
 
   private Model player(CacheRequest.Look look) {
-    if (look.morph >= 0) return npc(look.morph);
     List<ModelData> parts = new ArrayList<>();
     boolean female = look.gender == 1;
     for (int i = 0; i < look.slots.length; i++) {
@@ -120,14 +120,14 @@ final class SceneArt {
     return m.light(64, 850, -30, -50, -30);
   }
 
-  private Model npc(int id) {
+  private Model npc(int actor, int id) {
     var d = client.getNpcDefinition(id);
     if (d == null) throw new Missing();
+    npcs.put(actor, d);
     world.names.put(id, d.getName());
     world.levels.put(id, d.getCombatLevel());
     var m = parts(d.getModels());
     if (m == null) return null;
-    m.scale(d.getWidthScale(), d.getHeightScale(), d.getWidthScale());
     short[] f = d.getColorToReplace(), t = d.getColorToReplaceWith();
     if (f != null && t != null) for (int i = 0; i < min(f.length, t.length); i++) m.recolor(f[i], t[i]);
     try {
@@ -142,9 +142,10 @@ final class SceneArt {
     int id = p.id;
     switch (p.type) {
       case ACTOR: {
-        if (id >= 0) return npc(id);
+        if (id >= 0) return npc(id, id);
         var look = clip.looks.get(~id);
-        if (seq != null && look.morph < 0) look = look.withHandItems(seq.getLeftHandItem(), seq.getRightHandItem());
+        if (look.morph >= 0) return npc(id, look.morph);
+        if (seq != null) look = look.withHandItems(seq.getLeftHandItem(), seq.getRightHandItem());
         return player(look);
       }
       case EFFECT: {
@@ -271,21 +272,22 @@ final class SceneArt {
     var xyz = new short[3*n];
     float[] x = m.getVerticesX(), y = m.getVerticesY(), z = m.getVerticesZ();
     var fx = key.type == EFFECT ? spots.get(key.id) : null;
+    var npc = key.type == ACTOR ? npcs.get(key.id) : null;
+    float sx = (npc != null ? npc.getWidthScale() : fx != null ? fx.resizeX : 128) / 128f;
+    float sy = (npc != null ? npc.getHeightScale() : fx != null ? fx.resizeY : 128) / 128f;
+    int turns = fx == null ? 0 : fx.rotation % 360 / 90;
+    boolean groundEffect = fx != null;
     int height = 0, radius = 0;
     for (int i = 0; i < n; i++) {
-      float u = x[i], v = y[i], w = z[i];
-      if (fx != null) {
-        u *= fx.resizeX/128f;
-        w *= fx.resizeX/128f;
-        v *= fx.resizeY/128f;
-        for (int rot = fx.rotation % 360; rot >= 90; rot -= 90) {
-          float next = -u;
-          u = w;
-          w = next;
-        }
+      float u = x[i]*sx, v = y[i]*sy, w = z[i]*sx;
+      for (int r = turns; r > 0; r--) {
+        float next = -u;
+        u = w;
+        w = next;
       }
       xyz[3*i] = (short) round(u);
       xyz[3*i+1] = (short) round(v);
+      if (groundEffect && abs(v) > 1) groundEffect = false;
       xyz[3*i+2] = (short) round(w);
       height = max(height, -xyz[3*i+1]);
       radius = max(radius, (int) (abs(u) + abs(v) + abs(w)));
@@ -330,7 +332,7 @@ final class SceneArt {
       else cost += 24L + 40L * maps.length;
     }
     if (world.bytes + cost > budget) { world.complete = false; return; }
-    world.models.put(key, new Mesh(xyz, indices, colors, height, radius, maps));
+    world.models.put(key, new Mesh(xyz, indices, colors, height, radius, maps, groundEffect));
     world.bytes += cost;
   }
 

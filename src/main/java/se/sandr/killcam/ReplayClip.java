@@ -49,10 +49,18 @@ final class ReplayClip {
   final Map<Integer, String> combatants = new HashMap<>();
   String killer;
 
+  enum Format { COMPACT, SCENE, FULL }
+
   ReplayClip() {}
 
-  byte[] project(Map<String, Integer> fighters, ReplayDetails details, int budget) throws IOException {
-    return new ReplayClip().new Projection(this, fighters, details).fit(budget);
+  byte[] project(Map<String, Integer> fighters, Format format) throws IOException {
+    check(isOwnRecording(), "expected own recording");
+    boolean scene = format != Format.COMPACT;
+    int limit = scene ? LOCAL_LIMIT : LIMIT;
+    var names = ReplayNames.fighters(this, fighters);
+    var info = new ReplayDetails(this);
+    var view = new ReplayClip().new Projection(this, fighters, info);
+    return info.encode(view.fit(limit - names.bytes(), format == Format.FULL), names, limit, scene);
   }
 
   private final class Projection {
@@ -98,8 +106,9 @@ final class ReplayClip {
       return key == member.key && model == member.model ? member : new Member(key, model, member.actor);
     }
 
-    byte[] fit(int budget) throws IOException {
+    byte[] fit(int budget, boolean extended) throws IOException {
       Wire packet = new Wire();
+      if (!extended) packet.impactLimit = ReplayArena.LEGACY_IMPACTS;
       int[] limits = {PLAYER_LIMIT, PLAYER_LIMIT, PLAYER_LIMIT, PLAYER_LIMIT, PLAYER_LIMIT/2, PLAYER_LIMIT/5, 2, 0, 0};
       for (level = 0; level < limits.length; level++) {
         cap = limits[level];

@@ -77,7 +77,7 @@ public class ReplayPairTest {
   }
 
   static byte[] packet(ReplayClip clip) throws Exception {
-    byte[] named = ReplayCodec.publicTrack(clip, ReplayCodec.pvpFighters(clip), false);
+    byte[] named = clip.project(ReplayCodec.pvpFighters(clip), ReplayClip.Format.COMPACT);
     return RealViewPacket.encode(named, clip.pov, ReplayCodec.LIMIT);
   }
 

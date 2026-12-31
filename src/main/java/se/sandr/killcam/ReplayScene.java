@@ -86,6 +86,7 @@ final class ReplayScene {
   World world;
   private ReplayRaster r;
   private ReplayGround land, mapped;
+  private final byte[] floorTrim = new byte[GRID*GRID];
   private BufferedImage minimap;
   private int time, scene;
   private final Map<Integer, Vertex> hits = new HashMap<>();
@@ -216,10 +217,16 @@ final class ReplayScene {
       replaced.add(p.key.id);
       if (p.model >= 0) draw(p.key, prop(p), p.x, p.y, p.height, p.yaw);
     }
+    Arrays.fill(floorTrim, (byte)0);
     for (var p : land.props) {
       if (replaced.contains(p.id) && snap.props.stream().anyMatch(a -> a.key.id == p.id
           && abs(a.key.x - p.x) <= 1 && abs(a.key.y - p.y) <= 1)) continue;
-      r.draw(world.get(plain(p.type, p.id)), null, 0, p.x*128, p.y*128, p.z, p.yaw, 0,
+      var mesh = world.get(plain(p.type, p.id));
+      if (p.type == 22 && mesh != null && mesh.height <= 64) {
+        int cell = land.cell(p.x, p.y);
+        if (p.layer == land.floor(cell)) floorTrim[cell] = (byte)mesh.height;
+      }
+      r.draw(mesh, null, 0, p.x*128, p.y*128, p.z, p.yaw, 0,
           world.contoured.get(p.id) ? p.layer : null);
     }
     for (var f : snap.floor)
@@ -236,7 +243,14 @@ final class ReplayScene {
           to = world.models.get(effect(q.id, q.frame));
           break;
         }
-      r.draw(world.get(effect(p.id, p.frame)), to, t, p.x, p.y, land.height(p.x/128f, p.y/128f)+p.height, 0, 0);
+      var mesh = world.get(effect(p.id, p.frame));
+      if (mesh == null) continue;
+      float x = p.x/128f, y = p.y/128f;
+      int cell = land.cell(x, y);
+      var floor = land.floor(cell);
+      boolean follow = mesh.groundEffect && abs(p.height) <= 16;
+      float z = floor.height(x, y) + (follow ? floorTrim[cell]+2 : p.height);
+      r.draw(mesh, to, t, p.x, p.y, z, 0, 0, follow ? floor : null);
     }
     var base = clip.location(scene);
     for (var d : clip.loot.drops) if (d.visible(time)) {

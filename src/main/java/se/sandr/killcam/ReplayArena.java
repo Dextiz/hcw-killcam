@@ -5,8 +5,11 @@ import lombok.*;
 import net.runelite.api.gameval.*;
 
 final class ReplayArena {
-  static final int MAX_FLOORS = 256, MAX_TORNADOES = 8, MAX_IMPACTS = 16, MAX_PROPS = 128;
+  static final int MAX_FLOORS = 256, MAX_TORNADOES = 8, MAX_IMPACTS = 128, MAX_PROPS = 128;
+  static final int LEGACY_IMPACTS = 16;
   final ReplayClip.Track<Frame> frames = new ReplayClip.Track<>(f -> f.time);
+
+  boolean extended() { return frames.stream().anyMatch(f -> f.snapshot.impacts.size() > LEGACY_IMPACTS); }
 
   static boolean dangerFloor(int id) {
     return id == ObjectID.PRIF_GAUNTLET_FLOOR_TILE_01_WARNING

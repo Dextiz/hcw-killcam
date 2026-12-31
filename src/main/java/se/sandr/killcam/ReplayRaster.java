@@ -140,6 +140,7 @@ final class ReplayRaster {
     final int[] colors;
     final int height, radius;
     final Mapping[] maps;
+    final boolean groundEffect;
   }
 
   @RequiredArgsConstructor
@@ -223,6 +224,7 @@ final class ReplayRaster {
     if (center.d + mesh.radius < NEAR || center.x < -margin || center.x > width + margin
         || center.y < -margin || center.y > height + margin) return;
     float s = (float) sin(yaw * ANGLE), c = (float) cos(yaw * ANGLE);
+    float lift = layer != null && mesh.groundEffect ? z - layer.height(x/128, y/128) : 0;
     short[] a = mesh.xyz;
     short[] b = next != null && next.indices == mesh.indices && next.xyz.length == a.length ? next.xyz : a;
     int count = a.length / 3;
@@ -233,7 +235,7 @@ final class ReplayRaster {
     for (int i = 0, j = 0; i < count; i++, j += 3) {
       float u = mix(a[j], b[j], t), v = mix(a[j + 2], b[j + 2], t);
       float px = x + u*c + v*s, py = y + v*c - u*s;
-      float ground = layer == null ? z : layer.height(px / 128, py / 128);
+      float ground = layer == null ? z : layer.height(px / 128, py / 128) + lift;
       Vertex p = project(vertices[i], px, py, ground - mix(a[j+1], b[j+1], t));
     }
     short[] idx = mesh.indices;

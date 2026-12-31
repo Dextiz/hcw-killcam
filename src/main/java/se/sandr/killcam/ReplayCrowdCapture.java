@@ -161,6 +161,7 @@ final class ReplayCrowdCapture {
         int id = shared ? pose.id : KillCamRuntime.resolvedNpcModel((NPC) actor);
         if (id < 0) continue;
         var motion = shared ? pose.actor.coarse() : ActorData.from(actor, false);
+        if (!shared) motion.spots = effects(actor, cycle);
         observed[size++] = new Observation(entry.key, id, null, motion, null, now);
       } else {
         var member = player((Player) actor, entry, now, cycle, local, false);

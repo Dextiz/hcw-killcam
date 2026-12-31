@@ -138,6 +138,7 @@ final class ProjectileCapture {
       Launch flight = new Launch(p, cycle);
       if (flight.end <= cycle) continue;
       if (flight.target == player || zulrah && flight.zulrah() || flight.source == player
+          || flight.target == null && flight.source instanceof NPC && crowd.key(flight.source) >= 0
           || target != null && flight.target == target && flight.source == null) capture(flight, player);
     }
   }
