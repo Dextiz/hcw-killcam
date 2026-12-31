@@ -60,8 +60,7 @@ final class ReplayNames {
     result[0] = (byte)(128 | actual.size());
     int index = 1, total = 0;
     for (var entry : actual.entrySet()) {
-      int id = entry.getKey();
-      int level = entry.getValue().equals(get(id)) ? combat(id) : 0;
+      int id = entry.getKey(), level = entry.getValue().equals(get(id)) ? combat(id) : 0;
       result[index++] = (byte)level;
       total += level;
     }
@@ -73,7 +72,7 @@ final class ReplayNames {
     int count = in.get() & 127;
     check(count > 0 && count == labels.size() && in.remaining() >= count, "Unmatched player levels");
     for (int id : labels.keySet()) {
-      int level = in.get() & 255;
+      int level = ubyte(in);
       if (level == 0) continue;
       check(level >= 3 && level <= 126, "Invalid player combat level");
       combat.put(id, level);
@@ -107,7 +106,8 @@ final class ReplayNames {
   }
 
   private void copyVisible(ReplayClip clip, ReplayNames to) {
-    clip.crowd.players(key -> to.remember(key, get(key)));
+    for (var frame : clip.crowd.frames)
+      for (var member : frame.members) if (member.model < 0) to.remember(member.key, get(member.key));
   }
 
   byte[] share(ReplayClip projected, byte[] payload, int limit) throws IOException {
@@ -120,13 +120,13 @@ final class ReplayNames {
 
   private static ReplayNames readTable(ByteBuffer in) throws IOException {
     boolean shared = in.get() == SHARED;
-    int count = in.get() & 255;
+    int count = ubyte(in);
     check(shared ? count <= ReplayCrowd.PLAYER_LIMIT && in.limit() <= LOCAL_LIMIT : count > 0 && count <= MAX,
         "Invalid actor count");
     var names = new ReplayNames();
     for (int i = 0; i < count; i++) {
       check(in.remaining() >= 3, "Missing actor");
-      int key = in.getShort() & 65535, size = in.get() & 255;
+      int key = ushort(in), size = ubyte(in);
       check(size > 0 && size <= 12 && in.remaining() >= size, "Invalid actor length");
       var name = new String(in.array(), in.position(), size, US_ASCII);
       check(name.equals(player(name)) && names.labels.put(key, name) == null, "Invalid actor label");

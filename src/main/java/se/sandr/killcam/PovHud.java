@@ -1,6 +1,7 @@
 package se.sandr.killcam;
 
 import static java.lang.Math.*;
+import static java.awt.Color.*;
 import static se.sandr.killcam.PovLayout.*;
 import static se.sandr.killcam.PovTrack.*;
 import java.awt.*;
@@ -20,8 +21,8 @@ final class PovHud extends PovPaint {
       InterfaceID.INVENTORY, WORNITEMS, PRAYERBOOK, MAGIC_SPELLBOOK};
   private static final String[] STYLES = PovLabels.load("combat-styles", 59);
   private static final String[] CHANNEL = PovLabels.load("channels", 7);
-  private static final Color[] DOT = {Color.RED, Color.YELLOW, Color.WHITE, Color.GREEN,
-      Color.CYAN, Color.MAGENTA, Color.ORANGE};
+  private static final Color[] DOT = {RED, YELLOW, WHITE, GREEN,
+      CYAN, MAGENTA, ORANGE};
   private static final Polygon ARROW = new Polygon(
       new int[]{0, 0, 4, 7, 10, 7, 12}, new int[]{0, 16, 12, 19, 18, 11, 11}, 7);
 
@@ -45,15 +46,19 @@ final class PovHud extends PovPaint {
     stacks = card.stacks;
     tape = clip.pov;
     options = new PovOptions(card);
-    boolean fixed = tape.rows(CAM).stream().anyMatch(r -> PovProjection.fixed(r.v));
-    boolean resize = tape.rows(CAM).stream().anyMatch(r -> PovProjection.resizable(r.v));
+    boolean fixed = false, resize = false, chat = false;
+    for (var row : tape.rows(CAM)) {
+      if (PovProjection.fixed(row.v)) {
+        fixed = true;
+        if (row.v[9] != PovProjection.EXPANDED_HEIGHT) chat = true;
+      } else if (PovProjection.resizable(row.v)) resize = true;
+    }
     if (fixed) {
       card.reserve(4,1182);
       for (int[] piece : FRAME) card.reserve(piece[0]);
     }
     if (resize) card.reserve(1177,1173,1174,1175,1176,1180,1181,542);
-    if (resize || tape.rows(CAM).stream().anyMatch(r -> PovProjection.fixed(r.v) && !PovProjection.expanded(r.v)))
-      card.reserve(1017,316,DOWN);
+    if (resize || chat) card.reserve(1017,316,DOWN);
     card.reserve(1018,3051,3053,3057,169,1071,1059,1196,1438,1439,2420,1026,1027,1030);
     if (tape.total(MINIMAP) == 0 || tape.rows(MINIMAP).stream().anyMatch(r -> r.v.length == 2 && r.v[1] > 0)) {
       for (int i = 0; i < DOT.length; i++) card.reserve(300 | i << 16);
@@ -79,7 +84,7 @@ final class PovHud extends PovPaint {
     for (Row row : tape.rows(TOOLTIP))
       for (int i = 8; i < row.v.length && stacks.size() < 288; i += 3)
         if (row.v[i] > 0) stacks.put(key(row.v[i], 1), null);
-    PovNumbers.reserve(tape, art, stacks);
+    PovNumbers.reserve(card);
   }
 
   private static int book(int[] v) {
@@ -137,7 +142,8 @@ final class PovHud extends PovPaint {
       map(g, layout, frame, terrain);
       orbs(g, layout, frame);
       panel(g, layout, frame);
-      PovNumbers.paint(frame, g, art, stacks);
+      PovNumbers.paint(frame.at(BUFFS), g, card, true);
+      PovNumbers.paint(frame.at(DROPS), g, card, false);
       PovBooks.tooltip(g, frame, stacks, clip.publicTrack || clip.fromRelay, options.spells);
       g.setFont(BOLD);
       options.paintHover(g, frame);
@@ -162,10 +168,9 @@ final class PovHud extends PovPaint {
   }
 
   private void frame(Graphics2D g, PovLayout layout, int[] c) {
-    boolean fixed = PovProjection.fixed(c);
-    if (fixed) {
+    if (PovProjection.fixed(c)) {
       fill(g, STONE, 516, 0, 249, 503);
-      fill(g, Color.BLACK, 516, 4, 249, 163);
+      fill(g, BLACK, 516, 4, 249, 163);
       g.drawImage(art.get(4), 0, 4, 4, c[9], null);
       for (int[] piece : FRAME)
         g.drawImage(art.get(piece[0]), piece[1], piece[2], null);
@@ -192,7 +197,7 @@ final class PovHud extends PovPaint {
       boolean clear = layout.transparent(CLEAR_CHAT);
       if (clear || !stretch(g, 1017, b)) box(g, b, clear ? GLASS : new Color(0xc3b397));
       if (b.width >= 48 && b.height >= 42) {
-        var paper = (Graphics2D) g.create(b.x, b.y, b.width, b.height);
+        var paper = layer(g, b);
         try {
           int x = b.width - 23, y = b.height - 22;
           fill(paper, new Color(0x302a22), x, 7, 16, y - 8);
@@ -202,9 +207,8 @@ final class PovHud extends PovPaint {
           line(paper, clear ? EDGE : new Color(0x807660), 8, y, b.width - 10, y);
           paper.setFont(NORMAL);
           String prompt = clip.name == null ? "" : clip.name + ": ";
-          text(paper, prompt, 10, y + 14, clear ? Color.WHITE : Color.BLACK, clear);
-          text(paper, "*", 10 + width(paper, prompt), y + 14,
-              clear ? Color.CYAN : Color.BLUE, clear);
+          int end = text(paper, prompt, 10, y + 14, clear ? WHITE : BLACK, clear);
+          text(paper, "*", end, y + 14, clear ? CYAN : BLUE, clear);
           if (x > 215 && y > 55) {
             paper.translate((x + 8) / 2, (y + 8) / 2);
             if (x >= 400 && y >= 76) paper.scale(2, 2);
@@ -218,7 +222,7 @@ final class PovHud extends PovPaint {
     }
     if (layout.shows(CHANNELS)) {
       Rectangle b = layout.bounds(CHANNELS);
-      var bar = (Graphics2D) g.create(b.x, b.y, b.width, b.height);
+      var bar = layer(g, b);
       try {
         bar.scale(b.width / 519., b.height / 23.);
         fill(bar, STONE, 0, 0, 519, 23);
@@ -226,10 +230,10 @@ final class PovHud extends PovPaint {
         for (int i = 0; i < CHANNEL.length; i++) {
           int x = 3 + i * 62;
           bar.drawImage(art.get(i == 0 ? 3053 : 3051), x, 0, null);
-          centerText(bar, CHANNEL[i], x + 28, 15, Color.WHITE);
+          centerText(bar, CHANNEL[i], x + 28, 15, WHITE);
         }
         bar.drawImage(art.get(3057), 437, 0, null);
-        centerText(bar, "Report", 476, 15, Color.WHITE);
+        centerText(bar, "Report", 476, 15, WHITE);
       } finally { bar.dispose(); }
     }
   }
@@ -252,12 +256,12 @@ final class PovHud extends PovPaint {
       int cx = b.x + b.width - 17, cy = b.y + b.height / 2, value = max(0, min(999, PovStatus.value(v, i)));
       int percent = min(100, value * 100 / PovStatus.maximum(v, i));
       if (!stretch(g, 1071, b)) {
-        g.setColor(Color.BLACK);
+        g.setColor(BLACK);
         g.fillRoundRect(b.x, cy - 14, b.width, 28, 22, 22);
       }
       int[] defaults = PovStatus.active(v, i) ? ACTIVE : ORBS;
       for (int j = 2 * i; j < 2 * i + 2; j++) {
-        int id = recorded.length == 8 && recorded[j] > 0 ? recorded[j] : layout.orbIcon(j, defaults[j]);
+        int id = recorded.length == 8 && recorded[j] > 0 ? recorded[j] : layout.art(TABS.length + j, defaults[j]);
         var image = art.get(id);
         fit(g, image == null ? art.get(defaults[j]) : image, cx, cy, 26, 26, true, true);
         if ((j & 1) == 0 && percent < 100) {
@@ -275,28 +279,18 @@ final class PovHud extends PovPaint {
   private void map(Graphics2D g, PovLayout layout, Sample frame, BufferedImage terrain) {
     var m = frame.at(MINIMAP);
     double angle = (m.length == 2 ? m[0] : frame.at(CAM)[3]) * PI / 8192;
-    if (layout.shows(MAP)) {
-      Rectangle b = layout.bounds(MAP);
-      var layer = (Graphics2D) g.create(b.x, b.y, b.width, b.height);
+    for (int slot = MAP; slot <= COMPASS; slot++) if (layout.shows(slot)) {
+      Rectangle b = layout.bounds(slot);
+      var layer = layer(g, b);
       try {
         layer.clip(new Ellipse2D.Double(0, 0, b.width, b.height));
-        fill(layer, Color.BLACK, 0, 0, b.width, b.height);
+        if (slot == MAP) fill(layer, BLACK, 0, 0, b.width, b.height);
         layer.translate(b.width / 2, b.height / 2);
-        if (terrain != null && !clip.frames.isEmpty()) {
-          layer.rotate(angle);
+        layer.rotate(angle);
+        if (slot == COMPASS) center(layer, art.get(169), 0, 0);
+        else if (terrain != null && !clip.frames.isEmpty())
           markers(layer, frame, terrain, m.length == 2 ? m[1] / 256. : 4);
-        }
       } finally { layer.dispose(); }
-    }
-    if (layout.shows(COMPASS)) {
-      Rectangle b = layout.bounds(COMPASS);
-      var dial = (Graphics2D) g.create(b.x, b.y, b.width, b.height);
-      try {
-        dial.clip(new Ellipse2D.Double(0, 0, b.width, b.height));
-        dial.translate(b.width / 2, b.height / 2);
-        dial.rotate(angle);
-        center(dial, art.get(169), 0, 0);
-      } finally { dial.dispose(); }
     }
     if (layout == FIXED || layout == EXPANDED) g.drawImage(art.get(1182), 545, 4, null);
     else if (layout.shows(MAP_FRAME)) stretch(g, 1177, layout.bounds(MAP_FRAME));
@@ -328,9 +322,9 @@ final class PovHud extends PovPaint {
     if (dest.length == 2) {
       int u = (int) round(dest[0] * zoom / 128), v = (int) round(-dest[1] * zoom / 128);
       if (art.get(422) != null) g.drawImage(art.get(422), u - 1, v - 15, null);
-      else fill(g, Color.RED, u, v, 4, 4);
+      else fill(g, RED, u, v, 4, 4);
     }
-    fill(g, Color.WHITE, -1, -1, 3, 3);
+    fill(g, WHITE, -1, -1, 3, 3);
   }
 
   private void dot(Graphics2D g, int role, double dx, double dy, double zoom) {
@@ -362,7 +356,7 @@ final class PovHud extends PovPaint {
       tile(g, new Rectangle(cx-46, top, 94, 36), art.get(1048+i), false);
       g.drawImage(art.get(i == 0 ? 174 : 177), cx-72, top, null);
       g.drawImage(art.get(i == 0 ? 176 : 178), cx+36, top, null);
-      centerText(g, i == 0 ? "World Switcher" : "Click here to logout", cx, top+22, Color.WHITE);
+      centerText(g, i == 0 ? "World Switcher" : "Click here to logout", cx, top+22, WHITE);
     }
     g.setFont(SMALL);
   }
@@ -370,26 +364,26 @@ final class PovHud extends PovPaint {
   private void panel(Graphics2D g, PovLayout layout, Sample frame) {
     int[] p = frame.at(PANEL), v = frame.at(VITAL);
     int tab = p.length == 6 ? p[0] : 0;
-    int[] rows = frame.at(ICONS);
-    boolean quests = extraPanel(p) && rows.length >= 6 && rows[0] == PovQuests.TITLE;
+    var icons = frame.at(ICONS);
+    boolean extra = extraPanel(p), quests = extra && icons.length >= 6 && icons[0] == PovQuests.TITLE;
     for (int i = 0; i < TABS.length; i++) {
       if (!layout.shows(TAB + i)) continue;
       Rectangle b = layout.bounds(TAB + i);
-      if (i < GROUP.length && GROUP[i] == tab || extraPanel(p) && i == (quests ? 2 : 10)) {
+      if (i < GROUP.length && GROUP[i] == tab || extra && i == (quests ? 2 : 10)) {
         int id = !layout.classic() ? 1181 : i == 0 ? 1026 : i == 6 ? 1027 : 1030;
         if (id == 1026 || id == 1027)
           g.drawImage(art.get(id), b.x - (i == 0 ? 4 : 1), b.y, 38, b.height, null);
         else if (!stretch(g, id, b)) box(g, b, new Color(0x8c321b));
       }
       int base = i == 6 ? book(v) : i == 10 && !layout.classic() ? 542 : TABS[i];
-      int icon = layout.tabIcon(i, base);
+      int icon = layout.art(i, base);
       icon(g, layout, TAB + i, art.get(icon) == null ? base : icon);
     }
     if (p.length != 6 || p[3] <= 0 || p[4] <= 0) return;
     int x = p[1], y = p[2], w = p[3], h = p[4];
     if (!layout.shows(BACKGROUND)) tile(g, new Rectangle(x, y, w, h), art.get(897), layout.transparent(CLEAR_SIDE));
-    if (quests) PovQuests.draw(g, x, y, w, h, rows);
-    else if (extraPanel(p)) logoutPanel(g, x+w/2, y);
+    if (quests) PovQuests.draw(g, x, y, w, h, icons);
+    else if (extra) logoutPanel(g, x+w/2, y);
     else if (tab == InterfaceID.STATS) {
       var levels = clip.displayLevels(frame.t);
       if (levels != null) g.drawImage(card.skills.draw(levels, art), x, y, w, h, null);
@@ -398,13 +392,12 @@ final class PovHud extends PovPaint {
       boolean worn = tab == WORNITEMS;
       card.slots(g, x, y, worn, frame.at(worn ? GEAR : BAG), frame);
     } else if (tab == COMBAT_INTERFACE) {
-      int[] gear = frame.at(GEAR), icons = frame.at(ICONS);
+      var gear = frame.at(GEAR);
       int mid = x + w/2;
       for (int i = 0; i < icons.length; i += 6) if (icons[i] == 297) { mid += 10; break; }
       if (gear.length == 22) {
         String weapon = gear[8] == 0 ? "Unarmed" : options.item(gear[8]);
-        if (weapon != null) centerText(g, javax.swing.plaf.basic.BasicGraphicsUtils.getClippedString(
-            null, g.getFontMetrics(), weapon, w-38), mid, y+19, GOLD);
+        if (weapon != null) centerText(g, clipped(g, weapon, w-38), mid, y+19, GOLD);
       }
       var stats = clip.displayLevels(frame.t);
       if (stats != null) centerText(g, "Combat Lvl: " + net.runelite.api.Experience.getCombatLevel(
@@ -445,12 +438,12 @@ final class PovHud extends PovPaint {
           fill(g, new Color(0x2c2a23), left, top-1, width, height+2);
           fill(g, new Color(0x730606), left, top, width, height);
           fill(g, new Color(0x397d3b), left, top, (width * energy + 500) / 1000, height);
-          centerText(g, "Special Attack (" + energy / 10 + "%)", cx, cy+5, v[7] != 0 ? Color.YELLOW : Color.WHITE);
+          centerText(g, "Special Attack (" + energy / 10 + "%)", cx, cy+5, v[7] != 0 ? YELLOW : WHITE);
         } else if (code <= -2 && code >= -1 - PovCapture.STYLES.length)
           centerText(g, PovCapture.STYLES[-2-code], cx, cy+5, GOLD);
       }
     } else {
-      PovBooks.draw(g, art, tab, rows, v);
+      PovBooks.draw(g, art, tab, icons, v);
       if (tab == MAGIC_SPELLBOOK && h >= 250) {
         ReplayProfileCard.keycap(g, x+w/2-25, y+h-17, 50, 16, false, false, false);
         g.setFont(SMALL);
@@ -462,25 +455,25 @@ final class PovHud extends PovPaint {
   private void pointer(Graphics2D g, Sample frame, int[] mouse, int[] c, PovLayout layout) {
     Row event = frame.row(ACTION), click = frame.row(CLICKS);
     if (click != null && frame.t - click.t < 280 && click.v.length == 3) {
-      int x = click.v[0], y = click.v[1], button = click.v[2], r = 5 + (frame.t - click.t) / 25;
-      int age = frame.t - click.t;
+      int x = click.v[0], y = click.v[1], button = click.v[2], age = frame.t - click.t;
       boolean action = event != null && abs(event.t - click.t) < 120 && event.v.length == 6
           && event.v[0] != WALK;
       var cross = button == 1 && inside(x, y, c, 6) && !layout.covers(x, y)
           ? art.get(299 | ((action ? 4 : 0) + min(3, age / 70)) << 16) : null;
       if (cross != null) center(g, cross, x, y);
       else if (frame.at(PovTrack.MENU).length == 0) {
-        g.setColor(button == 3 ? Color.CYAN : button == 1 ? GOLD : Color.WHITE);
+        int r = 5 + age / 25;
+        g.setColor(button == 3 ? CYAN : button == 1 ? GOLD : WHITE);
         g.drawOval(x - r, y - r, r * 2, r * 2);
       }
-      if (button >= 4) text(g, button == 4 ? "+" : "-", x + 9, y - 5, Color.WHITE);
+      if (button >= 4) text(g, button == 4 ? "+" : "-", x + 9, y - 5, WHITE);
     }
     if (mouse.length == 3) {
       g.translate(mouse[0], mouse[1]);
       if (frame.at(PovTrack.MENU).length > 0) g.scale(.75, .75);
-      g.setColor(mouse[2] == 0 ? Color.WHITE : GOLD);
+      g.setColor(mouse[2] == 0 ? WHITE : GOLD);
       g.fill(ARROW);
-      g.setColor(Color.BLACK);
+      g.setColor(BLACK);
       g.draw(ARROW);
     }
   }

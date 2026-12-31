@@ -2,9 +2,7 @@ package se.sandr.killcam;
 
 import static se.sandr.killcam.ReplayLoot.MAX;
 import java.util.*;
-import net.runelite.api.Tile;
-import net.runelite.api.TileItem;
-import net.runelite.api.WorldView;
+import net.runelite.api.*;
 import se.sandr.killcam.ReplayLoot.Stack;
 import static java.lang.Math.*;
 
@@ -31,7 +29,7 @@ final class ReplayLootCapture extends CaptureTiles {
   List<Stack> sample(WorldView view, int level, int playerX, int playerY) {
     boolean initial = enter(view, level);
     if (!initial && !dirty() && (!overflow || playerX == focusX && playerY == focusY)) return snapshot;
-    Tile[][] tiles = level(view, level);
+    var tiles = level(view, level);
     if (tiles == null) {
       reset();
       return snapshot;
@@ -67,8 +65,7 @@ final class ReplayLootCapture extends CaptureTiles {
       for (int col = max(0, x - ring); col <= x + ring && col < 256 && col < tiles.length && !overflow; col++) {
         Tile[] column = tiles[col];
         if (column == null) continue;
-        int stride = abs(col - x) == ring ? 1 : ring * 2;
-        int low = stride == 1 ? max(0, y - ring) : y - ring;
+        int stride = abs(col - x) == ring ? 1 : ring * 2, low = stride == 1 ? max(0, y - ring) : y - ring;
         for (int row = low; row <= y + ring && row < 256 && row < column.length && !overflow; row += stride) {
           if (row < 0) continue;
           Tile tile = column[row];
@@ -82,11 +79,11 @@ final class ReplayLootCapture extends CaptureTiles {
     int key = x << 8 | y;
     var old = piles.remove(key);
     if (old != null) count -= old.length;
-    List<TileItem> items = tile == null ? null : tile.getGroundItems();
+    var items = tile == null ? null : tile.getGroundItems();
     if (items == null || items.isEmpty()) return old != null;
     var totals = new LinkedHashMap<Integer, Long>(min(16, items.size()));
     int seen = 0;
-    for (TileItem item : items) {
+    for (var item : items) {
       if (++seen > MAX) break;
       int id = item.getId(), amount = item.getQuantity();
       if (id >= 0 && id <= ReplayItems.MAX_ID && amount > 0) totals.merge(id, (long) amount, Long::sum);

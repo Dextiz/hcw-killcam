@@ -7,8 +7,7 @@ import java.util.PropertyResourceBundle;
 import javax.inject.Inject;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.eventbus.EventBus;
-import net.runelite.client.plugins.Plugin;
-import net.runelite.client.plugins.PluginDescriptor;
+import net.runelite.client.plugins.*;
 
 @PluginDescriptor(
     name = KillCamPlugin.NAME,

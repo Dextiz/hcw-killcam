@@ -1,7 +1,6 @@
 package se.sandr.killcam;
 
-import com.google.gson.Gson;
-import com.google.gson.JsonObject;
+import com.google.gson.*;
 import java.math.*;
 import java.util.*;
 import java.util.concurrent.TimeUnit;

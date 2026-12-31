@@ -4,15 +4,24 @@ import static java.awt.RenderingHints.*;
 import java.awt.*;
 import java.awt.image.BufferedImage;
 import net.runelite.client.ui.FontManager;
+import net.runelite.api.gameval.SpriteID;
 import java.util.function.Consumer;
 import static java.lang.Math.*;
 
 abstract class PovPaint {
-  static final Font SMALL = FontManager.getRunescapeSmallFont().deriveFont(16f);
-  static final Font NORMAL = FontManager.getRunescapeFont().deriveFont(16f);
-  static final Font BOLD = FontManager.getRunescapeBoldFont().deriveFont(16f);
+  static final Font SMALL = FontManager.getRunescapeSmallFont().deriveFont(16f),
+      NORMAL = FontManager.getRunescapeFont().deriveFont(16f),
+      BOLD = FontManager.getRunescapeBoldFont().deriveFont(16f), COMPACT = BOLD.deriveFont(15f);
 
-  static final Font COMPACT = BOLD.deriveFont(15f);
+  static Graphics2D layer(Graphics2D g, Rectangle b) {
+    return (Graphics2D) g.create(b.x, b.y, b.width, b.height);
+  }
+
+  static boolean visible(Graphics2D g, Rectangle b) { return g.hitClip(b.x, b.y, b.width, b.height); }
+
+  static String clipped(Graphics2D g, String text, int width) {
+    return javax.swing.plaf.basic.BasicGraphicsUtils.getClippedString(null, g.getFontMetrics(), text, width);
+  }
 
   static long key(int item, int qty) { return ((long) item << 32) | (qty & 0xffffffffL); }
 
@@ -85,14 +94,12 @@ abstract class PovPaint {
   private static final BitmapFont P11 = new BitmapFont(), P12 = new BitmapFont(), B12 = new BitmapFont();
 
   static void loadFonts(net.runelite.api.Client client) {
-    P11.load(client, net.runelite.api.gameval.SpriteID.P11_FULL);
-    P12.load(client, net.runelite.api.gameval.SpriteID.P12_FULL);
-    B12.load(client, net.runelite.api.gameval.SpriteID.B12_FULL);
+    P11.load(client, SpriteID.P11_FULL);
+    P12.load(client, SpriteID.P12_FULL);
+    B12.load(client, SpriteID.B12_FULL);
   }
 
-  static int width(Graphics2D g, String label) {
-    return text(g, label, 0, 0, null, false);
-  }
+  static int width(Graphics2D g, String label) { return text(g, label, 0, 0, null, false); }
 
   static int text(Graphics2D g, String label, int x, int y, Color color, boolean shadow) {
     Font f = g.getFont();
@@ -129,12 +136,12 @@ abstract class PovPaint {
         for (int i = 32; i < 256; i++) {
           if (i >= 127 && i < 160) continue;
           var s = glyphs[i];
-          if (s.getOffsetY() < 0 || s.getOffsetX() < 0 || s.getOffsetY() + s.getHeight() > 19
-              || s.getOffsetX() + s.getWidth() > 32) return;
+          int y = s.getOffsetY(), x = s.getOffsetX(), w = s.getWidth();
+          if (y < 0 || x < 0 || y + s.getHeight() > 19 || x + w > 32) return;
           int[] pixels = s.getPixels(), offsets = new int[pixels.length];
           int n = 0;
           for (int j = 0; j < pixels.length; j++) if (pixels[j] != 0)
-            offsets[n++] = (s.getOffsetY()+j/s.getWidth())*1024 + s.getOffsetX()+j%s.getWidth();
+            offsets[n++] = (y + j / w) * 1024 + x + j % w;
           dots[i] = java.util.Arrays.copyOf(offsets, n);
         }
         widths = metrics;

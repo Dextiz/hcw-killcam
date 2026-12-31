@@ -3,14 +3,11 @@ package se.sandr.killcam;
 import static se.sandr.killcam.PovPaint.*;
 import static se.sandr.killcam.PovTrack.*;
 import java.awt.*;
-import java.awt.image.BufferedImage;
-import java.util.Map;
 import net.runelite.api.Client;
 import net.runelite.api.FontID;
 import net.runelite.api.gameval.ItemID;
 import net.runelite.api.gameval.SpriteID.OrbIcon;
-import net.runelite.api.widgets.Widget;
-import net.runelite.api.widgets.WidgetType;
+import net.runelite.api.widgets.*;
 import static net.runelite.api.gameval.InterfaceID.*;
 
 final class PovNumbers {
@@ -113,11 +110,12 @@ final class PovNumbers {
     return v[i] == OrbIcon.RUN_ICON_SLOWED_DEPLETION ? ItemID._4DOSESTAMINA : 0;
   }
 
-  static void reserve(
-      PovTrack tape, Map<Integer, BufferedImage> art, Map<Long, BufferedImage> stacks) {
+  static void reserve(ReplayProfileCard card) {
+    var art = card.art;
+    var stacks = card.stacks;
     int limit = art.size() + 64, itemLimit = stacks.size() + 32;
     for (int ch : new int[] {DROPS, BUFFS})
-      for (Row row : tape.rows(ch))
+      for (Row row : card.clip.pov.rows(ch))
         for (int i = 0; i < row.v.length; i += STEP) {
           if (row.v[i] <= 0) continue;
           int item = ch == BUFFS ? buffItem(row.v, i) : 0;
@@ -144,14 +142,7 @@ final class PovNumbers {
     return text.toString();
   }
 
-  static void paint(Sample frame, Graphics2D g, Map<Integer, BufferedImage> art,
-      Map<Long, BufferedImage> stacks) {
-    paint(frame.at(BUFFS), g, art, stacks);
-    paint(frame.at(DROPS), g, art, null);
-  }
-
-  private static void paint(
-      int[] v, Graphics2D g, Map<Integer, BufferedImage> art, Map<Long, BufferedImage> stacks) {
+  static void paint(int[] v, Graphics2D g, ReplayProfileCard card, boolean buffs) {
     if (v.length == 0) return;
     Font old = g.getFont();
     Composite composite = g.getComposite();
@@ -161,9 +152,8 @@ final class PovNumbers {
         int a = v[i + 3] >>> 24, style = v[i + 4];
         g.setComposite(a == 255 ? composite : AlphaComposite.SrcOver.derive(a / 255f));
         if (v[i] > 0) {
-          int item = stacks == null ? 0 : buffItem(v, i);
-          BufferedImage icon = item == 0 ? art.get(v[i]) : stacks.get(key(item, 1));
-          if (icon == null) continue;
+          int item = buffs ? buffItem(v, i) : 0;
+          var icon = item == 0 ? card.art.get(v[i]) : card.stacks.get(key(item, 1));
           fit(g, icon, x, y, w, h, false, item != 0);
           continue;
         }

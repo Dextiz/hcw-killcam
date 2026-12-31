@@ -4,8 +4,7 @@ import java.awt.image.BufferedImage;
 import net.runelite.api.Client;
 import net.runelite.api.Skill;
 import net.runelite.client.game.SpriteManager;
-import net.runelite.client.hiscore.HiscoreSkill;
-import net.runelite.client.hiscore.HiscoreSkillType;
+import net.runelite.client.hiscore.*;
 
 @lombok.RequiredArgsConstructor
 final class ReplayStats {
@@ -19,8 +18,7 @@ final class ReplayStats {
     for (HiscoreSkill entry : HiscoreSkill.values()) {
       if (entry.getType() != HiscoreSkillType.SKILL) continue;
       Skill skill = Skill.valueOf(entry.name());
-      int level = client.getRealSkillLevel(skill);
-      int xp = client.getSkillExperience(skill);
+      int level = client.getRealSkillLevel(skill), xp = client.getSkillExperience(skill);
       if (level > bestLevel || (level == bestLevel && xp > bestXp)) {
         best = entry;
         bestLevel = level;
@@ -57,8 +55,7 @@ final class ReplayStats {
   static ReplayStats forClip(ReplayClip clip) {
     RecordedProfile p = clip.profile;
     if (p != null) {
-      HiscoreSkill skill = p.skill < 0 ? null : SkillTab.ORDER.get(p.skill);
-      HiscoreSkill boss = boss(p.boss);
+      HiscoreSkill skill = p.skill < 0 ? null : SkillTab.ORDER.get(p.skill), boss = boss(p.boss);
       return new ReplayStats(p.total, skill == null ? 0 : p.level, skill, boss,
           boss == null ? 0 : p.kc, boss == null ? 0 : p.rank);
     }

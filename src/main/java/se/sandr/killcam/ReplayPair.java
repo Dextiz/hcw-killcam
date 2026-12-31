@@ -1,5 +1,7 @@
 package se.sandr.killcam;
 
+import se.sandr.killcam.ReplayCrowd.*;
+import static java.lang.Math.*;
 import static se.sandr.killcam.PovProjectiles.*;
 import java.util.*;
 import se.sandr.killcam.RecentDeaths.Death;
@@ -41,23 +43,21 @@ final class ReplayPair {
         if (death.eventTime() - f.time > 600 || delta < -100) return -1;
         last = f.time;
         offset = delta;
-      } else if (last - f.time > 100 && Math.abs(delta - offset) <= 100) return Math.max(0, offset);
+      } else if (last - f.time > 100 && abs(delta - offset) <= 100) return max(0, offset);
     }
     return -1;
   }
 
   boolean visible() { return selected || split; }
 
-  Partner partner(boolean alternate) {
-    return !ready ? null : alternate ? inAlternate : inPrimary;
-  }
+  Partner partner(boolean alternate) { return !ready ? null : alternate ? inAlternate : inPrimary; }
 
   @lombok.RequiredArgsConstructor(access = lombok.AccessLevel.PRIVATE)
   static final class Partner {
     final ReplayScene source;
     private final int key;
-    final List<ReplayCrowd.Shot> missing = new ArrayList<>();
-    final Map<Integer, ReplayCrowd.Shot> measured = new HashMap<>();
+    final List<Shot> missing = new ArrayList<>();
+    final Map<Integer, Shot> measured = new HashMap<>();
 
     int peerTime(ReplayClip view, int time) { return time - view.playbackOffset + source.clip.playbackOffset; }
 
@@ -77,31 +77,30 @@ final class ReplayPair {
       }
       if (peer.pov != null) for (var s : view.crowd.shots) {
         if (s.target != key || view.sceneAt(s.time) != 0) continue;
-        int launch = s.time + s.delay;
-        int id = path(peer.pov, s, link.peerTime(view, launch), true);
+        int launch = s.time + s.delay, id = path(peer.pov, s, link.peerTime(view, launch), true);
         if (id > 0 && path(view.pov, s, launch, false) == 0)
           link.measured.put(id, link.measured.containsKey(id) ? null : s);
       }
       return link;
     }
 
-    private static boolean recorded(ReplayClip view, ReplayCrowd.Shot shot, int launch) {
+    private static boolean recorded(ReplayClip view, Shot shot, int launch) {
       for (var s : view.crowd.shots)
-        if (s.target < 0 && s.effect == shot.effect && Math.abs(s.time + s.delay - launch) <= 100) return true;
+        if (s.target < 0 && s.effect == shot.effect && abs(s.time + s.delay - launch) <= 100) return true;
       return path(view.pov, shot, launch, false) != 0;
     }
 
-    static int path(PovTrack tape, ReplayCrowd.Shot shot, int launch, boolean incoming) {
+    static int path(PovTrack tape, Shot shot, int launch, boolean incoming) {
       if (tape == null) return 0;
       int key = 0, last = -1;
       for (int i = tape.index(PovTrack.PROJECTILE, launch + shot.duration + 100); i >= 0; i--) {
         var row = tape.rows(PovTrack.PROJECTILE).get(i);
         if (row.t < launch - 100) break;
         int[] v = row.v;
-        if (v[EFFECT] != shot.effect || Math.abs(row.t - v[AGE]*CYCLE - launch) > 100) continue;
+        if (v[EFFECT] != shot.effect || abs(row.t - v[AGE]*CYCLE - launch) > 100) continue;
         if (!incoming) return v[KEY];
-        if (Math.abs(v[LIFE]*CYCLE - shot.duration) > CYCLE) continue;
-        if (key == 0 && (v[AGE] < v[LIFE]-1 || Math.max(Math.abs(v[X]), Math.abs(v[Y])) > 192)) return 0;
+        if (abs(v[LIFE]*CYCLE - shot.duration) > CYCLE) continue;
+        if (key == 0 && (v[AGE] < v[LIFE]-1 || max(abs(v[X]), abs(v[Y])) > 192)) return 0;
         if (key != 0 && (key != v[KEY] || last - row.t > 75)) return 0;
         key = v[KEY];
         last = row.t;
@@ -109,7 +108,7 @@ final class ReplayPair {
       return last <= launch + 75 ? key : 0;
     }
 
-    ReplayCrowd.Member member(ReplayClip view, int index, int time) {
+    Member member(ReplayClip view, int index, int time) {
       var peer = source.clip;
       int at = peerTime(view, time);
       if (index < 0 || time < view.availableFrom || at < peer.availableFrom
@@ -119,11 +118,11 @@ final class ReplayPair {
       var roster = view.crowd.frames.get(index);
       if (!frame.state.visible || frame.time > at || at - frame.time > 620
           || roster.time > time || time - roster.time > 620) return null;
-      ReplayCrowd.Member found = null;
+      Member found = null;
       for (var member : roster.members) {
         if (member.key != key || member.model >= 0) continue;
-        if (found != null || Math.abs(member.actor.x - frame.state.actor.x) > 2
-            || Math.abs(member.actor.y - frame.state.actor.y) > 2) return null;
+        if (found != null || abs(member.actor.x - frame.state.actor.x) > 2
+            || abs(member.actor.y - frame.state.actor.y) > 2) return null;
         found = member;
       }
       return found;
@@ -139,7 +138,7 @@ final class ReplayPair {
 
   static boolean possible(Death base, UUID id, long at, String victim, boolean pk) {
     return base.pk != pk && !base.id.equals(id) && victim != null && at > 0 && base.receivedAt > 0
-        && Math.abs(base.receivedAt - at) <= RecentDeaths.MAX_CLIP_DELAY_MS
+        && abs(base.receivedAt - at) <= RecentDeaths.MAX_CLIP_DELAY_MS
         && base.player.equals(RecentDeaths.playerKey(victim));
   }
 
@@ -155,7 +154,7 @@ final class ReplayPair {
   static boolean sameScene(ReplayClip first, ReplayClip second) {
     var a = first.origin;
     var b = second.origin;
-    if (a.plane != b.plane || Math.abs(a.x - b.x) > 24 || Math.abs(a.y - b.y) > 24) return false;
+    if (a.plane != b.plane || abs(a.x - b.x) > 24 || abs(a.y - b.y) > 24) return false;
     return ReplayInstance.sameWindow(a.x, a.y, a.chunks, a.instance, b.x, b.y, b.chunks, b.instance);
   }
 

@@ -1,8 +1,7 @@
 package se.sandr.killcam;
 
 import java.nio.charset.StandardCharsets;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.regex.*;
 
 @lombok.RequiredArgsConstructor(access = lombok.AccessLevel.PRIVATE)
 final class HcwNotice {

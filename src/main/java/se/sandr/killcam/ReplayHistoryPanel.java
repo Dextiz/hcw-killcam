@@ -11,6 +11,7 @@ import net.runelite.client.ui.*;
 import net.runelite.client.ui.components.IconTextField;
 import net.runelite.client.util.ImageUtil;
 import static java.awt.BorderLayout.*;
+import static javax.swing.BorderFactory.*;
 import static se.sandr.killcam.SharingNotice.text;
 import se.sandr.killcam.FavoriteReplays.Entry;
 import se.sandr.killcam.RecentDeaths.Death;
@@ -56,7 +57,7 @@ final class ReplayHistoryPanel extends PluginPanel {
     this.play = play;
     this.open = open;
     setLayout(new BorderLayout(0, 6));
-    setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
+    setBorder(createEmptyBorder(8, 8, 8, 8));
     setBackground(ColorScheme.DARK_GRAY_COLOR);
     var header = new JPanel(new BorderLayout(0, 5));
     mode.setForeground(GOLD);
@@ -238,21 +239,21 @@ final class ReplayHistoryPanel extends PluginPanel {
     if (account != engine.account()) { refreshArchive(); return; }
     older.stop();
     mode.setText(engine.uploadMode());
-    boolean online = engine.archive() != null;
+    boolean online = engine.archive() != null, shared = recent.isSelected(), starred = stars.isSelected();
     if (modes != null) modes.setVisible(!online);
-    sorting.setVisible(recent.isSelected() && online);
+    sorting.setVisible(shared && online);
     boolean ranked = sorting.isVisible() && sort.getSelectedItem() != Order.NEWEST;
     String query = RecentDeaths.playerKey(search.getText());
     var all = new LinkedHashMap<UUID, Identity>();
     long now = System.currentTimeMillis();
     for (Entry e : saved.values()) {
-      if (stars.isSelected() ? !e.star : local.isSelected() ? e.fromRelay : !e.fromRelay || e.receivedAt + ReplayNames.WEEK_MS <= now) continue;
+      if (starred ? !e.star : local.isSelected() ? e.fromRelay : !e.fromRelay || e.receivedAt + ReplayNames.WEEK_MS <= now) continue;
       if (!e.fromRelay || engine.inbox.allowed(e.kind, e.total, e.player)) all.put(e.id, e);
     }
-    if (!stars.isSelected()) for (Death d : engine.visibleDeaths())
-      if (recent.isSelected() ? d.delivery != UNCONFIRMED && d.delivery != RecentDeaths.Delivery.LOCAL : !d.fromRelay) all.putIfAbsent(d.id, d);
+    if (!starred) for (Death d : engine.visibleDeaths())
+      if (shared ? d.delivery != UNCONFIRMED && d.delivery != RecentDeaths.Delivery.LOCAL : !d.fromRelay) all.putIfAbsent(d.id, d);
     var list = new ArrayList<Identity>();
-    if (recent.isSelected()) for (var e : archive.values()) {
+    if (shared) for (var e : archive.values()) {
       if (e.expiresAt() <= now || !engine.inbox.allowed(e.kind, e.total, e.player)) continue;
       var id = e.favoriteId();
       var item = all.computeIfAbsent(id, k -> new Identity(k, e.at, e.pk, e.player));
@@ -263,52 +264,56 @@ final class ReplayHistoryPanel extends PluginPanel {
       list.sort(Comparator.comparingLong((Identity e) -> e.receivedAt).reversed());
     }
     list.removeIf(e -> engine.inbox.removed(e.id) || !e.player.contains(query));
-    boolean more = recent.isSelected() && (cursor != null || loading);
-    if (more && list.size() <= (page + 1) * SIZE && !loading) older.restart();
-    if (!more) page = Math.min(page, Math.max(0, (list.size() - 1) / SIZE));
+    int count = list.size();
+    boolean more = shared && (cursor != null || loading);
+    if (more && count <= (page + 1) * SIZE && !loading) older.restart();
+    if (!more) page = Math.min(page, Math.max(0, (count - 1) / SIZE));
     rows.removeAll();
-    for (int i = page * SIZE; i < Math.min(list.size(), (page + 1) * SIZE); i++) row(list.get(i));
+    for (int i = page * SIZE; i < Math.min(count, (page + 1) * SIZE); i++) row(list.get(i));
     prev.setEnabled(page > 0);
-    next.setEnabled(list.size() > (page + 1) * SIZE);
+    next.setEnabled(count > (page + 1) * SIZE);
     number.setText("Page " + (page + 1));
-    boolean one = list.size() == 1 && !more;
+    boolean one = count == 1 && !more;
     String unit = query.isEmpty() ? one ? " replay" : " replays" : one ? " match" : " matches";
-    if (recent.isSelected() && failed) status.setText("Archive unavailable");
-    else if (!list.isEmpty()) status.setText(list.size() + (more ? "+" : "") + unit);
+    if (shared && failed) status.setText("Archive unavailable");
+    else if (count > 0) status.setText(count + (more ? "+" : "") + unit);
     else if (more) status.setText(query.isEmpty() ? "Loading..." : "Searching...");
-    else status.setText(!query.isEmpty() ? "No matches" : stars.isSelected() ? "No starred replays" : "No deaths yet");
+    else status.setText(!query.isEmpty() ? "No matches" : starred ? "No starred replays" : "No deaths yet");
     rows.revalidate();
     rows.repaint();
   }
 
   private void row(Identity item) {
-    var e = saved.get(item.id);
-    boolean watched = seen.contains(item.id) || e != null && e.seen, starred = e != null && e.star;
+    var id = item.id;
+    var e = saved.get(id);
+    var death = item instanceof Death ? (Death)item : null;
+    boolean watched = seen.contains(id) || e != null && e.seen, starred = e != null && e.star;
     var name = new JLabel(item.displayName + (item.pk ? " · PK" : ""));
     name.putClientProperty("html.disable", true);
     name.setToolTipText(name.getText());
     name.setForeground(watched ? Color.WHITE : new Color(0xffe6af));
     var watch = button(watched ? "Replay" : "▶ Play", () -> {
       if (e != null) open.accept(e);
-      else if (item instanceof Death) play.accept((Death)item);
-      else download(item.id, false);
+      else if (death != null) play.accept(death);
+      else download(id, false);
     });
     watch.getAccessibleContext().setAccessibleName((watched ? "Replay " : "Play ") + name.getText());
-    watch.setFont(watch.getFont().deriveFont(Font.BOLD, watch.getFont().getSize2D() + 1));
+    var font = watch.getFont().deriveFont(Font.BOLD, watch.getFont().getSize2D() + 1);
+    watch.setFont(font);
     watch.setBackground(watched ? new Color(0x515151) : GOLD);
     watch.setForeground(watched ? Color.WHITE : new Color(0x23180d));
-    watch.setPreferredSize(new Dimension(watch.getFontMetrics(watch.getFont()).stringWidth("Replay") + 16, 30));
+    watch.setPreferredSize(new Dimension(watch.getFontMetrics(font).stringWidth("Replay") + 16, 30));
     var star = button(starred ? "★" : "☆", () -> {
-      if (e == null && !(item instanceof Death)) download(item.id, true);
-      else star(item.id, e == null ? (Death)item : null, !starred);
+      if (e == null && death == null) download(id, true);
+      else star(id, e == null ? death : null, !starred);
     });
     star.setForeground(starred ? GOLD : Color.LIGHT_GRAY);
     star.setToolTipText((starred ? "Unstar " : "Star ") + item.displayName);
     star.getAccessibleContext().setAccessibleName(star.getToolTipText());
     String timestamp = String.format(Locale.ENGLISH, "%1$td %1$tb %1$tR", item.receivedAt);
     String clock = timestamp.substring(7), detail = timestamp;
-    var meta = archive.get(item.id);
-    if (e != null ? e.delivery == UNCONFIRMED : item instanceof Death && ((Death)item).delivery == UNCONFIRMED)
+    var meta = archive.get(id);
+    if (e != null ? e.delivery == UNCONFIRMED : death != null && death.delivery == UNCONFIRMED)
       detail = "Unconfirmed";
     else if (e != null && !e.fromRelay) detail = clock + " · " + e.delivery.name().toLowerCase(Locale.ROOT);
     else if (recent.isSelected() && meta != null) {
@@ -326,11 +331,11 @@ final class ReplayHistoryPanel extends PluginPanel {
     var box = pair(details, pair(watch, star));
     box.setOpaque(true);
     box.setBackground(watched ? ColorScheme.DARKER_GRAY_COLOR : UNSEEN);
-    box.setBorder(BorderFactory.createCompoundBorder(BorderFactory.createMatteBorder(0, 0, 1, 0, getBackground()),
-        BorderFactory.createEmptyBorder(5, 5, 5, 5)));
+    box.setBorder(createCompoundBorder(createMatteBorder(0, 0, 1, 0, getBackground()),
+        createEmptyBorder(5, 5, 5, 5)));
     if (e != null && engine.canShare(e)) box.add(button("Share", () -> share(e)), SOUTH);
-    else if (item instanceof Death && engine.canRetry((Death)item))
-      box.add(button("Retry", () -> engine.retry(item.id)), SOUTH);
+    else if (death != null && engine.canRetry(death))
+      box.add(button("Retry", () -> engine.retry(id)), SOUTH);
     rows.add(box);
   }
 

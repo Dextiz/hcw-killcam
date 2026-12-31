@@ -1,7 +1,6 @@
 package se.sandr.killcam;
 
 import java.util.List;
-import java.util.function.IntConsumer;
 import lombok.*;
 import se.sandr.killcam.KillCamRuntime.ActorData;
 import se.sandr.killcam.ReplayClip.Track;
@@ -16,16 +15,6 @@ final class ReplayCrowd {
   final Track<Shot> shots = new Track<>(row -> row.time);
 
   boolean empty() { return frames.isEmpty() && shots.isEmpty(); }
-
-  int players(IntConsumer use) {
-    int count = 0;
-    for (var frame : frames)
-      for (var member : frame.members) if (member.model < 0) {
-        if (use != null) use.accept(member.key);
-        count++;
-      }
-    return count;
-  }
 
   void addVisibleFrame(int time, List<Member> visible) {
     if (visible.isEmpty() && (frames.isEmpty() || frames.last().members.length == 0)) return;
@@ -80,20 +69,15 @@ final class ReplayCrowd {
     }
 
     Shot(int time, int effect, int delay, int duration, int fromX, int fromY, int toX, int toY, String combatant) {
-      this(time, effect, delay, duration, fromX, fromY, toX, toY, combatant, false);
+      this(time, effect, delay, duration, fromX, fromY, toX, toY, combatant, false, TILE);
     }
 
-    Shot(int time, int effect, int delay, int duration, int fromX, int fromY, int toX, int toY,
-        String combatant, boolean npcShot) {
-      this(time, effect, delay, duration, fromX, fromY, toX, toY, combatant, npcShot, TILE);
+    private Shot copy(int time, int target) {
+      return new Shot(time, effect, delay, duration, fromX, fromY, toX, toY, combatant, npcShot, target);
     }
 
-    private Shot copy(int time, String name, boolean npc, int target) {
-      return new Shot(time, effect, delay, duration, fromX, fromY, toX, toY, name, npc, target);
-    }
-
-    Shot at(int time) { return copy(time, combatant, npcShot, target); }
-    Shot tracking(int key) { return copy(time, combatant, npcShot, key); }
+    Shot at(int time) { return copy(time, target); }
+    Shot tracking(int key) { return copy(time, key); }
   }
 
   int frameAt(int time) { return frames.at(time); }

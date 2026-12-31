@@ -138,15 +138,15 @@ final class ReplayRecorder {
   }
 
   private void restore(long now) {
-    var after = parked == null ? null : history;
-    if (after != null) history = parked;
+    var after = history;
+    history = parked;
     var last = history.removeLast();
     var death = last.project(last.time, snapshot(last.state, 0, true, false), false);
     history.add(death);
     start(death, now, null, 0);
     pending = null;
-    leave(Math.max(last.time + 1, after == null ? now : loadingAt));
-    if (after != null) after.forEach(this::sample);
+    leave(Math.max(last.time + 1, loadingAt));
+    after.forEach(this::sample);
   }
 
   ReplayRecorder forkForPk(Sample sample, String victim) {
@@ -236,8 +236,7 @@ final class ReplayRecorder {
 
   private Recorded append(Sample sample, String opponent) {
     long now = sample.time;
-    var before = resume(sample);
-    boolean restored = before != null && sample.hcw && sample.death;
+    boolean restored = resume(sample) != null && sample.hcw && sample.death;
     if (restored) restore(now);
     var last = history.peekLast();
     if (last != null && moved(last, sample)) leave(now);

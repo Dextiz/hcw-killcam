@@ -1,8 +1,7 @@
 package se.sandr.killcam;
 
-import static se.sandr.killcam.ReplayCodec.check;
-import static se.sandr.killcam.ReplayCrowd.LEGACY_SHOTS;
-import static se.sandr.killcam.ReplayCrowd.MAX_SHOTS;
+import static se.sandr.killcam.ReplayCodec.*;
+import static se.sandr.killcam.ReplayCrowd.*;
 import java.io.IOException;
 import java.nio.*;
 import java.util.Arrays;
@@ -46,7 +45,7 @@ final class ReplayDetails {
     check(shots.size() <= MAX_SHOTS, "Too many projectiles");
     overflow = EMPTY;
     if (clip.publicTrack && shots.size() > LEGACY_SHOTS) {
-      ReplayCodec.validateCrowd(clip);
+      validateCrowd(clip);
       int extra = shots.size() - LEGACY_SHOTS;
       var out = ByteBuffer.allocate(2 + extra * SHOT_BYTES).putShort((short)extra);
       for (int i = LEGACY_SHOTS; i < shots.size(); i++) {
@@ -57,12 +56,13 @@ final class ReplayDetails {
       overflow = out.array();
     }
     targets = EMPTY;
-    if (shots.size() == 0 || shots.stream().allMatch(s -> s.target == ReplayCrowd.Shot.TILE)) return;
+    if (shots.isEmpty() || shots.stream().allMatch(s -> s.target == Shot.TILE)) return;
     var out = ByteBuffer.allocate(shots.size() * 3);
     for (var shot : shots) {
-      check(shot.target >= -2 && shot.target <= 65535, "Bad projectile target");
-      if (shot.target < 253) out.put((byte)(shot.target + 2));
-      else out.put((byte)255).putShort((short)shot.target);
+      int target = shot.target;
+      check(target >= -2 && target <= 65535, "Bad projectile target");
+      if (target < 253) out.put((byte)(target + 2));
+      else out.put((byte)255).putShort((short)target);
     }
     targets = out.hasRemaining() ? Arrays.copyOf(out.array(), out.position()) : out.array();
   }
@@ -70,19 +70,19 @@ final class ReplayDetails {
   private static void readShots(ByteBuffer in, ReplayClip clip, int flags) throws IOException {
     var shots = clip.crowd.shots;
     if ((flags & OVERFLOW) != 0) {
-      int count = in.getShort() & 65535;
+      int count = ushort(in);
       check(clip.publicTrack && shots.size() == LEGACY_SHOTS && count > 0
           && count <= MAX_SHOTS - LEGACY_SHOTS, "Bad projectile extension");
       for (int i = 0; i < count; i++)
-        shots.add(new ReplayCrowd.Shot(in.getShort(), in.getShort() & 65535, in.getShort(), in.getShort(),
+        shots.add(new Shot(in.getShort(), ushort(in), in.getShort(), in.getShort(),
             in.getShort(), in.getShort(), in.getShort(), in.getShort()));
-      ReplayCodec.validateCrowd(clip);
+      validateCrowd(clip);
     }
     if ((flags & TARGETS) == 0) return;
     check(!shots.isEmpty(), "No projectiles for target table");
     for (int i = 0; i < shots.size(); i++) {
-      int value = in.get() & 255;
-      shots.set(i, shots.get(i).tracking(value == 255 ? in.getShort() & 65535 : value - 2));
+      int value = ubyte(in);
+      shots.set(i, shots.get(i).tracking(value == 255 ? ushort(in) : value - 2));
     }
   }
 
@@ -114,13 +114,12 @@ final class ReplayDetails {
     int reserved = reserve();
     check(events.length <= budget - reserved, "No room for event snapshot");
     byte[] combat = (shared ? names : source.names).combatBlock(events);
-    boolean precise = !source.crowd.frames.isEmpty();
     int spare = Math.min(65535, budget - events.length - 4) - mandatoryBytes();
     byte[] timeline = levels.length <= spare ? levels : snapshot;
     if (combat.length > spare - timeline.length) combat = EMPTY;
     int extra = spare - timeline.length - combat.length;
     byte[] piles = scene ? EMPTY : loot.encode(extra);
-    byte[] motion = precise ? ReplayPrecision.encode(source, kind, extra - piles.length, false) : EMPTY;
+    byte[] motion = source.crowd.frames.isEmpty() ? EMPTY : ReplayPrecision.encode(source, kind, extra - piles.length, false);
     if (scene) piles = loot.encode(extra - motion.length);
     int tag = motion.length == 0 ? health ? ReplayPrecision.BARS : kind
         : health ? ReplayPrecision.BARS_AND_MOTION : ReplayPrecision.MOTION;
@@ -136,7 +135,7 @@ final class ReplayDetails {
 
   static ReplayClip read(byte[] wire) throws IOException {
     boolean shared = wire[0] == SHARED;
-    check(wire.length >= 6 && wire.length <= ReplayCodec.LOCAL_LIMIT, "Bad replay length");
+    check(wire.length >= 6 && wire.length <= LOCAL_LIMIT, "Bad replay length");
     int flags = wire[1] & 255, offset = 4 + detailsLength(wire), tag = flags & ~OPTIONS;
     boolean unconfirmed = !shared && (tag & 128) != 0;
     if (unconfirmed) tag &= 127;
@@ -144,7 +143,7 @@ final class ReplayDetails {
     int kind = precise ? wire[4] & 255 : tag;
     check(known(kind) && offset + 2 <= wire.length, "Bad replay details");
     byte inner = wire[offset];
-    check(shared ? inner == ReplayNames.SHARED : inner == ReplayNames.PRIVATE || ReplayCodec.baseTrack(inner),
+    check(shared ? inner == ReplayNames.SHARED : inner == ReplayNames.PRIVATE || baseTrack(inner),
         "Bad replay details");
     var details = ByteBuffer.wrap(wire, 4, offset - 4);
     ReplayClip clip;

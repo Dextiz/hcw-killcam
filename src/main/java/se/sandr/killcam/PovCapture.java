@@ -20,21 +20,8 @@ import static se.sandr.killcam.PovLayout.*;
 
 @lombok.extern.slf4j.Slf4j
 final class PovCapture extends MouseAdapter implements MouseWheelListener {
-  static final int[] HIDE = {
-    BANKPIN_KEYPAD,
-    BANKPIN_SETTINGS,
-    BANKMAIN,
-    BANKSIDE,
-    BANK_DEPOSITBOX,
-    TRADEMAIN,
-    TRADECONFIRM,
-    TRADESIDE,
-    GE_OFFERS,
-    GE_OFFERS_SIDE,
-    SHOPMAIN,
-    SHOPSIDE,
-    WORLDMAP
-  };
+  static final int[] HIDE = {BANKPIN_KEYPAD, BANKPIN_SETTINGS, BANKMAIN, BANKSIDE, BANK_DEPOSITBOX,
+      TRADEMAIN, TRADECONFIRM, TRADESIDE, GE_OFFERS, GE_OFFERS_SIDE, SHOPMAIN, SHOPSIDE, WORLDMAP};
   private static final Set<Integer> PRIVATE_TABS = Set.of(ACCOUNT, ACCOUNT_SUMMARY_SIDEPANEL,
       FRIENDS, IGNORE, SETTINGS_SIDE, SETTINGS, SIDE_CHANNELS, SIDE_CHANNELS_LARGE,
       CHATCHANNEL_CURRENT, CLANS_SIDEPANEL, CLANS_GUEST_SIDEPANEL, CLANS_CREATION_SIDEPANEL, GIM_SIDEPANEL);
@@ -44,10 +31,8 @@ final class PovCapture extends MouseAdapter implements MouseWheelListener {
       java.util.regex.Pattern.compile("<col=[0-9a-fA-F]{1,6}>([^<>]+)(?:</col>)?");
   private static final Rectangle EMPTY = new Rectangle();
   private final IntBuffer sample = IntBuffer.allocate(WIDTHS[VITAL]);
-  private final int[] icons = new int[WIDTHS[ICONS]],
-      inventory = new int[56],
-      equipment = new int[22];
-  private final int[] geometry = new int[SIZE];
+  private final int[] icons = new int[WIDTHS[ICONS]], inventory = new int[56], equipment = new int[22],
+      geometry = new int[SIZE];
   private final PovLayout gameFrame = new PovLayout(geometry);
   private long nextLayout;
   private int lastHp = -1;
@@ -80,10 +65,7 @@ final class PovCapture extends MouseAdapter implements MouseWheelListener {
   private int iconCount;
 
   boolean matches(Player player, int currentWorld) {
-    return player != null
-        && owner != null
-        && world == currentWorld
-        && owner.equals(player.getName());
+    return player != null && owner != null && world == currentWorld && owner.equals(player.getName());
   }
 
   Buffer recording() { return buffer; }
@@ -275,11 +257,8 @@ final class PovCapture extends MouseAdapter implements MouseWheelListener {
   void action(Client c, MenuOptionClicked e, long t) {
     try {
       Gate g = gate;
-      if (g == null
-          || !g.active(t)
-          || e.isConsumed()
-          || !matches(c.getLocalPlayer(), c.getWorld())
-          || sensitive(c)) return;
+      if (g == null || !g.active(t) || e.isConsumed()
+          || !matches(c.getLocalPlayer(), c.getWorld()) || sensitive(c)) return;
       var p = c.getMouseCanvasPosition();
       if (p == null || !g.contains(p.getX(), p.getY())) return;
       MenuEntry m = e.getMenuEntry();
@@ -287,10 +266,7 @@ final class PovCapture extends MouseAdapter implements MouseWheelListener {
       if (source < 0 || m.getType() == MenuAction.CANCEL) return;
       int v = verb(m.getOption());
       if (v == 0 && source == 0 && !worldAction(m.getType())) return;
-      int slot =
-          source == INVENTORY
-              ? m.getParam0()
-              : source == 0 ? -1 : m.getParam1() & 65535;
+      int slot = source == INVENTORY ? m.getParam0() : source == 0 ? -1 : m.getParam1() & 65535;
       buffer.put(ACTION, t, v, source, item(m, source), slot, p.getX(), p.getY());
       if (source != 0) nextIcons = 0;
     } catch (RuntimeException ignored) {
@@ -331,10 +307,7 @@ final class PovCapture extends MouseAdapter implements MouseWheelListener {
         return;
       }
       var pos = player.getLocalLocation();
-      int w = c.getViewportWidth(),
-          h = c.getViewportHeight(),
-          vx = c.getViewportXOffset(),
-          vy = c.getViewportYOffset();
+      int w = c.getViewportWidth(), h = c.getViewportHeight(), vx = c.getViewportXOffset(), vy = c.getViewportYOffset();
       int zoomScale = c.getScale(), cw = c.getCanvasWidth(), ch = c.getCanvasHeight();
       if (c.isStretchedEnabled()) {
         java.awt.Dimension size = c.getRealDimensions();
@@ -364,24 +337,23 @@ final class PovCapture extends MouseAdapter implements MouseWheelListener {
       save(CAM, t);
       boolean fixed = PovProjection.fixed(vx, vy, w, h, cw, ch);
       int mode = c.getTopLevelInterfaceId();
-      boolean resizable = !fixed && c.isResized() && supported(mode);
-      boolean showMap = (fixed || resizable) && showsMap(c, mode, fixed);
-      if (fixed || resizable) {
+      boolean resizable = !fixed && c.isResized() && PovSchema.supportedLayout(mode);
+      boolean supported = fixed || resizable, showMap = supported && showsMap(c, mode, fixed);
+      if (supported) {
         double zoom = showMap ? c.getMinimapZoom() : 0;
         int scale = zoom >= .25 && zoom <= 32 ? (int) round(zoom * 256) : 1024;
         buffer.put(MINIMAP, t, c.getCameraYawTarget() & 16383, showMap ? scale : 0);
       }
       ready = true;
       effects.tick(buffer, t, c.getGameCycle(), pos.getSceneX(), pos.getSceneY());
-      int[] orbSprites = fixed || resizable ? details(c, player, t, showMap) : null;
+      int[] orbSprites = supported ? details(c, player, t, showMap) : null;
       projectiles.tick(c, buffer, t, player, pos, floor);
       int prayers = 0;
       for (int i = 0; i < min(32, PRAYERS.length); i++)
         if (c.isPrayerActive(PRAYERS[i])) prayers |= 1 << i;
       int book = c.getVarbitValue(VarbitID.SPELLBOOK);
       Widget selected = c.isWidgetSelected() ? c.getSelectedWidget() : null;
-      int id = selected == null ? -1 : selected.getId();
-      int hp = c.getBoostedSkillLevel(Skill.HITPOINTS);
+      int id = selected == null ? -1 : selected.getId(), hp = c.getBoostedSkillLevel(Skill.HITPOINTS);
       sample.clear().put(hp).put(c.getRealSkillLevel(Skill.HITPOINTS))
           .put(c.getBoostedSkillLevel(Skill.PRAYER)).put(c.getRealSkillLevel(Skill.PRAYER))
           .put(c.getEnergy()).put(c.getVarpValue(VarPlayerID.SA_ENERGY))
@@ -417,34 +389,21 @@ final class PovCapture extends MouseAdapter implements MouseWheelListener {
       sample.clear().put(tab == QUESTLIST ? 0 : tab).put(panel.x).put(panel.y).put(panel.width).put(panel.height)
           .put(c.isResized() ? 1 : 0);
       save(PANEL, t);
-      if (resizable
-          && (nextLayout <= t
-              || switched
-              || hp != lastHp
-              || mode != geometry[0]
-              || c.getMouseCurrentButton() != 0
-              || cw != gameFrame.width()
-              || ch != gameFrame.height())) {
+      if (resizable && (nextLayout <= t || switched || hp != lastHp || mode != geometry[0]
+          || c.getMouseCurrentButton() != 0 || cw != gameFrame.width() || ch != gameFrame.height())) {
         gameFrame.read(c, mode, cw, ch, orbSprites);
-        if (gameFrame.available() && valid(geometry)) buffer.put(LAYOUT, t, geometry);
+        if (gameFrame.available() && PovSchema.validLayout(geometry)) buffer.put(LAYOUT, t, geometry);
         nextLayout = t + 80;
         lastHp = hp;
       } else if (!resizable) nextLayout = 0;
-      if (switched
-          || prayers != lastPrayer
-          || book != lastBook
-          || t >= nextIcons
-          || panelX != panel.x
-          || panelY != panel.y) {
+      if (switched || prayers != lastPrayer || book != lastBook || t >= nextIcons
+          || panelX != panel.x || panelY != panel.y) {
         panelX = panel.x;
         panelY = panel.y;
         iconCount = 0;
         if (tab == QUESTLIST) iconCount = PovQuests.read(c, panel, icons);
-        else if (tab == PRAYERBOOK
-            || tab == MAGIC_SPELLBOOK
-            || tab == COMBAT_INTERFACE) {
+        else if (tab == PRAYERBOOK || tab == MAGIC_SPELLBOOK || tab == COMBAT_INTERFACE)
           collect(root, tab, panel, 0);
-        }
         buffer.putPrefix(ICONS, t, icons, iconCount);
         lastGroup = tab;
         lastPrayer = prayers;
@@ -550,32 +509,25 @@ final class PovCapture extends MouseAdapter implements MouseWheelListener {
   }
 
   private void collect(Widget w, int group, Rectangle limit, int depth) {
-    if (w == null
-        || w.isSelfHidden()
-        || depth > 5
-        || iconCount >= icons.length
-        || w.getId() >>> 16 != group) return;
-    if (PovBooks.tooltip(w.getId())) return;
+    if (w == null || w.isSelfHidden() || depth > 5 || iconCount >= icons.length) return;
+    int widget = w.getId();
+    if (widget >>> 16 != group || PovBooks.tooltip(widget)) return;
     boolean combat = group == COMBAT_INTERFACE;
-    int id = w.getType() == 5 ? max(0, w.getSpriteId()) : 0;
-    if (combat && w.getType() == 4) id = style(w);
-    if (combat && w.getType() == 3 && w.getId() == CombatInterface.SP_EMPTY) id = -1;
+    int type = w.getType(), id = type == 5 ? max(0, w.getSpriteId()) : 0;
+    if (combat && type == 4) id = style(w);
+    if (combat && type == 3 && widget == CombatInterface.SP_EMPTY) id = -1;
     if (id != 0 && id < 65536) {
       Rectangle b = w.getBounds();
-      if (b.width > 0
-          && b.height > 0
-          && b.width <= (combat ? 190 : 60)
-          && b.height <= 60
-          && limit.intersects(b)) {
+      if (b.width <= (combat ? 190 : 60) && b.height <= 60 && limit.intersects(b)) {
         icons[iconCount++] = id;
         icons[iconCount++] = b.x;
         icons[iconCount++] = b.y;
         icons[iconCount++] = b.width;
         icons[iconCount++] = b.height;
-        icons[iconCount++] = w.getId() & 65535;
+        icons[iconCount++] = widget & 65535;
       }
     }
-    if (w.getType() != 0) return;
+    if (type != 0) return;
     children(w.getStaticChildren(), group, limit, depth);
     children(w.getChildren(), group, limit, depth);
   }

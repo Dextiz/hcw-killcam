@@ -1,9 +1,7 @@
 package se.sandr.killcam;
 
-import java.util.Arrays;
-import java.util.List;
-import net.runelite.api.ColorTextureOverride;
-import net.runelite.api.PlayerComposition;
+import java.util.*;
+import net.runelite.api.*;
 import net.runelite.api.kit.KitType;
 
 final class CacheRequest {
@@ -18,7 +16,7 @@ final class CacheRequest {
     }
   }
 
-  static final class Look {
+  static final class Look extends KillCamRuntime.Copyable<Look> {
     int gender, morph;
     int[] slots, colors;
     short[][] dyes, textures;
@@ -82,10 +80,7 @@ final class CacheRequest {
       int value = item < 0 ? 0 : PlayerComposition.ITEM_OFFSET + item;
       if (item == -1 || value < 0 || slot >= slots.length || slots[slot] == value) return look;
       if (look == this) {
-        look = new Look();
-        look.gender = gender;
-        look.morph = morph;
-        look.colors = colors;
+        look = copy();
         look.slots = slots.clone();
         look.dyes = dyes.clone();
         look.textures = textures.clone();

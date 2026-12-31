@@ -1,20 +1,17 @@
 package se.sandr.killcam;
 
-import static se.sandr.killcam.ReplayCodec.check;
+import static se.sandr.killcam.ReplayCodec.*;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.*;
 import lombok.AllArgsConstructor;
-import se.sandr.killcam.KillCamRuntime.ActorData;
-import se.sandr.killcam.KillCamRuntime.MotionData;
-import se.sandr.killcam.ReplayCodec.Block;
+import se.sandr.killcam.KillCamRuntime.*;
 import static se.sandr.killcam.ReplayCrowd.*;
 import static java.lang.Math.*;
 
 final class ReplayPrecision {
   static final String HEADER = "HCW-Actor-Motion", BARS_HEADER = "HCW-Player-Bars";
-  static final int BAR_WIDTH = 30, MOTION = 7, BARS = 5, BARS_AND_MOTION = 3;
-  static final int MAX_SPOTS = 3;
+  static final int BAR_WIDTH = 30, MOTION = 7, BARS = 5, BARS_AND_MOTION = 3, MAX_SPOTS = 3;
   private static final int MAX_ACTORS = MAX_SNAPSHOTS * ACTOR_LIMIT, ACTOR_BYTES = 7 + MAX_SPOTS * 6;
   private static final int PREFIX = 3;
 
@@ -121,20 +118,18 @@ final class ReplayPrecision {
 
   private static ByteBuffer unpack(ByteBuffer input, int kind, int limit) throws IOException {
     check(input.remaining() >= PREFIX && input.get() == kind, "Motion category");
-    int n = input.getShort() & 65535;
+    int n = ushort(input);
     check(n > 0 && n <= input.remaining(), "Motion length");
-    ByteBuffer result = ReplayCodec.inflate(input.array(), input.position(), n, limit, false);
+    ByteBuffer result = inflate(input.array(), input.position(), n, limit, false);
     input.position(input.position() + n);
     return result;
   }
 
   void apply(Member member) throws IOException {
-    int flags = data == null ? 0 : data.get() & 255;
-    int code = bars != null && member.model < 0 ? bars.get() & 255 : 0;
-    int bar = (code & 127) - 1;
-    int delay = code >= 128 ? bars.get() & 255 : 0;
+    int flags = data == null ? 0 : ubyte(data), code = bars != null && member.model < 0 ? ubyte(bars) : 0;
+    int bar = (code & 127) - 1, delay = code >= 128 ? ubyte(bars) : 0;
     check(code < 128 || delay > 0, "Invalid bar delay");
-    int previous = delay > 0 ? (bars.get() & 255) - 1 : 0;
+    int previous = delay > 0 ? ubyte(bars) - 1 : 0;
     validateBar(bar, delay, previous);
     if (flags == 0 && bar < 0) return;
     int effects = flags >>> 3;
@@ -146,13 +141,13 @@ final class ReplayPrecision {
     if ((flags & 1) != 0) {
       int x = data.get(), y = data.get();
       check(x >= 0 && y >= 0, "Invalid sub-tile coordinates");
-      int movement = (flags & 4) == 0 ? -1 : data.getShort() & 65535;
-      a.motion = new MotionData(x, y, movement, movement < 0 ? 0 : data.getShort() & 65535, (flags & 2) != 0);
+      int movement = (flags & 4) == 0 ? -1 : ushort(data);
+      a.motion = new MotionData(x, y, movement, movement < 0 ? 0 : ushort(data), (flags & 2) != 0);
     }
     if (effects > 0) {
       a.spots = new Spot[effects];
       for (int j = 0; j < effects; j++) {
-        var spot = new Spot(data.getShort() & 65535, data.getShort() & 65535, data.getShort());
+        var spot = new Spot(ushort(data), ushort(data), data.getShort());
         check(abs(spot.height) <= 4096, "Invalid spot height");
         a.spots[j] = spot;
       }

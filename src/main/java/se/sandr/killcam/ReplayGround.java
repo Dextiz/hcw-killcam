@@ -9,8 +9,7 @@ import lombok.RequiredArgsConstructor;
 import net.runelite.api.Client;
 import se.sandr.killcam.cache.io.InputStream;
 import se.sandr.killcam.cache.definitions.TileColour;
-import se.sandr.killcam.cache.region.Location;
-import se.sandr.killcam.cache.region.Region;
+import se.sandr.killcam.cache.region.*;
 
 final class ReplayGround {
   static final int RADIUS = 29, SIDE = 59, GRID = 60, MAP_SIZE = SIDE * 4;
@@ -298,10 +297,10 @@ final class ReplayGround {
       byte[] raw = client.getIndexConfig().loadData(key > 0 ? 1 : 4, abs(key) - 1);
       if (raw == null) return 0;
       var input = new InputStream(raw);
-      for (int tag; (tag = input.readUnsignedByte()) != 0; ) {
-        if (tag == 1) rgb = input.readUnsigned24BitInt();
-        else if (tag == 2) texture = input.readUnsignedByte();
-        else if (tag == 7) secondary = input.readUnsigned24BitInt();
+      for (int tag; (tag = input.u8()) != 0; ) {
+        if (tag == 1) rgb = input.u24();
+        else if (tag == 2) texture = input.u8();
+        else if (tag == 7) secondary = input.u24();
       }
       if (texture >= 0) {
         Pattern image = art.texture(texture);
@@ -387,8 +386,7 @@ final class ReplayGround {
           g.drawLine(x, y + 3 - d, x + 3, y + d);
         } else if (p.type <= 3) {
           for (int j = 0; j <= (p.type == 2 ? 1 : 0); j++) {
-            int side = dir + j & 3;
-            int dx = side == 1 || side == 2 ? 3 : 0, dy = side < 2 ? 0 : 3;
+            int side = dir + j & 3, dx = side == 1 || side == 2 ? 3 : 0, dy = side < 2 ? 0 : 3;
             if ((p.type & 1) != 0) g.fillRect(x + dx, y + dy, 1, 1);
             else if ((side & 1) == 0) g.fillRect(x + dx, y, 1, 4);
             else g.fillRect(x, y + dy, 4, 1);

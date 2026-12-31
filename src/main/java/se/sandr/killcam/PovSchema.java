@@ -106,23 +106,19 @@ final class PovSchema {
   static boolean sound(int id, int dx, int dy, int range) {
     if (id < 0 || id >= 65535) return false;
     if (range == -1) return dx == 0 && dy == 0;
-    return range >= 0 && range <= 255 && dx >= -255 && dx <= 255 && dy >= -255 && dy <= 255;
+    return between(range, 0, 255) && between(dx, -255, 255) && between(dy, -255, 255);
   }
 
   private static final int[] DRAG_LIMITS = {0, 27, 1, MAX_ID, -20, 20, -18, 18};
 
   private static boolean numbers(int[] v, boolean buffs) {
     for (int i = 0; i < v.length; i += PovNumbers.STEP) {
-      int x = v[i + 1] >> 16, y = (short) v[i + 1], w = v[i + 2] >>> 16, h = v[i + 2] & 65535;
-      if (v[i] > 0
-          && v[i + 4] != 0
-          && (!buffs || v[i + 4] != PovNumbers.ITEM || v[i] > MAX_ID)) return false;
-      if (v[i] == 0
-          || !between(v[i], -1_000_000_000, 65535)
-          || !numericBox(x, y, w, h)
-          || (v[i + 3] >>> 24) == 0
-          || (v[i + 4] & 0xc0) != 0
-          || (v[i + 4] >>> PovNumbers.SUFFIX) >= PovNumbers.UNITS.length()) return false;
+      int value = v[i], pos = v[i + 1], size = v[i + 2], flags = v[i + 4];
+      if (value > 0 && flags != 0 && (!buffs || flags != PovNumbers.ITEM || value > MAX_ID)) return false;
+      if (value == 0 || !between(value, -1_000_000_000, 65535)
+          || !numericBox(pos >> 16, (short) pos, size >>> 16, size & 65535)
+          || (v[i + 3] >>> 24) == 0 || (flags & 0xc0) != 0
+          || (flags >>> PovNumbers.SUFFIX) >= PovNumbers.UNITS.length()) return false;
     }
     return true;
   }
@@ -166,7 +162,7 @@ final class PovSchema {
   private static final int[] PANEL_LIMITS = {-640, 16384, -640, 16384, 0, 640, 0, 640, 0, 1};
   private static final int[] ICON_LIMITS = {-256, 65535, -640, 16384, -640, 16384,
       1, 190, 1, 60, 0, 65535};
-  private static final int[] VITAL_HEAD = {0, 10000, 0, 1000, 0, 1, 0, 1};
+  private static final int[] VITAL_HEAD = {0, 255, 0, 255, 0, 255, 0, 255, 0, 10000, 0, 1000, 0, 1, 0, 1};
   private static final int[] VITAL_TAIL = {0, 1, 0, 15, -1, 65535, -1, 27};
   private static final int[] MENU_LIMITS = {0, 16383, 0, 16383, 1, 2048, 1, 16384};
 
@@ -195,10 +191,7 @@ final class PovSchema {
       case STATUS: return each(v, 0, 1, 0, 65535);
       case BAG:
       case GEAR: return each(v, 0, 2, 0, MAX_ID) && each(v, 1, 2, 0, Integer.MAX_VALUE);
-      case VITAL:
-        if (!shared) return true;
-        for (int i = 0; i < 4; i++) if (!between(v[i], 0, 255)) return false;
-        return fields(v, 4, VITAL_HEAD) && fields(v, 9, VITAL_TAIL);
+      case VITAL: return !shared || fields(v, 0, VITAL_HEAD) && fields(v, 9, VITAL_TAIL);
     }
     if (!shared) return each(v, 0, 1, -1000000, 1000000);
     switch (id) {

@@ -1,13 +1,12 @@
 package se.sandr.killcam;
 
 import static se.sandr.killcam.PovProjectiles.*;
+import static se.sandr.killcam.KillCamRuntime.renderedTile;
 import static net.runelite.api.gameval.SpotanimID.*;
 import java.util.*;
 import lombok.RequiredArgsConstructor;
 import net.runelite.api.*;
-import net.runelite.api.coords.LocalPoint;
-import net.runelite.api.coords.WorldPoint;
-import net.runelite.api.gameval.SpotanimID;
+import net.runelite.api.coords.*;
 import se.sandr.killcam.KillCamRuntime.ShotData;
 import se.sandr.killcam.ReplayCrowd.Shot;
 import static java.lang.Math.*;
@@ -23,8 +22,7 @@ final class ProjectileCapture {
   private final ReplayCrowdCapture crowd;
   private final Listener listener;
   private final IdentityHashMap<Projectile, Entry> entries = new IdentityHashMap<>();
-  private int retryCount, measuredCount, key, last = NONE;
-  private int scanCycle = NONE, scanLimit;
+  private int retryCount, measuredCount, key, last = NONE, scanCycle = NONE, scanLimit;
   private final List<Projectile> scan = new ArrayList<>();
   private boolean available;
   private final int[] point = new int[8];
@@ -56,14 +54,14 @@ final class ProjectileCapture {
     }
 
     boolean startsAt(Actor actor) {
-      return from != null && (from.equals(actor.getWorldLocation()) || from.equals(KillCamRuntime.renderedTile(actor)));
+      return from != null && (from.equals(actor.getWorldLocation()) || from.equals(renderedTile(actor)));
     }
 
     Actor opponent(Player player) { return source == player ? target : target == player ? source : null; }
 
     boolean zulrah() {
-      return effect == SpotanimID.SNAKEBOSS_ORB || effect == SpotanimID.SNAKEBOSS_DOUBLE_ORB
-          || effect == SpotanimID.SNAKEBOSS_FIREBALL || effect == SpotanimID.SNAKEBOSS_EGG;
+      return effect == SNAKEBOSS_ORB || effect == SNAKEBOSS_DOUBLE_ORB
+          || effect == SNAKEBOSS_FIREBALL || effect == SNAKEBOSS_EGG;
     }
 
     boolean waitForTarget(Player player) {
@@ -135,11 +133,12 @@ final class ProjectileCapture {
     for (Projectile p : shots) {
       if (++count > FALLBACK_LIMIT) break;
       if (p == null || recorded(p)) continue;
-      Launch flight = new Launch(p, cycle);
+      var flight = new Launch(p, cycle);
       if (flight.end <= cycle) continue;
-      if (flight.target == player || zulrah && flight.zulrah() || flight.source == player
-          || flight.target == null && flight.source instanceof NPC && crowd.key(flight.source) >= 0
-          || target != null && flight.target == target && flight.source == null) capture(flight, player);
+      Actor from = flight.source, to = flight.target;
+      if (to == player || zulrah && flight.zulrah() || from == player
+          || to == null && from instanceof NPC && crowd.key(from) >= 0
+          || target != null && to == target && from == null) capture(flight, player);
     }
   }
 
@@ -176,25 +175,26 @@ final class ProjectileCapture {
       return;
     }
     Actor opponent = flight.opponent(player);
-    Shot crowded = opponent instanceof NPC ? null : crowd.shot(flight, player);
+    NPC npc = opponent instanceof NPC ? (NPC) opponent : null;
+    Shot crowded = npc == null ? crowd.shot(flight, player) : null;
     ShotData shot = primary(flight, player, crowded);
-    if (shot == null && opponent instanceof NPC) crowded = crowd.shot(flight, player);
+    if (shot == null && npc != null) crowded = crowd.shot(flight, player);
     if (shot == null && (crowded == null || !crowded.npcShot && flight.source == null
         && (flight.zulrah() || flight.target != null && flight.target != player))) return;
     entry(p).recordedEnd = flight.end;
-    if (shot != null) listener.record(shot, null, opponent instanceof NPC ? (NPC) opponent : null);
+    if (shot != null) listener.record(shot, null, npc);
     else if (crowd.acceptShot(flight.cycle)) listener.record(null, crowded, null);
   }
 
   static ShotData primary(Launch flight, Player player, Shot observed) {
     Actor opponent = flight.opponent(player);
     WorldPoint other;
-    if (opponent instanceof NPC) other = KillCamRuntime.renderedTile(opponent);
+    if (opponent instanceof NPC) other = renderedTile(opponent);
     else if (flight.source == null && flight.target == player && observed != null && observed.npcShot) other = flight.from;
     else return null;
-    var pos = KillCamRuntime.renderedTile(player);
+    var pos = renderedTile(player);
     if (pos.distanceTo(other) > 24 || !flight.valid()) return null;
-    ShotData shot = new ShotData();
+    var shot = new ShotData();
     shot.id = flight.effect;
     shot.dx = other.getX() - pos.getX();
     shot.dy = other.getY() - pos.getY();

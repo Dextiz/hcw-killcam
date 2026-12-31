@@ -1,11 +1,10 @@
 package se.sandr.killcam;
 
-import static se.sandr.killcam.ReplayCodec.check;
+import static se.sandr.killcam.ReplayCodec.*;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.*;
 import lombok.AllArgsConstructor;
-import se.sandr.killcam.ReplayCodec.Block;
 
 final class ReplayLoot {
   static final int RADIUS = ReplayGround.RADIUS, SIDE = ReplayGround.SIDE, MAX = 4096, WIRE_SIDE = 41;
@@ -130,12 +129,12 @@ final class ReplayLoot {
 
   void read(ByteBuffer in, ReplayClip clip) throws IOException {
     check(in.remaining() >= 4, "Missing ground items");
-    int count = in.getShort() & 65535, n = in.getShort() & 65535;
+    int count = ushort(in), n = ushort(in);
     check(count >= 1 && count <= MAX && n >= 1 && n <= count * STRIDE && n <= in.remaining(),
         "Bad ground item length");
     var items = in.slice().limit(n);
     int size = count * STRIDE;
-    readDrops(n == size ? items : ReplayCodec.inflate(items, size, true, size + 1), clip, count, WIRE_SIDE);
+    readDrops(n == size ? items : inflate(items, size, true, size + 1), clip, count, WIRE_SIDE);
     in.position(in.position() + n);
     finish();
   }
@@ -144,8 +143,8 @@ final class ReplayLoot {
     check(count >= 0 && count <= MAX && raw.remaining() >= count * STRIDE, "Bad item count");
     Map<Integer, Integer> ends = new HashMap<>();
     for (int i = 0; i < count; i++) {
-      int start = raw.getShort(), end = raw.getShort(), tile = raw.getShort(), id = raw.getShort() & 65535;
-      long amount = (long)(raw.getShort() & 65535) << 32 | (raw.getInt() & 0xffffffffL);
+      int start = raw.getShort(), end = raw.getShort(), tile = raw.getShort(), id = ushort(raw);
+      long amount = (long)ushort(raw) << 32 | (raw.getInt() & 0xffffffffL);
       check(start >= clip.availableFrom && end > start && end <= clip.duration + 1
           && clip.sceneAt(start) == clip.sceneAt(end - 1) && tile >= 0 && tile < side * side
           && id <= ReplayItems.MAX_ID && amount >= 1 && amount <= (long)MAX * Integer.MAX_VALUE,

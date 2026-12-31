@@ -11,31 +11,14 @@ import net.runelite.api.widgets.Widget;
 
 @lombok.RequiredArgsConstructor
 final class PovLayout {
-  static final int CLASSIC = InterfaceID.TOPLEVEL_OSRS_STRETCH,
-      MODERN = InterfaceID.TOPLEVEL_PRE_EOC;
-  static final int CHAT = 0,
-      CHANNELS = 1,
-      MAP = 2,
-      COMPASS = 3,
-      MAP_FRAME = 4,
-      XP = 5,
-      HP = 6,
-      PRAYER = 7,
-      RUN = 8,
-      SPECIAL = 9,
-      WORLD = 10,
-      WIKI = 11,
-      BACKGROUND = 12,
-      UPPER = 13,
-      LOWER = 14,
-      TAB = 15,
-      BOXES = TAB + 14;
+  static final int CLASSIC = InterfaceID.TOPLEVEL_OSRS_STRETCH, MODERN = InterfaceID.TOPLEVEL_PRE_EOC;
+  static final int CHAT = 0, CHANNELS = 1, MAP = 2, COMPASS = 3, MAP_FRAME = 4, XP = 5, HP = 6,
+      PRAYER = 7, RUN = 8, SPECIAL = 9, WORLD = 10, WIKI = 11, BACKGROUND = 12, UPPER = 13,
+      LOWER = 14, TAB = 15, BOXES = TAB + 14;
   static final int CLEAR_CHAT = 1, CLEAR_SIDE = 2, HEADER = 4, ART = HEADER + BOXES * 2;
   static final int SIZE = ART + 14 + 8;
-  private static final int[] COMMON_CHILDREN = ids("common-widgets", 12);
-  private static final int[] CLASSIC_CHILDREN = ids("classic-widgets", 17);
-  private static final int[] MODERN_CHILDREN = ids("modern-widgets", 17);
-  static final int[] ORB_ART = ids("orb-widgets", 8);
+  private static final int[] COMMON = ids("common-widgets", 12), CLASSIC_CHILDREN = ids("classic-widgets", 17),
+      MODERN_CHILDREN = ids("modern-widgets", 17), ORB_ART = ids("orb-widgets", 8);
   private static final int[] BAR_X = {4, 38, 71, 104, 137, 170, 204};
   static final PovLayout FIXED = fixedFrame(false), EXPANDED = fixedFrame(true);
   private final int[] state;
@@ -77,12 +60,7 @@ final class PovLayout {
   Rectangle bounds(int i) { return new Rectangle(x(i), y(i), w(i), h(i)); }
 
   boolean available() {
-    return shows(MAP)
-        || shows(CHANNELS)
-        || shows(CHAT)
-        || shows(UPPER)
-        || shows(LOWER)
-        || shows(BACKGROUND);
+    return shows(MAP) || shows(CHANNELS) || shows(CHAT) || shows(UPPER) || shows(LOWER) || shows(BACKGROUND);
   }
 
   boolean contains(int i, int px, int py) {
@@ -94,18 +72,10 @@ final class PovLayout {
     return false;
   }
 
-  int tabIcon(int i, int fallback) { return art(i, fallback); }
-
-  int orbIcon(int i, int fallback) { return art(14 + i, fallback); }
-
-  private int art(int index, int fallback) {
+  int art(int index, int fallback) {
     int id = state[ART + index];
     return id == 0 ? fallback : id;
   }
-
-  static boolean supported(int mode) { return supportedLayout(mode); }
-
-  static boolean valid(int[] state) { return validLayout(state); }
 
   void box(int i, int x, int y, int w, int h) {
     int slot = HEADER + 2 * i;
@@ -147,7 +117,7 @@ final class PovLayout {
     int[] children = classic() ? CLASSIC_CHILDREN : MODERN_CHILDREN;
     for (int i = 0; i < BOXES; i++) {
       int group = i < MAP ? InterfaceID.CHATBOX : i >= XP && i <= WIKI ? InterfaceID.ORBS : mode;
-      int child = i < BACKGROUND ? COMMON_CHILDREN[i] : children[i - BACKGROUND];
+      int child = i < BACKGROUND ? COMMON[i] : children[i - BACKGROUND];
       readBox(c, group, child, i);
     }
     if (orbs == null) orbSprites(c, state, ART + 14);
@@ -203,11 +173,12 @@ final class PovLayout {
       layout.box(BACKGROUND, x + 20, y + 27, 200, 281);
       layout.classicTabs(x, y);
     } else {
-      boolean stacked = open ? ch - p[2] - p[4] >= 76 && ch - p[2] - p[4] <= 82 : cw < 1000;
+      boolean stacked = open ? between(ch - p[2] - p[4], 76, 82) : cw < 1000;
       if (open) layout.box(BACKGROUND, p[1] - 7, p[2] - 7, 204, 275);
       int x = cw - (stacked ? 231 : 429), y = ch - (stacked ? 72 : 36);
       layout.box(UPPER, x, y, 231, 36);
-      layout.box(LOWER, cw - (stacked ? 231 : 198), ch - 36, stacked ? 231 : 198, 36);
+      int lower = stacked ? 231 : 198;
+      layout.box(LOWER, cw - lower, ch - 36, lower, 36);
       for (int i = 0; i < 7; i++) layout.box(TAB + i, x + i * 33, y, 33, 36);
       for (int i = 7; i < 14; i++) {
         if (i == 10) layout.box(TAB + i, cw - 28, 2, 26, 23);

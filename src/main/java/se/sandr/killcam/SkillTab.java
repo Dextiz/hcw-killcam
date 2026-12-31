@@ -1,12 +1,11 @@
 package se.sandr.killcam;
 
+import se.sandr.killcam.ReplayLevels.*;
 import static se.sandr.killcam.PovPaint.*;
 import java.awt.Color;
 import java.awt.image.BufferedImage;
 import java.util.*;
-import java.util.List;
-import net.runelite.api.Client;
-import net.runelite.api.Skill;
+import net.runelite.api.*;
 import net.runelite.client.hiscore.HiscoreSkill;
 
 final class SkillTab {
@@ -15,7 +14,7 @@ final class SkillTab {
   private static final Skill[] SKILLS = ORDER.stream()
       .map(entry -> Skill.valueOf(entry.name())).toArray(Skill[]::new);
 
-  static ReplayLevels.State capture(Client c, ReplayLevels.State previous, boolean death) {
+  static State capture(Client c, State previous, boolean death) {
     byte[] values = previous == null ? new byte[48] : previous.levels;
     int total = c.getTotalLevel();
     if (total <= 0 || total > 3000) return previous;
@@ -31,13 +30,13 @@ final class SkillTab {
       values[offset + 1] = (byte) current;
     }
     return previous != null && values == previous.levels && total == previous.total
-        ? previous : new ReplayLevels.State(values,total);
+        ? previous : new State(values,total);
   }
 
   private BufferedImage image;
-  ReplayLevels.State drawn;
+  State drawn;
 
-  BufferedImage draw(ReplayLevels.State state, Map<Integer, BufferedImage> art) {
+  BufferedImage draw(State state, Map<Integer, BufferedImage> art) {
     if (drawn != null && state.total == drawn.total && Arrays.equals(state.levels, drawn.levels)) return image;
     image = raster(image, 190, 261, BufferedImage.TYPE_INT_ARGB, g -> {
       g.setBackground(new Color(0, true));

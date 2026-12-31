@@ -1,9 +1,7 @@
 package se.sandr.killcam;
 
 import java.util.BitSet;
-import net.runelite.api.Tile;
-import net.runelite.api.Scene;
-import net.runelite.api.WorldView;
+import net.runelite.api.*;
 
 abstract class CaptureTiles {
   final BitSet changedTiles = new BitSet();

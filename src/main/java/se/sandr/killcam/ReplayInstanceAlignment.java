@@ -1,7 +1,6 @@
 package se.sandr.killcam;
 
-import se.sandr.killcam.ReplayArena.Prop;
-import se.sandr.killcam.ReplayArena.PropKey;
+import se.sandr.killcam.ReplayArena.*;
 
 final class ReplayInstanceAlignment {
   private ReplayInstanceAlignment() {}
@@ -31,8 +30,7 @@ final class ReplayInstanceAlignment {
     if ((dx == 0 && dy == 0) || map.landmarks.size() < 3) return;
     int[] center = map.tiles[ReplayGround.RADIUS * ReplayGround.GRID + ReplayGround.RADIUS];
     if (center == null) return;
-    int originX = center[0] - map.x, originY = center[1] - map.y;
-    int moveX = 0, moveY = 0;
+    int originX = center[0] - map.x, originY = center[1] - map.y, moveX = 0, moveY = 0;
     PropKey first = null, second = null;
     boolean confirmed = false;
     for (Prop prop : map.landmarks) {

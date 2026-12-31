@@ -3,13 +3,10 @@ package se.sandr.killcam;
 import static se.sandr.killcam.ReplayArena.*;
 import static se.sandr.killcam.ReplayGround.RADIUS;
 import java.util.*;
-import java.util.List;
 import net.runelite.api.*;
-import net.runelite.api.coords.LocalPoint;
-import net.runelite.api.coords.WorldPoint;
+import net.runelite.api.coords.*;
 
 final class ReplayArenaCapture extends ReplayObjectsCapture {
-  ReplayArenaCapture() { super(true); }
   private final List<Tornado> tornadoes = new ArrayList<>();
   private final List<Impact> impacts = new ArrayList<>();
   private final long[] priority = new long[MAX_IMPACTS];
@@ -24,8 +21,6 @@ final class ReplayArenaCapture extends ReplayObjectsCapture {
     tornadoes.clear();
     impacts.clear();
   }
-
-  void sceneObjectChanged(TileObject object) { changed(object); }
 
   boolean sample(Client client, Player player, NPC opponent) {
     var view = player.getWorldView();

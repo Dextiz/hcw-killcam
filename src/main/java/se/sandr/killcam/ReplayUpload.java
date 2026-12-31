@@ -1,5 +1,6 @@
 package se.sandr.killcam;
 
+import static se.sandr.killcam.RealViewPacket.*;
 import java.io.IOException;
 import static se.sandr.killcam.ReplayCodec.*;
 import se.sandr.killcam.ReplayRelay.Capabilities;
@@ -26,11 +27,11 @@ final class ReplayUpload {
     var upload = new ReplayUpload(mode, session, id, clip.archiveTotalLevel, clip.kind);
     var slots = pvpFighters(clip);
     byte[] base = clip.project(slots, ReplayClip.Format.COMPACT);
-    upload.bytes = known == null || known.realView ? RealViewPacket.encode(base, clip.pov, LIMIT) : base;
+    upload.bytes = known == null || known.realView ? encode(base, clip.pov, LIMIT) : base;
     if (known == null || known.scene) {
       try {
         upload.extended = known != null && known.impacts && clip.arena.extended();
-        byte[] scene = RealViewPacket.encodeScene(clip, slots, upload.extended);
+        byte[] scene = encodeScene(clip, slots, upload.extended);
         if (scene != null) {
           upload.fallback = upload.bytes;
           upload.bytes = scene;
@@ -56,7 +57,7 @@ final class ReplayUpload {
   private boolean select(Capabilities known) {
     if (known == null || !known.uploads()) return false;
     if (fallback != null && (!known.scene || extended && !known.impacts)) compact();
-    return known.realView || !RealViewPacket.hasCamera(bytes) || stripCamera();
+    return known.realView || !hasCamera(bytes) || stripCamera();
   }
 
   private void compact() {
@@ -66,7 +67,7 @@ final class ReplayUpload {
 
   private boolean stripCamera() {
     try {
-      bytes = RealViewPacket.read(bytes).base;
+      bytes = read(bytes).base;
       return true;
     } catch (IOException invalid) {
       return false;
@@ -79,10 +80,10 @@ final class ReplayUpload {
 
   RecentDeaths.Death sharedView(RecentDeaths.Death local) throws IOException {
     if (kind != ReplayDetails.HCW || !id.equals(local.id) || local.fromRelay) return null;
-    var packet = RealViewPacket.received(bytes);
+    var packet = received(bytes);
     var copy = packet.entry(id, ReplayArchiveClient.decodePublic(packet), local.receivedAt, local.expiresAt, true);
     if (copy.pk != local.pk || !copy.player.equals(local.player) || copy.revision != local.revision
-        || copy.marker != local.marker || !java.util.Objects.equals(copy.pkKiller, local.pkKiller)) return null;
+        || copy.marker != local.marker || !Objects.equals(copy.pkKiller, local.pkKiller)) return null;
     copy.filterTotal = local.filterTotal;
     copy.broadcastOpponent = local.broadcastOpponent;
     return copy;
@@ -99,6 +100,6 @@ final class ReplayUpload {
       compact();
       return Action.SEND;
     }
-    return status == 413 && RealViewPacket.hasCamera(bytes) && stripCamera() ? Action.SEND : Action.REJECTED;
+    return status == 413 && hasCamera(bytes) && stripCamera() ? Action.SEND : Action.REJECTED;
   }
 }

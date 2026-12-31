@@ -16,9 +16,7 @@ final class SavedInstances {
     return clip.isOwnRecording() && ReplayDetails.week(base) ? pack(clip, base, 4) : null;
   }
 
-  static byte[] encode(ReplayClip clip, byte[] base) {
-    return pack(clip, base, 5);
-  }
+  static byte[] encode(ReplayClip clip, byte[] base) { return pack(clip, base, 5); }
 
   private static byte[] pack(ReplayClip clip, byte[] base, int version) {
     if (clip.origin == null) return null;
@@ -68,14 +66,14 @@ final class SavedInstances {
         || ByteBuffer.wrap(data).getInt(1) != checksum(base, data, 5)) return false;
     try {
       var in = inflate(data, 5, data.length - 5, RAW, true);
-      int mask = in.get() & 255;
+      int mask = ubyte(in);
       var locations = new ReplayClip.Location[clip.sceneChanges.size() + 1];
       if (mask >> locations.length != 0) return false;
       for (int i = 0; i < locations.length; i++) {
         var loc = clip.location(i);
         locations[i] = loc;
         if ((mask & 1 << i) == 0) continue;
-        int code = in.get() & 255, n = in.getShort();
+        int code = ubyte(in), n = in.getShort();
         boolean ordinary = loc.chunks == null;
         if (code != (ReplayGround.RADIUS | (ordinary ? 128 : 0)) || n > BRIDGES || n < -1
             || loc.plane == 3 && n != -1) return false;
@@ -100,7 +98,7 @@ final class SavedInstances {
         locations[i] = new ReplayClip.Location(loc.time, loc.plane, loc.x, loc.y, loc.chunks, m);
       }
       var loot = new ReplayLoot();
-      loot.readDrops(in, clip, in.getShort() & 65535, ReplayLoot.SIDE);
+      loot.readDrops(in, clip, ushort(in), ReplayLoot.SIDE);
       loot.finish();
       if (in.hasRemaining() || !loot.includes(clip.loot)) return false;
       clip.origin = locations[0];

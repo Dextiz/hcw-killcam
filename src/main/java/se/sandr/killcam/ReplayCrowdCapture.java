@@ -1,14 +1,12 @@
 package se.sandr.killcam;
 
 import static se.sandr.killcam.ReplayCrowd.*;
-import static se.sandr.killcam.KillCamRuntime.renderedTile;
+import static se.sandr.killcam.KillCamRuntime.*;
 
 import java.util.*;
 import net.runelite.api.*;
 import net.runelite.api.coords.WorldPoint;
 import net.runelite.api.gameval.NpcID;
-import se.sandr.killcam.KillCamRuntime.ActorData;
-import se.sandr.killcam.KillCamRuntime.NpcData;
 import se.sandr.killcam.ProjectileCapture.Launch;
 import se.sandr.killcam.ReplayPrecision.Spot;
 
@@ -158,7 +156,7 @@ final class ReplayCrowdCapture {
       var entry = identities.get(actor);
       if (actor instanceof NPC) {
         boolean shared = actor == primary && pose != null;
-        int id = shared ? pose.id : KillCamRuntime.resolvedNpcModel((NPC) actor);
+        int id = shared ? pose.id : resolvedNpcModel((NPC) actor);
         if (id < 0) continue;
         var motion = shared ? pose.actor.coarse() : ActorData.from(actor, false);
         if (!shared) motion.spots = effects(actor, cycle);
@@ -282,13 +280,12 @@ final class ReplayCrowdCapture {
       end--;
       actors.remove(end);
     }
-    int index = end;
-    while (index > start && priority < priorities[index - 1]) {
-      priorities[index] = priorities[index - 1];
-      index--;
+    while (end > start && priority < priorities[end - 1]) {
+      priorities[end] = priorities[end - 1];
+      end--;
     }
-    priorities[index] = priority;
-    actors.add(index, actor);
+    priorities[end] = priority;
+    actors.add(end, actor);
   }
 
   static boolean zulrah(Actor actor) {
@@ -333,8 +330,7 @@ final class ReplayCrowdCapture {
     boolean boss = flight.zulrah() && (target == null || target == local);
     boolean involved = source == local || target == local || key(source) >= 0 || key(target) >= 0;
     if (!involved && !(boss && (source == null || zulrah(source)))) return null;
-    WorldPoint position = local.getWorldLocation();
-    WorldPoint from = flight.from, to = flight.to;
+    WorldPoint position = local.getWorldLocation(), from = flight.from, to = flight.to;
     if (from == null && source != null) from = source.getWorldLocation();
     if (to == null && target != null) to = target.getWorldLocation();
     if (from == null || to == null || from.distanceTo(position) > 24 || to.distanceTo(position) > 24) return null;

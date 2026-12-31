@@ -1,7 +1,6 @@
 package se.sandr.killcam;
 
 import java.util.*;
-import java.util.Deque;
 import java.util.regex.Pattern;
 import net.runelite.api.events.ChatMessage;
 import okhttp3.*;

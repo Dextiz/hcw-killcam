@@ -8,18 +8,10 @@ final class PovProjection {
   static final int FIXED_WIDTH = 765, FIXED_HEIGHT = 503, EXPANDED_HEIGHT = 476, MAX_PIXELS = 1280 * 1024;
 
   static boolean resizable(int[] cam) {
-    return cam.length == 12
-        && !fixed(cam)
-        && cam[10] >= 320
-        && cam[11] >= 240
-        && cam[10] <= 16384
-        && cam[11] <= 16384
-        && cam[6] >= 0
-        && cam[7] >= 0
-        && cam[8] > 0
-        && cam[9] > 0
-        && cam[6] + cam[8] <= cam[10]
-        && cam[7] + cam[9] <= cam[11];
+    return cam.length == 12 && !fixed(cam)
+        && PovSchema.between(cam[10], 320, 16384) && PovSchema.between(cam[11], 240, 16384)
+        && cam[6] >= 0 && cam[7] >= 0 && cam[8] > 0 && cam[9] > 0
+        && cam[6] + cam[8] <= cam[10] && cam[7] + cam[9] <= cam[11];
   }
 
   static int capacity(PovTrack track) {
@@ -44,31 +36,26 @@ final class PovProjection {
 
   static boolean expanded(int[] cam) { return fixed(cam) && cam[9] == EXPANDED_HEIGHT; }
 
-  static final class Fit {
-    final float scale;
-    private final int[] camera;
-    private int[] next;
-    private float fraction;
+  private static final class Fit {
+    final int[] camera;
+    int[] next;
+    float fraction;
 
-    Fit(int[] camera, int width, int height) {
-      this.camera = next = camera;
-      boolean nativeSize = fixed(camera);
-      scale = nativeSize ? 1 : min(width / (float) camera[10], height / (float) camera[11]);
-    }
+    Fit(int[] camera) { this.camera = next = camera; }
 
     private float value(int slot) { return mix(camera[slot], next[slot], fraction); }
 
     private float angle(int slot) { return wrap(camera[slot], next[slot], fraction) / 8f; }
   }
 
-  private static Fit sample(ReplayClip clip, int time, int width, int height) {
+  private static Fit sample(ReplayClip clip, int time) {
     PovTrack tape = clip.pov;
     int index = tape == null ? -1 : tape.index(CAM, time);
     if (index < 0) return null;
     Row row = tape.rows(CAM).get(index);
     int[] a = row.v;
     if (a.length != 12) return null;
-    var fit = new Fit(a, width, height);
+    var fit = new Fit(a);
     if (++index < tape.total(CAM)) {
       Row next = tape.rows(CAM).get(index);
       int[] b = next.v;
@@ -89,7 +76,7 @@ final class PovProjection {
 
   static boolean apply(
       ReplayClip clip, ReplayRaster raster, int time, float x, float y, float ground) {
-    Fit fit = sample(clip, time, raster.width, raster.height);
+    var fit = sample(clip, time);
     if (fit == null) return false;
     int[] a = fit.camera;
     raster.size(a[8], a[9], a[10], resizable(a));
@@ -105,17 +92,16 @@ final class PovProjection {
   }
 
   static ReplayPlayback.Camera manual(ReplayClip clip, int time) {
-    return manual(sample(clip, time, WIDTH, HEIGHT));
-  }
-
-  private static ReplayPlayback.Camera manual(Fit fit) {
+    var fit = sample(clip, time);
     if (fit == null) return null;
+    var c = fit.camera;
+    float scale = fixed(c) ? 1 : min(WIDTH / (float) c[10], HEIGHT / (float) c[11]);
     float yaw = fit.angle(3), pitch = fit.angle(4);
     yaw -= 2048 * (float) floor(yaw / 2048);
     float az = yaw * ANGLE, elev = pitch * ANGLE;
     float ahead = (float) (fit.value(0) * sin(az) - fit.value(1) * cos(az)) * .25f;
     float depth = (float) (ahead * cos(elev) + (fit.value(2) * .25f - 95) * sin(elev));
     return new ReplayPlayback.Camera(
-        yaw, pitch, clamp(depth * FOCAL / (fit.scale * fit.value(5)), 360, 5400));
+        yaw, pitch, clamp(depth * FOCAL / (scale * fit.value(5)), 360, 5400));
   }
 }

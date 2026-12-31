@@ -5,9 +5,7 @@ import static net.runelite.api.Constants.CLIENT_TICK_LENGTH;
 import static se.sandr.killcam.PovTrack.*;
 import static se.sandr.killcam.ReplayEffects.Phase.*;
 import java.util.*;
-import java.util.List;
 import net.runelite.api.Client;
-import net.runelite.api.Preferences;
 import net.runelite.api.events.*;
 
 final class ReplayEffects {
@@ -174,7 +172,7 @@ final class ReplayEffects {
 
     private void play(Client client, int[] v, int volume) {
       if (!valid(v)) return;
-      Preferences prefs = client.getPreferences();
+      var prefs = client.getPreferences();
       if (prefs == null) return;
       emitting = true;
       try {

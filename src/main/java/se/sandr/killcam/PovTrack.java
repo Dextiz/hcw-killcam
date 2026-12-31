@@ -117,7 +117,8 @@ final class PovTrack {
       Row recorded = row(VITAL);
       if (recorded == null || recorded.v.length != WIDTHS[VITAL]) return;
       var stats = clip.levels.atSample(t);
-      int prayer = recorded.v[2], maxPrayer = recorded.v[3];
+      var v = recorded.v;
+      int prayer = v[2], maxPrayer = v[3];
       if (stats != null && !stats.usePrayerOrb(recorded)) {
         int base = stats.state.base(ReplayLevels.PRAYER);
         if (base >= 1 && base <= 99) {
@@ -125,17 +126,13 @@ final class PovTrack {
           maxPrayer = base;
         }
       }
-      ReplayClip.Health hp = clip.frames.isEmpty() ? null : clip.healthAt(t);
-      if ((hp == null || recorded.v[0] == hp.hp && recorded.v[1] == hp.max)
-          && recorded.v[2] == prayer && recorded.v[3] == maxPrayer) return;
-      int[] values = recorded.v.clone();
-      if (hp != null) {
-        values[0] = hp.hp;
-        values[1] = hp.max;
-      }
-      values[2] = prayer;
-      values[3] = maxPrayer;
-      rows[VITAL] = new Row(recorded.t, values);
+      var hp = clip.frames.isEmpty() ? null : clip.healthAt(t);
+      if ((hp == null || v[0] == hp.hp && v[1] == hp.max) && v[2] == prayer && v[3] == maxPrayer) return;
+      v = v.clone();
+      if (hp != null) { v[0] = hp.hp; v[1] = hp.max; }
+      v[2] = prayer;
+      v[3] = maxPrayer;
+      rows[VITAL] = new Row(recorded.t, v);
     }
 
     Row row(int channel) {
@@ -315,21 +312,19 @@ final class PovTrack {
     byte[] prefix(int bytes) { return Arrays.copyOf(buf, bytes); }
   }
 
-  private boolean hasDetails() {
+  private int lastGroup() {
     for (int ch = DRAG; ch < COUNT; ch++)
-      for (Row row : rows(ch)) if (row.v.length != 0) return true;
-    return false;
+      for (Row row : rows(ch)) if (row.v.length != 0) return 5;
+    return total(PROJECTILE) > 0 ? 4 : total(SOUND) > 0 ? 3 : 2;
   }
 
   byte[] encodeWithin(byte[] base, int limit) throws IOException {
-    return encode(base, true, true, hasDetails(), Math.min(limit, MAX_FILE));
+    return encode(base, lastGroup(), Math.min(limit, MAX_FILE));
   }
 
-  private byte[] encode(byte[] base, boolean withSound, boolean withPaths, boolean details,
-      int limit) throws IOException {
+  private byte[] encode(byte[] base, int last, int limit) throws IOException {
     int basic = total(LAYOUT) > 0 ? 2 : total(MINIMAP) > 0 ? 1 : 0;
-    int version = basic, last = details ? 5 : withPaths && total(PROJECTILE) > 0 ? 4
-        : withSound && total(SOUND) > 0 ? 3 : 2;
+    int version = basic, end = END_CHANNEL[last == 2 ? basic : last];
     List<List<Row>> selected = new ArrayList<>(channels);
     var packed = new Packed();
     var out = new DataOutputStream(packed);
@@ -342,16 +337,14 @@ final class PovTrack {
       for (int group = 0; group <= last; group++) {
         boolean include = true;
         if (group == 3 || group == 4) {
-          int ch = group == 3 ? SOUND : PROJECTILE;
-          include = (group == 3 ? withSound : withPaths) && total(ch) > 0
-              && total(ch) <= LIMITS[ch] && deltas.cells + total(ch) * WIDTHS[ch] <= MAX_CELLS;
+          int ch = GROUPS[group][0], count = total(ch);
+          include = count > 0 && count <= LIMITS[ch] && deltas.cells + count * WIDTHS[ch] <= MAX_CELLS;
           if (!include) selected.set(ch, List.of());
         }
         if (group == 5 && !fitDetails(selected, MAX_CELLS - deltas.cells)) break;
         int start = packed.size();
         out.writeInt(0);
         zip.reset();
-        int end = END_CHANNEL[last == 2 ? basic : last];
         for (int ch : GROUPS[group])
           if (ch < end) deltas.channel(ch, selected.get(ch));
         deltas.flush();
@@ -366,7 +359,7 @@ final class PovTrack {
       }
     } finally { zip.end(); }
     // Older versions omit the empty map/layout columns from the mandatory blocks.
-    if (version < 2 && last > 2) return encode(base, false, false, false, limit);
+    if (version < 2 && last > 2) return encode(base, 2, limit);
     check(accepted > 0, "POV limit");
     packed.patch(0, MAGIC + version);
     return packed.prefix(accepted);
@@ -392,15 +385,13 @@ final class PovTrack {
 
   // One cursor consumes all groups. Verification retains at most one row at a
   // time and cannot publish a partially valid track.
-  private static final class Input implements ReplayCodec.ByteSource {
+  private static final class Input {
     ByteBuffer block;
     int cells;
     boolean camera;
 
-    @Override public int read() { return block.hasRemaining() ? block.get() & 255 : -1; }
-
     int bound(int limit) throws IOException {
-      long value = ReplayCodec.readUnsigned(this, 32);
+      long value = ReplayCodec.readUnsigned(block, 32);
       check(value >= 0 && value <= limit, "POV bound");
       return (int) value;
     }
@@ -418,7 +409,7 @@ final class PovTrack {
         int index = 0;
         for (int step; (step = bound(length - index)) != 0; ) {
           index += step;
-          int delta = (int) ReplayCodec.readUnsigned(this, 32);
+          int delta = (int) ReplayCodec.readUnsigned(block, 32);
           value[index - 1] += (delta >>> 1) ^ -(delta & 1);
         }
         PovSchema.check(id, value, rows == null);

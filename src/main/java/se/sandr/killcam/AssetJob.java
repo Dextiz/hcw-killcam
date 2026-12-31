@@ -88,23 +88,23 @@ final class AssetJob {
         if (raw == null) break;
         var in = new se.sandr.killcam.cache.io.InputStream(raw);
         for (;;) {
-          int op = in.readUnsignedByte();
+          int op = in.u8();
           switch (op) {
             case 5:
               int sprite = in.readBigSmart2();
               if (sprite > 0 && sprite < 65536) icons.add(hit.icon = sprite << 8);
               break;
             case 8: hit.blank = in.readString2().isEmpty(); break;
-            case 9: hit.life = in.readUnsignedShort() * 20; break;
+            case 9: hit.life = in.u16() * 20; break;
             case 13: hit.baseline = in.readShort(); break;
             case 17: case 18:
-              int bit = in.readUnsignedShort(), var = in.readUnsignedShort();
-              id = op == 18 ? in.readUnsignedShort() : -1;
-              int end = in.readUnsignedByte();
+              int bit = in.u16(), var = in.u16();
+              id = op == 18 ? in.u16() : -1;
+              int end = in.u8();
               int value = bit < 65535 ? client.getVarbitValue(bit) : var < 65535 ? client.getVarpValue(var) : -1;
               if (value >= 0 && value <= end) {
                 in.skip(value*2);
-                id = in.readUnsignedShort();
+                id = in.u16();
               }
               break;
             case 1: hit.font = in.readBigSmart2(); break;

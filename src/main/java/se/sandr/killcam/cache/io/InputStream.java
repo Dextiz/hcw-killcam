@@ -44,11 +44,11 @@ public final class InputStream {
     return buffer.get();
   }
 
-  public int readUnsignedByte() {
+  public int u8() {
     return buffer.get() & 255;
   }
 
-  public int readUnsignedShort() {
+  public int u16() {
     return buffer.getShort() & 0xFFFF;
   }
 
@@ -63,8 +63,8 @@ public final class InputStream {
     }
   }
 
-  public int readUnsigned24BitInt() {
-    return readUnsignedByte() << 16 | readUnsignedShort();
+  public int u24() {
+    return u8() << 16 | u16();
   }
 
   public int readInt() {
@@ -79,25 +79,25 @@ public final class InputStream {
     if (peek() < 0) {
       return readInt() & Integer.MAX_VALUE;
     }
-    int value = readUnsignedShort();
+    int value = u16();
     return value == 32767 ? -1 : value;
   }
 
   public int modelId(boolean wide) {
-    return wide ? readInt() : readUnsignedShort();
+    return wide ? readInt() : u16();
   }
 
   public int[] modelIds(int count, boolean wide, int[] types) {
     int[] models = new int[count];
     for (int i = 0; i < count; i++) {
       models[i] = modelId(wide);
-      if (types != null) types[i] = readUnsignedByte();
+      if (types != null) types[i] = u8();
     }
     return models;
   }
 
   public int readUnsignedShortSmart() {
-    return peek() >= 0 ? readUnsignedByte() : readUnsignedShort() - 0x8000;
+    return peek() >= 0 ? u8() : u16() - 0x8000;
   }
 
   public int readUnsignedIntSmartShortCompat() {
@@ -130,7 +130,7 @@ public final class InputStream {
   // Object, NPC and item records share names, actions, parameters and a three-op action extension.
   public int modelOpcode(int firstExtension) {
     while (true) {
-      int code = readUnsignedByte();
+      int code = u8();
       if (code == 2 || code >= 30 && code <= 34) skipString();
       else if (code == 249) skipParams();
       else if (code >= firstExtension && code < firstExtension + 3) skipOp(code - firstExtension);
@@ -139,8 +139,8 @@ public final class InputStream {
   }
 
   public void skipParams() {
-    for (int left = readUnsignedByte(); left > 0; left--) {
-      int type = readUnsignedByte();
+    for (int left = u8(); left > 0; left--) {
+      int type = u8();
       skip(3);
       if (type == 1) skipString();
       else skip(type == 2 ? 8 : 4);

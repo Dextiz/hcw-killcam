@@ -4,8 +4,8 @@ import static java.lang.Math.*;
 import java.util.*;
 import lombok.RequiredArgsConstructor;
 import net.runelite.api.*;
-import se.sandr.killcam.cache.definitions.*;
-import se.sandr.killcam.cache.definitions.loaders.*;
+import se.sandr.killcam.cache.definitions.ModelMaterial;
+import se.sandr.killcam.cache.definitions.ModelMaterial.*;
 import se.sandr.killcam.KillCamRuntime.ActorData;
 import se.sandr.killcam.ReplayRaster.Mapping;
 import se.sandr.killcam.ReplayRaster.Mesh;
@@ -56,7 +56,7 @@ final class SceneArt {
   private final long budget;
   private final ArrayDeque<Integer> cold = new ArrayDeque<>();
   private int retries;
-  private final Map<Integer, SpotAnimDefinition> spots = new HashMap<>();
+  private final Map<Integer, Spot> spots = new HashMap<>();
   private final Map<Integer, NPCComposition> npcs = new HashMap<>();
   private final Map<Pose, Model> bases = new LinkedHashMap<>(16, .75f, true);
   private final Map<Integer, Animation> animations = new HashMap<>();
@@ -85,9 +85,9 @@ final class SceneArt {
   }
 
   private static ModelData paint(ModelData m, ModelMaterial d, short[] colors, short[] surfaces) {
-    short[] f = d.getRecolorToFind(), t = d.getRetextureToFind();
-    if (colors == null) colors = d.getRecolorToReplace();
-    if (surfaces == null) surfaces = d.getTextureToReplace();
+    short[] f = d.colors, t = d.textures;
+    if (colors == null) colors = d.replacements;
+    if (surfaces == null) surfaces = d.surfaces;
     if (f != null && colors != null)
       for (int i = 0; i < min(f.length, colors.length); i++) m.recolor(f[i], colors[i]);
     if (t != null && surfaces != null)
@@ -102,15 +102,14 @@ final class SceneArt {
       int slot = look.slots[i];
       if (slot < PlayerComposition.KIT_OFFSET) continue;
       if (slot < PlayerComposition.ITEM_OFFSET) {
-        var kit = new KitDefinition(raw(3, slot - PlayerComposition.KIT_OFFSET));
+        var kit = new Kit(raw(3, slot - PlayerComposition.KIT_OFFSET));
         var m = parts(kit.models);
         if (m != null) parts.add(paint(m, kit, null, null));
       } else {
-        var d = new ItemLoader().load(raw(10, slot - PlayerComposition.ITEM_OFFSET));
-        if ((female ? d.femaleModel0 : d.maleModel0) < 0) continue;
-        var m = female ? parts(d.femaleModel0, d.femaleModel1, d.femaleModel2)
-            : parts(d.maleModel0, d.maleModel1, d.maleModel2);
-        m.translate(0, female ? d.femaleOffset : d.maleOffset, 0);
+        var d = new ItemModel(raw(10, slot - PlayerComposition.ITEM_OFFSET), female);
+        if (d.models[0] < 0) continue;
+        var m = parts(d.models);
+        m.translate(0, d.offset, 0);
         parts.add(paint(m, d, look.dyes[i], look.textures[i]));
       }
     }
@@ -131,7 +130,7 @@ final class SceneArt {
     short[] f = d.getColorToReplace(), t = d.getColorToReplaceWith();
     if (f != null && t != null) for (int i = 0; i < min(f.length, t.length); i++) m.recolor(f[i], t[i]);
     try {
-      var def = new NpcLoader().load(id, raw(9, id));
+      var def = ModelMaterial.npc(id, raw(9, id));
       return paint(m, def, null, null).light(64 + def.ambient, 850 + 5 * def.contrast, -30, -50, -30);
     } catch (IllegalArgumentException unknown) {
       return m.light(64, 850, -30, -50, -30);
@@ -163,17 +162,17 @@ final class SceneArt {
           if (linked >= 0 && linked < client.getItemCount()) name = client.getItemDefinition(linked).getName();
         }
         if (PovOptions.named(name)) world.items.put(id, name);
-        var d = new ItemLoader().load(raw(10, id));
+        var d = new ItemModel(raw(10, id), false);
         var m = parts(item.getInventoryModel());
         if (m == null) return null;
         m.scale(d.resizeX, d.resizeY, d.resizeZ);
         return paint(m, d, null, null).light(64 + d.ambient, 768 + 5 * d.contrast, -50, -10, -50);
       }
       default: {
-        var d = new ObjectLoader().load(id, raw(6, id));
-        if (d.getContouredGround() == 0) world.contoured.set(id);
+        var d = new Scenery(raw(6, id));
+        if (d.contoured) world.contoured.set(id);
         int type = p.type == 11 ? 10 : p.type >= 5 && p.type <= 8 ? 4 : p.type;
-        int[] models = d.getObjectModels(), types = d.getObjectTypes();
+        int[] models = d.models, types = d.types;
         if (models == null) return null;
         if (types != null) {
           int i = 0;
@@ -183,9 +182,9 @@ final class SceneArt {
         } else if (type != 10) return null;
         var m = parts(models);
         if (m == null) return null;
-        m.scale(d.getModelSizeX(), d.getModelSizeHeight(), d.getModelSizeY());
-        m.translate(d.getOffsetX(), d.getOffsetHeight(), d.getOffsetY());
-        return paint(m, d, null, null).light(64 + d.getAmbient(), 768 + d.getContrast(), -50, -10, -50);
+        m.scale(d.scaleX, d.scaleY, d.scaleZ);
+        m.translate(d.offsetX, d.offsetY, d.offsetZ);
+        return paint(m, d, null, null).light(64 + d.ambient, 768 + d.contrast, -50, -10, -50);
       }
     }
   }
@@ -203,7 +202,7 @@ final class SceneArt {
   void load(Pose p, java.util.Deque<Pose> pending) {
     if (world.models.containsKey(p)) return;
     Animation seq = animation(p.type == EFFECT
-        ? spots.computeIfAbsent(p.id, k -> new SpotAnimDefinition(raw(13, k))).animationId : p.seq);
+        ? spots.computeIfAbsent(p.id, k -> new Spot(raw(13, k))).animationId : p.seq);
     if (p.type == EFFECT && p.frame == 0 && seq != null && world.phases.containsKey(p.id)
         && world.phases.get(p.id) == null && seq.getNumFrames() > 1 && seq.getNumFrames() <= 128
         && extra + seq.getNumFrames() <= 512) {

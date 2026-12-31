@@ -164,8 +164,7 @@ final class ReplayProfileCard {
     inset(g, x+1, y+1, w-2, height-2, SLATE, EDGE, SHADOW);
     inset(g, x+4, y+4, w-24, 16, SHADOW, STONE, EDGE);
     String name = clip.name == null ? "-" : clip.name;
-    centerText(g, javax.swing.plaf.basic.BasicGraphicsUtils.getClippedString(null, g.getFontMetrics(), name, w-28),
-        x+w/2-8, y+16, IVORY);
+    centerText(g, clipped(g, name, w-28), x+w/2-8, y+16, IVORY);
     int cx = x+w-12;
     boolean hoverName = mouse != null && area.contains(mouse) && mouse.y < y+21;
     keycap(g, cx-8, y+4, 16, 16, false, hoverName, false);
@@ -211,7 +210,7 @@ final class ReplayProfileCard {
   }
 
   private void details(Graphics2D canvas, int time, double scale) {
-    var g = (Graphics2D) canvas.create(panel.x, panel.y, panel.width, panel.height);
+    var g = layer(canvas, panel);
     try {
       scaleUi(g, scale);
       background(g, new Rectangle(204, 275), false, true);
@@ -244,10 +243,8 @@ final class ReplayProfileCard {
       g.drawImage(art.get(821), x - 13, i, null);
       g.drawImage(art.get(823), r + 12, i, null);
     }
-    g.drawImage(art.get(824), x, y, null);
-    g.drawImage(art.get(825), r, y, null);
-    g.drawImage(art.get(826), x, bottom, null);
-    g.drawImage(art.get(827), r, bottom, null);
+    for (int i = 0; i < 4; i++)
+      g.drawImage(art.get(824 + i), i % 2 == 0 ? x : r, i < 2 ? y : bottom, null);
   }
 
   private void equipment(Graphics2D g, int x, int y) {

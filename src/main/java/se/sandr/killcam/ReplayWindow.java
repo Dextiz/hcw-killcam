@@ -1,9 +1,9 @@
 package se.sandr.killcam;
 
+import static java.awt.Color.*;
 import java.awt.*;
 import java.awt.event.*;
-import java.awt.image.BufferedImage;
-import java.awt.image.DataBufferInt;
+import java.awt.image.*;
 import java.nio.ByteBuffer;
 import java.util.*;
 import java.util.List;
@@ -13,9 +13,7 @@ import net.runelite.client.game.*;
 import net.runelite.client.input.KeyListener;
 import net.runelite.client.input.MouseListener;
 import net.runelite.client.input.MouseWheelListener;
-import net.runelite.client.ui.overlay.Overlay;
-import net.runelite.client.ui.overlay.OverlayLayer;
-import net.runelite.client.ui.overlay.OverlayPosition;
+import net.runelite.client.ui.overlay.*;
 import static java.lang.Math.*;
 import static java.awt.RenderingHints.*;
 import static java.awt.event.MouseEvent.*;
@@ -312,7 +310,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
       g.clipRect(0, 0, canvas.width, canvas.height);
       g.setRenderingHint(KEY_INTERPOLATION, VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
       if (primary != null && canvas.width > 0 && canvas.height > TOP + BAR) {
-        if (queued != null && (body.isEmpty() || g.hitClip(body.x, body.y, body.width, body.height))) {
+        if (queued != null && (body.isEmpty() || visible(g, body))) {
           if (focus != queued || second != pending) {
             select(queued, pending, queued.back.time);
             dismiss();
@@ -327,10 +325,10 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
           }
         }
         position(canvas);
-        if (g.hitClip(box.x, box.y, box.width, box.height)) {
+        if (visible(g, box)) {
           long now = KillCamRuntime.now();
           if (opened == 0 && focus.front.image != null) opened = now;
-          fill(g, Color.BLACK, box.x, box.y, box.width, box.height);
+          fill(g, BLACK, box.x, box.y, box.width, box.height);
           int left = body.x, right = left + body.width / 2;
           int width = second == null ? body.width : body.width / 2;
           paint(g, focus, second == null || focus.pk ? left : right, width, now);
@@ -353,16 +351,16 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     Rectangle pane = view.panel;
     pane.setBounds(x, body.y, w, body.height);
     Frame frame = view.front;
-    if (frame.image == null || pane.isEmpty() || !g.hitClip(x, pane.y, w, pane.height)) return;
+    if (frame.image == null || pane.isEmpty() || !visible(g, pane)) return;
     var world = view.world;
     world.setBounds(view.recorded() ? view.hud.viewport(w, pane.height, frame.time) : new Rectangle(w, pane.height));
     world.translate(x, pane.y);
-    boolean visible = !world.isEmpty() && g.hitClip(world.x, world.y, world.width, world.height);
+    boolean visible = !world.isEmpty() && visible(g, world);
     g.setRenderingHint(KEY_INTERPOLATION, VALUE_INTERPOLATION_BILINEAR);
     g.drawImage(frame.image, world.x, world.y, world.width, world.height, null);
     var layer = frame.targets;
     if (visible && !layer.labels.isEmpty()) {
-      var overlay = (Graphics2D) g.create(world.x, world.y, world.width, world.height);
+      var overlay = layer(g, world);
       try {
         float ratio = (float) world.width / layer.width, scale = max(.75f, min(4, ratio));
         if (abs(scale - round(scale)) <= round(scale) * .125f) scale = round(scale);
@@ -373,15 +371,15 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     }
     g.setRenderingHint(KEY_INTERPOLATION, VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
     if (view.recorded()) {
-      var hud = (Graphics2D) g.create(x, pane.y, w, pane.height);
+      var hud = layer(g, pane);
       try { view.hud.paint(hud, w, pane.height, frame.time, frame.minimap); }
       finally { hud.dispose(); }
     }
     if (second != null) {
       String health = frame.maximum > 0 ? "   " + frame.hp + "/" + frame.maximum : "";
       g.setFont(COMPACT);
-      String label = (view.pk ? "PK  " : "Death  ") + view.clip.name + health;
-      if (width(g, label) + 10 > w) label = view.pk ? "PK" : "Death";
+      String role = view.pk ? "PK" : "Death", label = role + "  " + view.clip.name + health;
+      if (width(g, label) + 10 > w) label = role;
       fill(g, SHADOW, x, pane.y, width(g, label) + 10, 18);
       text(g, label, x + 5, pane.y + 14, LIGHT);
     }
@@ -401,16 +399,17 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     buttons.put(action, r);
     boolean hot = drag == action || mouse != null && r.contains(mouse);
     int cx = x + w / 2, cy = y + h / 2;
-    Color ink = hot ? Color.WHITE : active ? LIGHT : IVORY;
+    Color ink = hot ? WHITE : active ? LIGHT : IVORY;
     if (action == INFO) {
       fill(g, SHADOW, x + 1, y + 1, w - 2, h - 2);
       g.setFont(TITLE);
       centerText(g, label, cx - 12, cy + 9, hot ? LIGHT : IVORY);
       int arrow = x + w - 13;
       keycap(g, arrow - 10, cy - 10, 20, 20, false, hot, false);
+      g.setColor(hot ? YELLOW : GOLD);
       for (int i = 0; i < 6; i++) {
-        if (focus.card.open) fill(g, hot ? Color.YELLOW : GOLD, arrow - 5 + i, cy - 2 + i, 11 - 2*i, 1);
-        else fill(g, hot ? Color.YELLOW : GOLD, arrow - 2 + i, cy - 5 + i, 1, 11 - 2*i);
+        if (focus.card.open) g.fillRect(arrow - 5 + i, cy - 2 + i, 11 - 2*i, 1);
+        else g.fillRect(arrow - 2 + i, cy - 5 + i, 1, 11 - 2*i);
       }
       g.setFont(COMPACT);
     } else if (action == RESIZE) {
@@ -421,20 +420,20 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
       int offset = focus.clip.playbackOffset;
       int low = from + (seek ? span * (start - offset) / duration : 0);
       int head = from + (seek ? span * (time - offset) / duration : span * volume / 100);
-      inset(g, from - 2, cy - 5, span + 5, 11, Color.BLACK, SHADOW, LIP);
+      inset(g, from - 2, cy - 5, span + 5, 11, BLACK, SHADOW, LIP);
       int high = from + (seek ? span * (end - offset) / duration : span);
       fill(g, HOVER, low, cy - 3, high - low + 1, 7);
       fill(g, GOLD, low, cy - 3, head - low, 6);
       fill(g, LIGHT, low, cy - 3, head - low, 1);
       for (int i = -7; i <= 7; i++) {
         int d = 7 - abs(i);
-        line(g, Color.BLACK, head - d, cy + i, head + d, cy + i);
+        line(g, BLACK, head - d, cy + i, head + d, cy + i);
         if (d > 0) line(g, GOLD, head - d + 1, cy + i, head + d - 1, cy + i);
-        if (d > 2) line(g, hot ? Color.WHITE : LIGHT, head - d + 3, cy + i, head + d - 3, cy + i);
+        if (d > 2) line(g, hot ? WHITE : LIGHT, head - d + 3, cy + i, head + d - 3, cy + i);
       }
     } else {
       keycap(g, x + 1, y + 1, w - 2, h - 2, active, hot, action == CLOSE);
-      g.setColor(action == MUTE && effects == null ? Color.GRAY : ink);
+      g.setColor(action == MUTE && effects == null ? GRAY : ink);
       if (action == MUTE) {
         g.fillRect(cx-8, cy-3, 5, 6);
         g.fillPolygon(new int[]{cx-4, cx+1, cx+1}, new int[]{cy, cy-7, cy+7}, 3);
@@ -461,8 +460,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     buttons.clear();
     g.setFont(COMPACT);
     noTextAA(g);
-    int w = box.width, x = box.x, y = box.y, right = x + w;
-    int size = max(1, min(30, w / 7));
+    int w = box.width, x = box.x, y = box.y, right = x + w, size = max(1, min(30, w / 7));
     inset(g, x, y, w, TOP, STONE, LIP, SHADOW);
     boolean free = focus.hud != null, pair = alternate != null;
     boolean compact = w < (pair ? 414 : free ? 298 : 176);
@@ -520,7 +518,7 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
     for (int i = 0; i < n; i++) {
       int y = popup.y + i * 16 + 33;
       boolean hover = mouse != null && popup.contains(mouse) && mouse.y >= y - 13 && mouse.y < y + 3;
-      text(g, menu.get(first + i), popup.x + 5, y, hover ? Color.YELLOW : Color.WHITE);
+      text(g, menu.get(first + i), popup.x + 5, y, hover ? YELLOW : WHITE);
     }
   }
 
@@ -675,9 +673,9 @@ final class ReplayWindow extends Overlay implements KeyListener, MouseListener, 
         else if (action == TAB) focus.card.click(mouse);
         else if (action == INFO) focus.card.open = !focus.card.open;
         else if (action == HELP) {
-          if (menu == GUIDE) dismiss();
-          else {
-            dismiss();
+          boolean show = menu != GUIDE;
+          dismiss();
+          if (show) {
             menu = GUIDE;
             menuOrigin = new Point(box.x, body.y);
           }

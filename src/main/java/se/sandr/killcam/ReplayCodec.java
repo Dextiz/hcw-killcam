@@ -21,11 +21,8 @@ final class ReplayCodec {
   static boolean baseTrack(int tag) {
     return tag >= BASE && tag <= WITH_ITEMS || tag >= (TEN_FOUR | LONG) && tag <= (TEN_FOUR | RICH);
   }
-  private static final int RAW_LIMIT = 65536;
-  static final int CROWD_LIMIT = 32768;
-  private static final int CROWD_RAW_LIMIT = 262144;
-  static final int LOCAL_LIMIT = 131072;
-  private static final int LOCAL_RAW_LIMIT = 524288;
+  static final int CROWD_LIMIT = 32768, LOCAL_LIMIT = 131072;
+  private static final int RAW_LIMIT = 65536, CROWD_RAW_LIMIT = 262144, LOCAL_RAW_LIMIT = 524288;
   private static final int BASE = 5, OVERHEADS = 6, BANK = 7, LONG = 8, SCENES = 9, CROWD = 10, PK = 11,
       LOCAL_MOTION = 12, LOCAL_ARENA = 13, LOCAL_OBJECTS = 14, RICH = 15, WITH_ITEMS = 16;
   private static final int MAX_ITEM_BYTES = 2 + (CAPACITY + WORN.length) * 8, MAX_OBJECT_ID = (1 << 24) - 1;
@@ -44,8 +41,9 @@ final class ReplayCodec {
     Map<String, Integer> fighters = new HashMap<>();
     fighters.put(opponent, 0);
     boolean opponentObserved = false;
-    for (int i = clip.crowd.frames.size() - 1; i >= 0; i--) {
-      ReplayCrowd.Frame frame = clip.crowd.frames.get(i);
+    var frames = clip.crowd.frames;
+    for (int i = frames.size() - 1; i >= 0; i--) {
+      var frame = frames.get(i);
       if (frame.time > clip.eventTime()) continue;
       for (var member : frame.members) {
         if (member.model >= 0) continue;
@@ -148,7 +146,7 @@ final class ReplayCodec {
     int tag = input.get();
     if (tag == WITH_ITEMS) {
       check(input.remaining() >= 6, "missing item header");
-      int size = input.getShort() & 65535;
+      int size = ushort(input);
       check(size >= 2 && size <= MAX_ITEM_BYTES && size + 2 <= input.remaining(), "invalid item length");
       var items = new Wire(input.slice().limit(size));
       var inventory = items.stacks(null, CAPACITY);
@@ -200,13 +198,14 @@ final class ReplayCodec {
     }
   }
 
-  @FunctionalInterface
-  interface ByteSource { int read() throws IOException; }
+  static int ushort(ByteBuffer in) { return in.getShort() & 65535; }
+  static int ubyte(ByteBuffer in) { return in.get() & 255; }
+  private static int nextByte(ByteBuffer in) { return in.hasRemaining() ? ubyte(in) : -1; }
 
-  static long readUnsigned(ByteSource source, int bits) throws IOException {
+  static long readUnsigned(ByteBuffer source, int bits) throws IOException {
     long result = 0;
     for (int shift = 0; shift < bits; shift += 7) {
-      int b = source.read();
+      int b = nextByte(source);
       check(b >= 0 && (bits - shift > 7 || b < (1 << (bits - shift))), "event integer overflow or truncation");
       result |= (long)(b & 127) << shift;
       if ((b & 128) == 0) return result;
@@ -258,17 +257,17 @@ final class ReplayCodec {
     for (var shot : crowd.shots) {
       check(shot.time >= last && shot.time <= clip.duration && shot.effect >= 0 && shot.effect <= 65535
           && shot.delay >= -5000 && shot.delay <= 5000 && shot.duration > 0 && shot.duration <= 5000
-          && mapPoint(shot.fromX, shot.fromY) && mapPoint(shot.toX, shot.toY), "invalid crowd projectile");
+          && inside(shot.fromX, shot.fromY, 16384) && inside(shot.toX, shot.toY, 16384), "invalid crowd projectile");
       last = shot.time;
     }
   }
 
-  private static boolean mapPoint(int x, int y) { return x >= 0 && x < 16384 && y >= 0 && y < 16384; }
+  private static boolean inside(int x, int y, int size) { return x >= 0 && x < size && y >= 0 && y < size; }
 
   private static void validateActor(ActorData actor) throws IOException {
-    check(mapPoint(actor.x, actor.y) && actor.yaw >= 0 && actor.yaw < 2048, "actor outside map");
+    check(inside(actor.x, actor.y, 16384) && actor.yaw >= 0 && actor.yaw < 2048, "actor outside map");
     MotionData m = actor.motion;
-    check(m == null || m.x >= 0 && m.x < 128 && m.y >= 0 && m.y < 128 && validAnimation(m.movement, m.frame),
+    check(m == null || inside(m.x, m.y, 128) && validAnimation(m.movement, m.frame),
         "invalid local motion sample");
   }
 
@@ -276,15 +275,11 @@ final class ReplayCodec {
     return sequence >= -1 && sequence <= 65535 && frame >= 0 && frame <= 65535;
   }
 
-  private static boolean validLocalPoint(int x, int y) {
-    return x >= 0 && x < (16384 << 7) && y >= 0 && y < (16384 << 7);
-  }
-
   static void check(boolean valid, String explanation) throws IOException {
     if (!valid) throw new IOException(explanation);
   }
 
-  static final class Wire extends ByteArrayOutputStream implements ByteSource {
+  static final class Wire extends ByteArrayOutputStream {
     final ByteBuffer in;
     final boolean reading;
     final WriteScratch scratch;
@@ -359,19 +354,17 @@ final class ReplayCodec {
       final OverheadData overhead = new OverheadData();
     }
 
-    @Override public int read() { return in.hasRemaining() ? in.get() & 255 : -1; }
-
     int b(int value) throws IOException { return b(value, 255); }
 
     int b(int value, int max) throws IOException {
-      if (reading) value = read();
+      if (reading) value = nextByte(in);
       check(value >= 0 && value <= max, "event byte outside range");
       if (!reading) write(value);
       return value;
     }
 
     long bounded(long value, long max) throws IOException {
-      if (reading) value = readUnsigned(this, 63);
+      if (reading) value = readUnsigned(in, 63);
       check(value >= 0 && value <= max, "event field outside range");
       if (!reading) writeUnsigned(this, value);
       return value;
@@ -414,10 +407,9 @@ final class ReplayCodec {
 
     Location location(Location source, int time, boolean origin) throws IOException {
       if (reading) source = EMPTY_LOCATION;
-      int plane = origin ? b(source.plane, 3) : 0;
-      int x = s16(source.x), y = s16(source.y);
+      int plane = origin ? b(source.plane, 3) : 0, x = s16(source.x), y = s16(source.y);
       if (!origin) plane = b(source.plane, 3);
-      check(mapPoint(x, y), "invalid replay location");
+      check(inside(x, y, 16384), "invalid replay location");
       int[] chunks = chunks(source.chunks);
       return reading ? new Location(time, plane, x, y, chunks) : source;
     }
@@ -444,16 +436,16 @@ final class ReplayCodec {
       boolean test = f(clip.test);
       int revision = u16(clip.revision);
       Location origin = location(clip.origin, 0, true);
+      duration = version < LONG ? 7000 : LENGTH;
       if (reading) {
+        clip.duration = duration;
         clip.name = name; clip.availableFrom = start; clip.publicTrack = publicTrack;
         clip.pkVictim = victim; clip.test = test; clip.revision = revision; clip.origin = origin;
-        clip.duration = version < LONG ? 7000 : LENGTH;
       }
-      check(clip.duration == (version < LONG ? 7000 : LENGTH) && (!tenFour || version >= LONG)
+      check(clip.duration == duration && (!tenFour || version >= LONG)
           && clip.localMotion == local && (!local || rich || clip.pkVictim == null), "invalid replay window");
-      duration = clip.duration;
       int maxFrames = version < LONG ? 240 : MAX_FRAMES;
-      transfer(clip.looks, version >= CROWD ? MAX_LOOKS : LEGACY_MAX_LOOKS, this::look);
+      timed(clip.looks, version >= CROWD ? MAX_LOOKS : LEGACY_MAX_LOOKS, false, false, null, this::look);
       timed(clip.frames, maxFrames, false, false,
           (frame, time) -> {
             int look = b(reading ? 0 : frame.look, clip.looks.size() - 1);
@@ -496,8 +488,7 @@ final class ReplayCodec {
       check(rich || !clip.crowd.empty() || clip.looks.size() <= LEGACY_MAX_LOOKS, "invalid outfit count");
       check(pendingHits == null || pendingHits.isEmpty(), "missing player");
       if (version >= LOCAL_ARENA) {
-        var snapshots = new ArenaRows(version >= LOCAL_OBJECTS);
-        timed(clip.arena.frames, MAX_FRAMES, false, true, frame -> frame.time, snapshots::transfer);
+        timed(clip.arena.frames, MAX_FRAMES, false, true, new ArenaRows(version >= LOCAL_OBJECTS)::transfer);
       }
     }
 
@@ -518,7 +509,7 @@ final class ReplayCodec {
       return source;
     }
 
-    @FunctionalInterface interface NumberField { int transfer(int value) throws IOException; }
+    interface NumberField { int transfer(int value) throws IOException; }
 
     int[] numbers(int[] source, int maxCount, boolean exact, NumberField field) throws IOException {
       int count = u(source == null ? 0 : source.length, maxCount);
@@ -547,7 +538,7 @@ final class ReplayCodec {
       return source;
     }
 
-    CacheRequest.Look look(CacheRequest.Look source) throws IOException {
+    CacheRequest.Look look(CacheRequest.Look source, int ignored) throws IOException {
       var out = reading ? new CacheRequest.Look() : scratch.look;
       if (reading) source = out;
       out.gender = b(source.gender);
@@ -619,8 +610,8 @@ final class ReplayCodec {
       out.npc = npc(source.npc);
       if (reading) out.camera = rich ? standardCamera() : new int[] {u(0, 2047), u(0, 2047), u(0, 8192)};
       var camera = source.camera;
-      check(camera != null && camera.length == 3 && camera[0] >= 0 && camera[0] < 2048
-          && camera[1] >= 0 && camera[1] < 2048 && camera[2] >= 500 && camera[2] <= 8192, "invalid camera");
+      check(camera != null && camera.length == 3 && inside(camera[0], camera[1], 2048)
+          && camera[2] >= 500 && camera[2] <= 8192, "invalid camera");
       if (!reading && !rich) for (int angle : camera) writeUnsigned(this, angle);
       out.hp = u16(source.hp);
       out.max_hp = u16(source.max_hp);
@@ -641,10 +632,12 @@ final class ReplayCodec {
       }
       if (!reading) out = source;
       validateActor(out.actor);
-      if (out.npc != null) validateActor(out.npc.actor);
-      if (!localMotion && out.npc != null)
-        check(out.npc.index >= -1 && out.npc.index <= 65535 && out.npc.crowdKey >= -1
-            && out.npc.crowdKey <= 65535, "invalid local NPC identity");
+      var npc = out.npc;
+      if (npc != null) {
+        validateActor(npc.actor);
+        check(localMotion || npc.index >= -1 && npc.index <= 65535 && npc.crowdKey >= -1
+            && npc.crowdKey <= 65535, "invalid local NPC identity");
+      }
       check(out.shot == null || out.shot.duration > 0, "invalid projectile duration");
       return out;
     }
@@ -653,8 +646,7 @@ final class ReplayCodec {
 
     void crowd(ReplayClip clip, ReplayNames retained, boolean overflow) throws IOException {
       var crowd = clip.crowd;
-      var rows = new CrowdRows(clip, retained);
-      timed(crowd.frames, MAX_SNAPSHOTS, true, true, rows::transfer);
+      timed(crowd.frames, MAX_SNAPSHOTS, true, true, new CrowdRows(clip, retained)::transfer);
       List<Shot> shots = crowd.shots;
       if (overflow && shots.size() > LEGACY_SHOTS) shots = shots.subList(0, LEGACY_SHOTS);
       timed(shots, clip.rich && !clip.publicTrack ? MAX_SHOTS : LEGACY_SHOTS, true, false,
@@ -722,20 +714,12 @@ final class ReplayCodec {
       return reading ? new Member(key, model, pose) : member;
     }
 
-    @FunctionalInterface
-    interface Row<T> { T transfer(T value) throws IOException; }
-
-    <T> void transfer(List<T> target, int max, Row<T> row) throws IOException {
-      timed(target, max, false, false, null, (source, time) -> row.transfer(source));
-    }
-
-    <T> List<T> rows(List<T> source, int max, Row<T> row) throws IOException {
+    <T> List<T> rows(List<T> source, int max, TimedRow<T> row) throws IOException {
       List<T> result = reading ? new ArrayList<>() : source;
-      transfer(result, max, row);
+      timed(result, max, false, false, null, row);
       return reading ? List.copyOf(result) : result;
     }
 
-    @FunctionalInterface
     interface TimedRow<T> { T transfer(T source, int time) throws IOException; }
 
     <T> void timed(Track<T> target, int max, boolean delta, boolean strict, TimedRow<T> row) throws IOException {
@@ -764,14 +748,14 @@ final class ReplayCodec {
     private static final Impact EMPTY_IMPACT = new Impact(0, 0, 0, 0, 0);
     private static final Prop EMPTY_PROP = Prop.absent(new PropKey(0, 0, 0, 0));
 
-    Floor floor(Floor v) throws IOException {
+    Floor floor(Floor v, int ignored) throws IOException {
       if (reading) v = EMPTY_FLOOR;
       int x = u(v.x, 16383), y = u(v.y, 16383), id = u16(v.id), type = b(v.type, 31), yaw = u(v.yaw, 2047);
-      check(ReplayArena.dangerFloor(id), "invalid arena tile");
+      check(dangerFloor(id), "invalid arena tile");
       return reading ? new Floor(x, y, id, type, yaw) : v;
     }
 
-    Tornado tornado(Tornado v) throws IOException {
+    Tornado tornado(Tornado v, int ignored) throws IOException {
       if (reading) v = EMPTY_TORNADO;
       int index = u16(v.index), id = u16(v.id), x = coordinate(v.x), y = coordinate(v.y);
       int yaw = u(v.yaw, 2047), seq = optional(v.sequence), frame = u16(v.frame);
@@ -779,7 +763,7 @@ final class ReplayCodec {
       return reading ? new Tornado(index, id, x, y, yaw, seq, frame) : v;
     }
 
-    Impact impact(Impact v) throws IOException {
+    Impact impact(Impact v, int ignored) throws IOException {
       if (reading) v = EMPTY_IMPACT;
       int id = u16(v.id), x = coordinate(v.x), y = coordinate(v.y), height = s(v.height, 8192), frame = u16(v.frame);
       return reading ? new Impact(id, x, y, height, frame) : v;
@@ -791,7 +775,7 @@ final class ReplayCodec {
       PropKey key = reading ? new PropKey(kx, ky, id, type) : source.key;
       int model = u(source.model + 1, MAX_OBJECT_ID + 1) - 1;
       if (model < 0) {
-        check(validLocalPoint(source.x, source.y) && source.height >= -16384 && source.height < 16384
+        check(inside(source.x, source.y, 16384 << 7) && source.height >= -16384 && source.height < 16384
             && source.yaw >= 0 && source.yaw < 2048 && validAnimation(source.sequence, source.frame), "invalid absent object");
         return reading ? Prop.absent(key) : source;
       }
@@ -814,7 +798,7 @@ final class ReplayCodec {
         var impacts = rows(hits.size() > impactLimit ? hits.subList(0, impactLimit) : hits, impactLimit, Wire.this::impact);
         if (objects && f(!snapshot.props.equals(props))) {
           List<Prop> previous = props;
-          props = rows(snapshot.props, MAX_PROPS, value -> {
+          props = rows(snapshot.props, MAX_PROPS, (value, ignored) -> {
             int reuse = u(reading ? 0 : previous.indexOf(value) + 1, previous.size());
             return reuse == 0 ? prop(value) : previous.get(reuse - 1);
           });

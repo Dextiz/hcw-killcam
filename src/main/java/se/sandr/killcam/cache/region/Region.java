@@ -56,14 +56,14 @@ public class Region {
   private void loadTerrain(InputStream in) {
     for (int i = 0; i < COUNT; i++) {
       int attribute;
-      while ((attribute = in.readUnsignedShort()) > 1) {
+      while ((attribute = in.u16()) > 1) {
         if (attribute <= 49) {
           overlays[i] = in.readShort();
           shapes[i] = (byte) (attribute - 2);
         } else if (attribute <= 81) settings[i] = (byte) (attribute - 49);
         else underlays[i] = (short) (attribute - 81);
       }
-      int height = attribute == 1 ? in.readUnsignedByte() : i >= AREA ? 30 :
+      int height = attribute == 1 ? in.u8() : i >= AREA ? 30 :
           HeightCalc.calculate(baseX + i / Y + 0xe3b7b, baseY + i % Y + 0x87cce);
       if (attribute == 1 && height == 1) height = 0;
       heights[i] = (short) ((i >= AREA ? heights[i - AREA] : 0) - 8 * height);
@@ -82,7 +82,7 @@ public class Region {
         position += positionOffset - 1;
         int x = baseX + (position >> 6 & 0x3F), y = baseY + (position & 0x3F);
         int plane = position >> 12 & 0x3;
-        int attributes = in.readUnsignedByte();
+        int attributes = in.u8();
         locations.add(new Location(id, attributes >> 2, attributes & 0x3, new Position(x, y, plane)));
       }
     }

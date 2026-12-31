@@ -1,7 +1,16 @@
 package se.sandr.killcam;
 
-import static se.sandr.killcam.KillCamRuntime.now;
-import static se.sandr.killcam.RecentDeaths.RETENTION_MS;
+import static se.sandr.killcam.ReplayUpload.*;
+import static java.lang.Math.*;
+import static java.util.concurrent.TimeUnit.*;
+import static se.sandr.killcam.CaptureQueue.Kind.*;
+import static se.sandr.killcam.KillCamRuntime.*;
+import static se.sandr.killcam.RecentDeaths.*;
+import static se.sandr.killcam.RecentDeaths.Delivery.*;
+import static se.sandr.killcam.ReplayDetails.HCW;
+import static se.sandr.killcam.ReplayPair.*;
+import static se.sandr.killcam.ReplayPlayback.*;
+import static se.sandr.killcam.ReplayRaster.*;
 import java.io.*;
 import java.lang.ref.SoftReference;
 import java.util.*;
@@ -14,17 +23,12 @@ import okhttp3.*;
 import org.slf4j.*;
 import se.sandr.killcam.CaptureQueue.Kind;
 import se.sandr.killcam.FavoriteReplays.Entry;
-import se.sandr.killcam.KillCamConfig.Display;
-import se.sandr.killcam.KillCamConfig.ReplayStyle;
-import se.sandr.killcam.RecentDeaths.Death;
-import se.sandr.killcam.RecentDeaths.Delivery;
-import static java.lang.Math.*;
-import static se.sandr.killcam.ReplayRaster.*;
+import se.sandr.killcam.KillCamConfig.*;
 
 final class ReplayEngine implements AutoCloseable {
   private static final Logger LOG = LoggerFactory.getLogger(ReplayEngine.class);
   private static final int MAX_PENDING = 64;
-  private static final long QUEUE_RETENTION_MS = TimeUnit.HOURS.toMillis(3);
+  private static final long QUEUE_RETENTION_MS = HOURS.toMillis(3);
   private static final int MAX_PK_RECORDINGS = 8;
   private static final long MIB = 1024L * 1024, ASSET_BUDGET = 32 * MIB, MEMORY_RETRY_MS = 5000;
   static final String LOW_MEMORY_NOTICE = "RuneLite is low on memory. Try playing this replay again shortly.";
@@ -42,7 +46,7 @@ final class ReplayEngine implements AutoCloseable {
   private final Semaphore tasks = new Semaphore(256), finalizations = new Semaphore(32);
   private final CaptureQueue capture = new CaptureQueue();
   private final Object finalizationGate = new Object();
-  private final ThreadPoolExecutor rankingWorker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
+  private final ThreadPoolExecutor rankingWorker = new ThreadPoolExecutor(1, 1, 0, MILLISECONDS,
       new ArrayBlockingQueue<>(16), daemon("hcw-kill-cam-ranking"));
   private volatile Epoch epoch = new Epoch(0, 0, null, null, false);
   private Epoch recording;
@@ -98,7 +102,7 @@ final class ReplayEngine implements AutoCloseable {
       scene = new ReplayScene(clip);
       raster = new RasterBuffers(clip.pov, listener.replayWidth() >= 0);
       sceneId++;
-      primaryEntry = !clip.localOnly() && clip.kind == ReplayDetails.HCW ? entry : null;
+      primaryEntry = !clip.localOnly() && clip.kind == HCW ? entry : null;
       spareAssetBytes = 0;
       load(scene, ASSET_BUDGET);
     }
@@ -114,7 +118,7 @@ final class ReplayEngine implements AutoCloseable {
   }
 
   final ReplayInbox inbox = new ReplayInbox();
-  private volatile int sources = ReplayDetails.HCW;
+  private volatile int sources = HCW;
   private volatile boolean regularWorld, notices;
   private boolean worldKnown;
 
@@ -170,8 +174,8 @@ final class ReplayEngine implements AutoCloseable {
   }
 
   private void prunePending() {
-    var pendingCamera = archiveLookup.get();
-    if (pendingCamera != null && !pendingCamera.eligible()) pendingCamera.finish();
+    var lookup = archiveLookup.get();
+    if (lookup != null && !lookup.eligible()) lookup.finish();
     submit(() -> {
       pending.removeIf(Screening::excluded);
       if (showing != null && !showing.shown && showing.excluded()) end();
@@ -224,9 +228,8 @@ final class ReplayEngine implements AutoCloseable {
     cacheIncoming(entry);
     matchActive(entry);
     if (!inbox.offer(entry)) return false;
-    Display mode = display;
-    if (!automaticEnabled && (mode == Display.CAMERA || mode == Display.SOUND))
-      listener.death();
+    var mode = display;
+    if (!automaticEnabled && (mode == Display.CAMERA || mode == Display.SOUND)) listener.death();
     listener.newDeath(entry);
     return true;
   }
@@ -283,12 +286,10 @@ final class ReplayEngine implements AutoCloseable {
     if (closed || automaticEnabled == enabled) return;
     autoVersion++;
     automaticEnabled = enabled;
-    if (!enabled) {
-      worker.execute(() -> {
-        pending.removeIf(p -> !p.manual);
-        if (showing != null && !showing.manual && playback == null) end();
-      });
-    }
+    if (!enabled) worker.execute(() -> {
+      pending.removeIf(p -> !p.manual);
+      if (showing != null && !showing.manual && playback == null) end();
+    });
   }
 
   String uploadMode() {
@@ -298,13 +299,15 @@ final class ReplayEngine implements AutoCloseable {
   }
 
   ReplayArchiveClient archive() {
-    var transport = epoch.relay;
-    return transport == null || closed ? null : transport.archive;
+    var relay = epoch.relay;
+    return relay == null || closed ? null : relay.archive;
   }
 
   long session() { return epoch.session; }
   long account() { return ownerVersion; }
   Epoch captureEpoch() { return epoch; }
+
+  private boolean sameSession() { return active.session == epoch.session; }
 
   synchronized void setClientRevision(int revision) {
     clientRevision = revision;
@@ -313,7 +316,7 @@ final class ReplayEngine implements AutoCloseable {
   }
 
   synchronized void localPlayerName(String name) {
-    String key = epoch.store == null || name == null ? null : RecentDeaths.playerKey(name);
+    String key = epoch.store == null || name == null ? null : playerKey(name);
     if (Objects.equals(key, localPlayerName)) return;
     var share = activeShare;
     if (share != null && share.cancel()) activeShare = null;
@@ -324,17 +327,17 @@ final class ReplayEngine implements AutoCloseable {
 
   boolean automaticSharing() { return epoch.sharing(); }
 
-  boolean hasRecentDeaths() { return !closed && active.session == epoch.session && recent.available(); }
+  boolean hasRecentDeaths() { return !closed && sameSession() && recent.available(); }
 
   List<Death> visibleDeaths() {
-    if (active.session != epoch.session) return List.of();
+    if (!sameSession()) return List.of();
     var entries = recent.visibleDeaths(now());
     entries.removeIf(entry -> !visible(entry));
     return entries;
   }
 
   Death findDeath(String player, long announcedAt, int revision) {
-    Death entry = active.session == epoch.session ? recent.find(player, announcedAt, revision, now()) : null;
+    var entry = sameSession() ? recent.find(player, announcedAt, revision, now()) : null;
     return entry != null && visible(entry) ? entry : null;
   }
 
@@ -414,61 +417,58 @@ final class ReplayEngine implements AutoCloseable {
   }
 
   private boolean canPlay() {
-    if (lowOnMemory()) {
-      listener.notice(LOW_MEMORY_NOTICE);
-      return false;
-    }
-    return true;
+    if (!lowOnMemory()) return true;
+    listener.notice(LOW_MEMORY_NOTICE);
+    return false;
   }
 
   private ReplayScene activeScene() { return pair != null && pair.selected ? pair.scene : scene; }
 
   private boolean isAlternate(ReplayScene target) {
-    ReplayPair current = pair;
+    var current = pair;
     return current != null && current.scene == target;
   }
 
   private void matchActive(Death arrival) {
     if (primaryEntry == null || playback == null || !primaryEntry.player.equals(arrival.player)) return;
     if (pair != null) {
-      Death view = ReplayPair.shared(arrival);
+      Death view = shared(arrival);
       if (!eligiblePair() || view != null && !view.id.equals(pair.other.id)
-          && ReplayPair.matches(ReplayPair.shared(primaryEntry), view)) removeAlternate();
+          && matches(shared(primaryEntry), view)) removeAlternate();
     } else findPerspective();
   }
 
-  private boolean eligiblePair() { return matched(ReplayPair.shared(primaryEntry), pair.other, now()); }
+  private boolean eligiblePair() { return eligiblePair(shared(primaryEntry), pair.other, now()); }
 
   private boolean available(Death entry, long time) { return entry.expiresAt > time && allowed(entry); }
 
-  private boolean matched(Death base, Death other, long time) {
-    return ReplayPair.matches(base, other) && available(base, time) && available(other, time);
+  private boolean eligiblePair(Death base, Death other, long time) {
+    return matches(base, other) && available(base, time) && available(other, time);
   }
 
   private void findPerspective() {
     if (pair != null || spareAssetBytes <= 0 || lowOnMemory()) return;
-    Death base = ReplayPair.shared(primaryEntry);
+    Death base = shared(primaryEntry);
     recent.applyNotice(base, now());
-    if (base == null || !available(base, now()) || ReplayPair.killer(base) == null) return;
+    if (base == null || !available(base, now()) || killer(base) == null) return;
     Death other = null;
     for (Death entry : visibleDeaths()) {
-      Death view = ReplayPair.shared(entry);
-      if (!ReplayPair.matches(base, view) || !allowed(view)) continue;
+      Death view = shared(entry);
+      if (!matches(base, view) || !allowed(view)) continue;
       if (other == null) query++;
-      if (other != null && !other.id.equals(view.id)) return;
+      else if (!other.id.equals(view.id)) return;
       other = view;
     }
-    if (other != null) {
-      loadAlternate(base, other);
-    } else if (showing.search) {
+    if (other != null) loadAlternate(base, other);
+    else if (showing.search) {
       showing.search = false;
       long lookup = ++query;
-      Epoch requestedIn = epoch;
+      var requestedIn = epoch;
       BooleanSupplier current = () -> requestedIn.current()
           && scene != null && pair == null && query == lookup
           && !lowOnMemory() && available(base, now());
       listener.findPerspective(base, current, candidate -> submit(() -> {
-        if (current.getAsBoolean() && base == ReplayPair.shared(primaryEntry)) {
+        if (current.getAsBoolean() && base == shared(primaryEntry)) {
           query++;
           loadAlternate(base, candidate);
         }
@@ -480,10 +480,10 @@ final class ReplayEngine implements AutoCloseable {
     long time = now();
     recent.applyNotice(base, time);
     recent.applyNotice(other, time);
-    if (pair != null || lowOnMemory() || !matched(base, other, time)) return;
+    if (pair != null || lowOnMemory() || !eligiblePair(base, other, time)) return;
     try {
-      ReplayClip clip = playbackClip(other);
-      if (!ReplayCodec.validRelayPayload(clip) || !ReplayPair.sameScene(scene.clip, clip)) return;
+      var clip = playbackClip(other);
+      if (!ReplayCodec.validRelayPayload(clip) || !sameScene(scene.clip, clip)) return;
       clip.playedFingerprint = Arrays.hashCode(other.data);
       clip.revision = scene.clip.revision;
       clip.stats = ReplayStats.forClip(clip);
@@ -514,9 +514,9 @@ final class ReplayEngine implements AutoCloseable {
       removeAlternate();
       return;
     }
-    boolean split = view == ReplayPlayback.SPLIT_SCREEN;
+    boolean split = view == SPLIT_SCREEN;
     if (split && (!scene.clip.hasRealView() || !pair.scene.clip.hasRealView())) return;
-    boolean next = split ? pair.selected : (view == ReplayPlayback.PK_CAM) != (scene.clip.pkVictim != null);
+    boolean next = split ? pair.selected : (view == PK_CAM) != (scene.clip.pkVictim != null);
     if (split == pair.split && next == pair.selected) return;
     boolean in3d = playback.camera != null || !activeScene().clip.hasRealView();
     pair.split = split;
@@ -538,7 +538,7 @@ final class ReplayEngine implements AutoCloseable {
   }
 
   private void removeAlternate() {
-    ReplayPair previous = pair;
+    var previous = pair;
     if (previous == null) return;
     pair = null;
     if (previous.visible()) playback.switchRecording(scene.clip, now());
@@ -574,19 +574,19 @@ final class ReplayEngine implements AutoCloseable {
 
   void pulse(long now) {
     var run = epoch;
-    run.queue(Kind.MOTION, () -> run.finish(now));
+    run.queue(MOTION, () -> run.finish(now));
   }
 
-  boolean confirm(long now, long death, Consumer<Boolean> acknowledgement) {
-    return epoch.confirm(now, death, acknowledgement);
+  boolean confirm(long now, long death, Consumer<Boolean> ack) {
+    return epoch.confirm(now, death, ack);
   }
 
   void leave(long now, boolean loading) {
     var run = epoch;
-    run.queue(Kind.BOUNDARY, () -> {
+    run.queue(BOUNDARY, () -> {
       if (loading) recorder.loading(now);
       else recorder.leave(now);
-      for (ReplayRecorder pk : pkRecorders) pk.leave(now);
+      for (var pk : pkRecorders) pk.leave(now);
       run.finish(now);
     });
   }
@@ -617,25 +617,23 @@ final class ReplayEngine implements AutoCloseable {
     if (death == null || run.relay == null || closed) return;
     long now = now();
     boolean ownDeath = localPlayer != null
-        && RecentDeaths.playerKey(localPlayer).equals(RecentDeaths.playerKey(death.player));
+        && playerKey(localPlayer).equals(playerKey(death.player));
     run.relay.announce(death, timestamp);
-    if (ownDeath && death.killer != null) {
-      run.queue(Kind.DEATH, () -> {
-        recorder.nameKiller(now, death.player, death.killer);
-        submit(() -> {
-          if (run.current()) confirmOwnOpponent(death, now);
-        }, null);
-      });
-    }
+    if (ownDeath && death.killer != null) run.queue(DEATH, () -> {
+      recorder.nameKiller(now, death.player, death.killer);
+      submit(() -> {
+        if (run.current()) confirmOwnOpponent(death, now);
+      }, null);
+    });
   }
 
   private void confirmOwnOpponent(DeathBroadcast.Death death, long time) {
     Death match = null;
     for (Death entry : recent.visibleDeaths(now())) {
-      if (entry.fromRelay || entry.pk || entry.kind != ReplayDetails.HCW
+      if (entry.fromRelay || entry.pk || entry.kind != HCW
           || entry.recordedAt < time - DeathConfirmation.ANNOUNCEMENT_MS || entry.recordedAt > time
-          || !entry.player.equals(RecentDeaths.playerKey(death.player))
-          || entry.shared == null && entry.upload == null && entry.delivery != Delivery.FAILED) continue;
+          || !entry.player.equals(playerKey(death.player))
+          || entry.shared == null && entry.upload == null && entry.delivery != FAILED) continue;
       if (match != null) return;
       match = entry;
     }
@@ -648,7 +646,7 @@ final class ReplayEngine implements AutoCloseable {
 
   void control(int id, char op, int a, int b) {
     var buffers = raster;
-    AtomicInteger queued = buffers != null && id == sceneId && (op == 't' || op == 'd' || op == 'p')
+    var queued = buffers != null && id == sceneId && (op == 't' || op == 'd' || op == 'p')
         ? buffers.commands : null;
     if (queued != null) queued.incrementAndGet();
     boolean accepted = submit(() -> {
@@ -656,15 +654,14 @@ final class ReplayEngine implements AutoCloseable {
       if (scene == null || id != sceneId || playback == null) return;
       if (op == 'x') {
         end();
-      } else if (op == 'v' && (a == ReplayPlayback.PK_CAM || a == ReplayPlayback.DEATH_CAM
-          || a == ReplayPlayback.SPLIT_SCREEN)) {
+      } else if (op == 'v' && (a == PK_CAM || a == DEATH_CAM || a == SPLIT_SCREEN)) {
         selectPerspective(a);
       } else if (playback.control(op, a, b, activeScene(), now())) {
         leaveSplitFor3D();
         dirty = true;
       }
       if (op == 'v' && dirty && !playback.playing && nextPump != null && nextPump.cancel(false))
-        nextPump = schedule(this::pump, 0, TimeUnit.NANOSECONDS);
+        nextPump = schedule(this::pump, 0, NANOSECONDS);
     }, op == 'x' ? null : tasks);
     if (!accepted && queued != null) queued.decrementAndGet();
   }
@@ -674,18 +671,17 @@ final class ReplayEngine implements AutoCloseable {
   private boolean submit(Runnable task, Semaphore slots) {
     long ticket = session();
     if (closed || slots != null && !slots.tryAcquire()) return false;
-    boolean clip = slots == finalizations;
     if (schedule(() -> {
       try {
         if (!closed && ticket == session() && ticket == active.session) task.run();
       } catch (RuntimeException | OutOfMemoryError error) {
-        if (clip) capture.criticalLoss(Kind.DEATH);
+        if (slots == finalizations) capture.criticalLoss(DEATH);
         if (error instanceof OutOfMemoryError) releaseAfterExhaustion();
         else LOG.warn("Could not process HCW replay event", error);
       } finally {
         if (slots != null) slots.release();
       }
-    }, 0, TimeUnit.NANOSECONDS) != null) return true;
+    }, 0, NANOSECONDS) != null) return true;
     if (slots != null) slots.release();
     return false;
   }
@@ -724,8 +720,8 @@ final class ReplayEngine implements AutoCloseable {
         else for (var entry : recent.visibleDeaths(now())) {
           entry.upload = null;
           entry.shared = null;
-          if (entry.delivery == Delivery.SENDING) {
-            try { delivery(entry, null, Delivery.PRIVATE); }
+          if (entry.delivery == SENDING) {
+            try { delivery(entry, null, PRIVATE); }
             catch (RuntimeException error) { LOG.warn("Could not update replay status", error); }
           }
         }
@@ -738,7 +734,7 @@ final class ReplayEngine implements AutoCloseable {
         }
         if (logout) listener.historyChanged();
       });
-      queue(Kind.BOUNDARY, () -> {});
+      queue(BOUNDARY, () -> {});
     }
 
     private boolean queue(Kind kind, Runnable action) {
@@ -778,12 +774,12 @@ final class ReplayEngine implements AutoCloseable {
       }
     }
 
-    boolean observe(long now, KillCamRuntime.Sample sample, String pkVictim, Consumer<Boolean> acknowledgement) {
+    boolean observe(long now, Sample sample, String pkVictim, Consumer<Boolean> ack) {
       if (!current()) return false;
       boolean marker = sample.death || pkVictim != null || sample.fallenOpponent != null;
       boolean combat = sample.crowdShot != null || sample.state.hit != null || sample.state.shot != null;
       if (!captureDue(now, marker || combat)) return false;
-      var kind = marker ? Kind.DEATH : combat ? Kind.COMBAT : Kind.MOTION;
+      var kind = marker ? DEATH : combat ? COMBAT : MOTION;
       boolean accepted = queue(kind, () -> {
         boolean marked = false;
         try {
@@ -793,7 +789,7 @@ final class ReplayEngine implements AutoCloseable {
           }
           marked = append(sample.at(now), pkVictim, combat);
         } finally {
-          if (acknowledgement != null) acknowledgement.accept(marked);
+          if (ack != null) ack.accept(marked);
         }
         finish(now);
       });
@@ -801,8 +797,8 @@ final class ReplayEngine implements AutoCloseable {
       return accepted;
     }
 
-    private boolean append(KillCamRuntime.Sample frame, String victim, boolean combat) {
-      for (ReplayRecorder pk : pkRecorders) pk.sample(frame);
+    private boolean append(Sample frame, String victim, boolean combat) {
+      for (var pk : pkRecorders) pk.sample(frame);
       if (victim != null && (sending || relay != null && store != null)
           && pkRecorders.size() < MAX_PK_RECORDINGS && pkRecorders.stream().noneMatch(pk -> pk.recordingPkOf(victim))) {
         var pk = recorder.forkForPk(frame, victim);
@@ -812,19 +808,19 @@ final class ReplayEngine implements AutoCloseable {
         }
       }
       var result = recorder.append(frame);
-      if (combat && result == ReplayRecorder.Recorded.CAPACITY) capture.criticalLoss(Kind.COMBAT);
-      if (frame.death && !result.marked) capture.criticalLoss(Kind.DEATH);
+      if (combat && result == ReplayRecorder.Recorded.CAPACITY) capture.criticalLoss(COMBAT);
+      if (frame.death && !result.marked) capture.criticalLoss(DEATH);
       return result.marked;
     }
 
-    boolean confirm(long now, long death, Consumer<Boolean> acknowledgement) {
-      return queue(Kind.DEATH, () -> {
+    boolean confirm(long now, long death, Consumer<Boolean> ack) {
+      return queue(DEATH, () -> {
         boolean confirmed = false;
         try {
           confirmed = recorder.confirm(now, death);
-          if (!confirmed) capture.criticalLoss(Kind.DEATH);
+          if (!confirmed) capture.criticalLoss(DEATH);
         } finally {
-          if (acknowledgement != null) acknowledgement.accept(confirmed);
+          if (ack != null) ack.accept(confirmed);
         }
         if (confirmed && sharing()) recorder.requestRanking(this::rank);
         finish(now);
@@ -845,7 +841,7 @@ final class ReplayEngine implements AutoCloseable {
       if (clip.incompletePov) capture.povGap();
       synchronized (finalizationGate) {
         if (current() && !submit(new Recording(clip, now), finalizations)) {
-          capture.criticalLoss(Kind.DEATH);
+          capture.criticalLoss(DEATH);
           LOG.warn("Completed replay exceeded finalization queue capacity.");
         }
       }
@@ -865,7 +861,7 @@ final class ReplayEngine implements AutoCloseable {
         synchronized (finalizationGate) {
           if (!current()) return;
           if (row != null) {
-            if (row.delivery == Delivery.PRIVATE && sharing()) row.delivery = Delivery.SENDING;
+            if (row.delivery == PRIVATE && sharing()) row.delivery = SENDING;
             if (clip.localOnly() || ReplayCodec.eligibleForRelay(clip)) remember(row);
           }
         }
@@ -994,7 +990,7 @@ final class ReplayEngine implements AutoCloseable {
             if (clip == null) return;
           } else if (!sending || !ReplayCodec.eligibleForRelay(clip)) return;
           var key = choice != null ? choice.id : original == null ? UUID.randomUUID() : original.id;
-          var data = ReplayUpload.prepare(clip, mode, session, known, key);
+          var data = prepare(clip, mode, session, known, key);
           if (choice == null) {
             synchronized (finalizationGate) {
               if (!accepts(data)) return;
@@ -1005,7 +1001,7 @@ final class ReplayEngine implements AutoCloseable {
           started = true;
         } catch (IOException e) {
           LOG.debug("Could not prepare replay for sharing", e);
-          if (current()) complete(ReplayUpload.Action.FAILED);
+          if (current()) complete(Action.FAILED);
         } finally {
           if (!started && choice != null) release();
         }
@@ -1015,17 +1011,17 @@ final class ReplayEngine implements AutoCloseable {
         packet = data;
         if (!valid()) return;
         packet.begin(clock.getAsLong());
-        if (original != null) delivery(original, null, Delivery.SENDING);
+        if (original != null) delivery(original, null, SENDING);
         poll();
       }
 
       private void poll() { if (valid()) advance(packet.next(relay.capabilities(), clock.getAsLong())); }
 
-      private void advance(ReplayUpload.Action action) {
+      private void advance(Action action) {
         if (!valid()) return;
         switch (action) {
-          case WAIT: schedule(this::poll, ReplayUpload.POLL_MS, TimeUnit.MILLISECONDS); break;
-          case RETRY_LATER: schedule(this::send, ReplayUpload.RETRY_MS, TimeUnit.MILLISECONDS); break;
+          case WAIT: schedule(this::poll, POLL_MS, MILLISECONDS); break;
+          case RETRY_LATER: schedule(this::send, RETRY_MS, MILLISECONDS); break;
           case SEND: send(); break;
           default: complete(action);
         }
@@ -1036,14 +1032,14 @@ final class ReplayEngine implements AutoCloseable {
           if (!valid() || original != null && original.expiresAt <= now()) return;
           published = packet.publish(relay, this);
         }
-        if (!published) advance(ReplayUpload.Action.FAILED);
+        if (!published) advance(Action.FAILED);
       }
 
       @Override public void accept(int status) {
         schedule(() -> {
           if (choice != null) {
             if (status == 204) {
-              complete(ReplayUpload.Action.SENT);
+              complete(Action.SENT);
               return;
             }
             synchronized (ReplayEngine.this) {
@@ -1055,16 +1051,16 @@ final class ReplayEngine implements AutoCloseable {
             }
           }
           if (valid()) advance(packet.response(status));
-        }, 0, TimeUnit.MILLISECONDS);
+        }, 0, MILLISECONDS);
       }
 
-      private void complete(ReplayUpload.Action action) {
+      private void complete(Action action) {
         if (choice == null ? original == null : activeShare != this) return;
-        if (original != null && action != ReplayUpload.Action.FAILED) original.upload = null;
+        if (original != null && action != Action.FAILED) original.upload = null;
         try {
           Death row = choice == null ? original : choice.live(recent, now(), approved);
-          boolean sent = action == ReplayUpload.Action.SENT;
-          delivery(row, choice, sent ? Delivery.SENT : Delivery.FAILED);
+          boolean sent = action == Action.SENT;
+          delivery(row, choice, sent ? SENT : FAILED);
           if (sent && row != null && (choice == null || owner == ownerVersion)) {
             row.upload = null;
             row.shared = packet.sharedView(row);
@@ -1089,13 +1085,13 @@ final class ReplayEngine implements AutoCloseable {
         Entry saved = choice != null ? store.updateOwnDelivery(choice, state) : store.updateDelivery(row);
         if (saved != null) {
           listener.ownDeathSaved(saved);
-          if (state == Delivery.FAILED) listener.notice(UPLOAD_FAILED);
+          if (state == FAILED) listener.notice(UPLOAD_FAILED);
         } else if (choice == null) listener.historyChanged();
       } catch (IOException | UncheckedIOException e) {
         if (choice == null) listener.historyChanged();
         LOG.debug("Could not persist replay upload status", e);
         listener.notice(choice == null ? "HC Kill Cam could not update the upload status on this device."
-            : state == Delivery.SENT ? "Shared, but the saved replay status could not be updated."
+            : state == SENT ? "Shared, but the saved replay status could not be updated."
             : "Upload failed. Your saved replay is still local.");
       }
     }
@@ -1106,9 +1102,9 @@ final class ReplayEngine implements AutoCloseable {
   private boolean currentOwner(Entry entry) {
     if (!entry.shareable() || closed || epoch.store == null || epoch.relay == null
         || epoch.session != active.session || clientRevision <= 0
-        || !RecentDeaths.playerKey(entry.ownerName).equals(localPlayerName)) return false;
+        || !playerKey(entry.ownerName).equals(localPlayerName)) return false;
     Death live = recent.get(entry.id, now());
-    return live == null || live.delivery == Delivery.PRIVATE || live.delivery == Delivery.FAILED;
+    return live == null || live.delivery == PRIVATE || live.delivery == FAILED;
   }
 
   synchronized Epoch.Transmission offerShare(Entry entry) {
@@ -1119,7 +1115,7 @@ final class ReplayEngine implements AutoCloseable {
       "HC Kill Cam upload failed. Your replay is saved locally. Open Death replays and select Try again.";
 
   boolean canRetry(Death entry) {
-    return entry.delivery == Delivery.FAILED && entry.expiresAt > now() && epoch.accepts(entry.upload);
+    return entry.delivery == FAILED && entry.expiresAt > now() && epoch.accepts(entry.upload);
   }
 
   void retry(UUID id) {
@@ -1155,7 +1151,7 @@ final class ReplayEngine implements AutoCloseable {
       var id = event.archiveId > 0 ? new UUID(0, event.archiveId) : UUID.randomUUID();
       if (inbox.removed(id)) return;
       var entry = packet.entry(id, clip, event.receivedAt, deadline, false);
-      if (entry.kind == ReplayDetails.HCW) {
+      if (entry.kind == HCW) {
         cacheIncoming(entry);
         if (!active.current()) return;
         if (regularWorld || !entry.pk) remember(entry);
@@ -1190,9 +1186,9 @@ final class ReplayEngine implements AutoCloseable {
 
     var run = active;
     if (!run.current()) return;
-    boolean regularHcw = observed == null && entry.kind == ReplayDetails.HCW;
+    boolean regularHcw = observed == null && entry.kind == HCW;
     long automatic = autoVersion;
-    DeathBroadcast.Death recorded = observed != null && entry.filterTotal <= 0 ? observed
+    var recorded = observed != null && entry.filterTotal <= 0 ? observed
         : new DeathBroadcast.Death(observed == null ? entry.displayName : observed.player,
             observed == null ? null : observed.killer, Integer.toString(entry.filterTotal));
     listener.acceptsDeath(recorded).thenAccept(pass -> {
@@ -1296,7 +1292,7 @@ final class ReplayEngine implements AutoCloseable {
       end();
     } finally {
       long delay = pacer.delay(start, System.nanoTime(), playback != null && playback.playing);
-      nextPump = schedule(this::pump, delay, TimeUnit.NANOSECONDS);
+      nextPump = schedule(this::pump, delay, NANOSECONDS);
     }
   }
 

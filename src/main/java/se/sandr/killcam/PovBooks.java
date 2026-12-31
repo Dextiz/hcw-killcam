@@ -34,8 +34,7 @@ final class PovBooks {
     long buttons = prayer ? highlights(icons) : 0;
     BufferedImage glow = prayer ? art.get(GLOW) : null;
     for (int i = 0; i < icons.length; i += 6) {
-      int sprite = icons[i], px = icons[i + 1], py = icons[i + 2], w = icons[i + 3],
-          h = icons[i + 4], button = icons[i + 5];
+      int sprite = icons[i], px = icons[i+1], py = icons[i+2], w = icons[i+3], h = icons[i+4], button = icons[i+5];
       if (w <= 0 || h <= 0 || w > 80 || h > 80) continue;
       int cx = px + w / 2, cy = py + h / 2;
       if (prayer && (buttons == 0 || glow == null)) {
@@ -70,10 +69,8 @@ final class PovBooks {
   private static final Pattern TAG = Pattern.compile("<[^<>]{1,40}>");
 
   static boolean tooltip(int id) {
-    return id == Prayerbook.TOOLTIP
-        || id == Prayerbook.INFO
-        || id == MagicSpellbook.TOOLTIP
-        || id == MagicSpellbook.INFOLAYER;
+    return id == Prayerbook.TOOLTIP || id == Prayerbook.INFO
+        || id == MagicSpellbook.TOOLTIP || id == MagicSpellbook.INFOLAYER;
   }
 
   static final class Capture {
@@ -85,15 +82,10 @@ final class PovBooks {
         for (int i = count - 6; i >= 0; i -= 6) {
           if (!inside(mx, my, icons, i + 1) || PovLabels.name(tab, icons[i + 5], icons[i]) == null) continue;
           boolean prayer = tab == PRAYERBOOK;
-          Widget w =
-              c.getWidget(
-                  prayer ? Prayerbook.TOOLTIP : MagicSpellbook.TOOLTIP);
-          if (!visible(w))
-            w =
-                c.getWidget(
-                    prayer ? Prayerbook.INFO : MagicSpellbook.INFOLAYER);
+          var w = c.getWidget(prayer ? Prayerbook.TOOLTIP : MagicSpellbook.TOOLTIP);
+          if (!visible(w)) w = c.getWidget(prayer ? Prayerbook.INFO : MagicSpellbook.INFOLAYER);
           if (!visible(w)) break;
-          Rectangle rect = w.getBounds();
+          var rect = w.getBounds();
           if (rect == null) break;
           group = tab;
           amounts = ids = visited = 0;
@@ -146,18 +138,21 @@ final class PovBooks {
         if (amounts < 5 && quantity.matches() && group == MAGIC_SPELLBOOK) {
           String value = quantity.group(1).replace(",", "");
           if (value.length() > 9) return;
-          Rectangle r = w.getBounds();
-          countX[amounts] = r.x + r.width / 2;
+          countX[amounts] = centerX(w);
           tip[9 + 3 * amounts] = Integer.parseInt(value);
           tip[10 + 3 * amounts++] = Integer.parseInt(quantity.group(2));
         }
       } else if (kind == 5 && ids < 5) {
         int id = w.getItemId();
         if (id <= 0 || !PovLabels.rune(id)) return;
-        Rectangle r = w.getBounds();
-        runeX[ids] = r.x + r.width / 2;
+        runeX[ids] = centerX(w);
         runeId[ids++] = id;
       }
+    }
+
+    private int centerX(Widget w) {
+      var b = w.getBounds();
+      return b.x + b.width / 2;
     }
 
     private void children(Widget[] children, int depth) {
@@ -223,14 +218,9 @@ final class PovBooks {
         int bit = PovLabels.prayer(tip[2]);
         boolean active = active(highlights(frame.at(ICONS)), tip[1], bit, vital);
         boolean disabled = bit >= 0 && PovLabels.OFF[bit] == tip[2];
-        if (active || disabled || vital.length == 16) {
-          centerText(
-              g,
-              active ? "Active" : disabled ? "Unavailable" : "Inactive",
-              cx,
-              31,
+        if (active || disabled || vital.length == 16)
+          centerText(g, active ? "Active" : disabled ? "Unavailable" : "Inactive", cx, 31,
               active ? Color.GREEN : Color.WHITE);
-        }
       } else {
         int slots = (tip.length - 8) / 3;
         g.setFont(SMALL);

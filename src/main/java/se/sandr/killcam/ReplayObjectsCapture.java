@@ -8,12 +8,9 @@ import static se.sandr.killcam.ReplayGround.SIDE;
 import java.util.*;
 import lombok.RequiredArgsConstructor;
 import net.runelite.api.*;
-import net.runelite.api.coords.LocalPoint;
-import net.runelite.api.coords.WorldPoint;
+import net.runelite.api.coords.*;
 
-@RequiredArgsConstructor
 class ReplayObjectsCapture extends CaptureTiles {
-  private final boolean trackFloor;
   List<Floor> floor;
   int originX, originY;
 
@@ -41,33 +38,25 @@ class ReplayObjectsCapture extends CaptureTiles {
   }
 
   void changed(TileObject object) {
-    if (trackFloor && dangerFloor(object.getId())) {
+    if (dangerFloor(object.getId())) {
       floor = null;
       return;
     }
     if (center == null || rescan) return;
-    WorldPoint where = object.getWorldLocation();
-    if (where == null) {
-      rescan = true;
-      return;
-    }
+    var where = object.getWorldLocation();
+    if (where == null) { rescan = true; return; }
     if (where.getPlane() != center.getPlane()) return;
-    int dx = where.getX() - center.getX(), dy = where.getY() - center.getY();
+    int x = where.getX(), y = where.getY();
     if (object instanceof GameObject) {
       var origin = ((GameObject) object).getSceneMinLocation();
-      if (origin == null) {
-        rescan = true;
-        return;
-      }
-      dx = baseX + origin.getX() - center.getX();
-      dy = baseY + origin.getY() - center.getY();
+      if (origin == null) { rescan = true; return; }
+      x = baseX + origin.getX();
+      y = baseY + origin.getY();
     }
-    mark(dx + RADIUS, dy + RADIUS, SIDE);
+    mark(x - center.getX() + RADIUS, y - center.getY() + RADIUS, SIDE);
   }
 
-  private static int index(int dx, int dy) {
-    return (dx + RADIUS) * SIDE + dy + RADIUS;
-  }
+  private static int index(int dx, int dy) { return (dx + RADIUS) * SIDE + dy + RADIUS; }
 
   List<Prop> sample(Client client, WorldView view, LocalPoint position, int plane, WorldPoint world) {
     if (enter(view, plane)) {
@@ -77,16 +66,16 @@ class ReplayObjectsCapture extends CaptureTiles {
     if (rescan || dirty() || !world.equals(center)) {
       refresh(client, view, position, plane, world);
       indexParts();
-    } else if (trackFloor && floor == null) scan(view, position, plane, true, true);
-    int before = tracked.size();
+    } else if (floor == null) scan(view, position, plane, true, true);
+    boolean added = false;
     for (int i = visible; i < survey.size(); i++) {
       Part part = survey.get(i);
       Renderable model = part.renderable();
       if (model == null || model.getClass() == part.staticType) continue;
-      if (model instanceof DynamicObject) tracked.add(part.key);
+      if (model instanceof DynamicObject) added |= tracked.add(part.key);
       else part.staticType = model.getClass();
     }
-    if (before != tracked.size()) indexParts();
+    if (added) indexParts();
 
     Prop[] changed = visible == currentProps.size() ? null : new Prop[visible];
     for (int i = 0; i < visible; i++) {
@@ -116,8 +105,8 @@ class ReplayObjectsCapture extends CaptureTiles {
         .thenComparingInt(part -> part.key.tile()).thenComparingInt(part -> part.object == null ? 1 : 0));
     int count = 0, missing = 0;
     for (int start = 0; start < survey.size();) {
-      int end = start + 1;
-      while (end < survey.size() && survey.get(start).key.tile() == survey.get(end).key.tile()) end++;
+      int tile = survey.get(start).key.tile(), end = start + 1;
+      while (end < survey.size() && tile == survey.get(end).key.tile()) end++;
       boolean fits = count + Math.min(end - start, MAX_PROPS) <= MAX_PROPS;
       for (int i = start; i < end; i++) {
         Part part = survey.get(i);
@@ -144,7 +133,7 @@ class ReplayObjectsCapture extends CaptureTiles {
         markEntering(world.getX() - center.getX(), world.getY() - center.getY());
       }
     }
-    var fresh = scan(view, position, plane, partial, trackFloor && (floor == null || moved));
+    var fresh = scan(view, position, plane, partial, floor == null || moved);
     boolean compare = center != null && (!partial || !moved);
     if (compare) nearby.keySet().removeIf(key -> {
       if (partial && !changedTiles.get(index(key.x - world.getX(), key.y - world.getY()))) return false;
@@ -190,8 +179,8 @@ class ReplayObjectsCapture extends CaptureTiles {
   // Moving may expose an unannounced hazard anywhere. Only changed or entering
   // tiles need wall and decoration lookups during the same traversal.
   Map<PropKey, Part> scan(WorldView view, LocalPoint point, int plane, boolean partial, boolean hazards) {
-    Map<PropKey, Part> props = new LinkedHashMap<>();
-    Map<Integer, Floor> tiles = hazards ? new LinkedHashMap<>() : null;
+    var props = new LinkedHashMap<PropKey, Part>();
+    var tiles = hazards ? new LinkedHashMap<Integer, Floor>() : null;
     int sx = point.getSceneX(), sy = point.getSceneY();
     visit(level(view, plane), sx - RADIUS, sy - RADIUS, sx + RADIUS, sy + RADIUS,
         SIDE, partial && !hazards ? changedTiles : null, (x, y, tile) -> {
@@ -199,17 +188,16 @@ class ReplayObjectsCapture extends CaptureTiles {
           boolean readProps = !partial || changedTiles.get(index(x - sx, y - sy));
           int wx = baseX + x, wy = baseY + y;
           if (readProps) {
-            WallObject wall = tile.getWallObject();
+            var wall = tile.getWallObject();
             if (wall != null) put(props, null, wx, wy, wall, wall.getConfig(), wall.getRenderable2() != null);
-            DecorativeObject decoration = tile.getDecorativeObject();
-            if (decoration != null)
-              put(props, null, wx, wy, decoration, decoration.getConfig(), decoration.getRenderable2() != null);
+            var decor = tile.getDecorativeObject();
+            if (decor != null) put(props, null, wx, wy, decor, decor.getConfig(), decor.getRenderable2() != null);
           }
-          GroundObject ground = tile.getGroundObject();
+          var ground = tile.getGroundObject();
           if (ground != null) put(readProps ? props : null, tiles, wx, wy, ground, ground.getConfig(), false);
-          GameObject[] objects = tile.getGameObjects();
+          var objects = tile.getGameObjects();
           if (objects == null) return;
-          for (GameObject object : objects) {
+          for (var object : objects) {
             if (object == null) continue;
             var origin = readProps ? object.getSceneMinLocation() : null;
             boolean rooted = origin != null && origin.getX() == x && origin.getY() == y;
@@ -235,7 +223,7 @@ class ReplayObjectsCapture extends CaptureTiles {
       if (p != null) floor.put(p.getX() << 14 | p.getY(), new Floor(p.getX(), p.getY(), id, type, yaw));
     }
     if (result == null || gauntletFloor(id) || type >= 12 && type <= 17) return;
-    PropKey key = new PropKey(x, y, id, type);
+    var key = new PropKey(x, y, id, type);
     if (type == 11) yaw += 256;
     Part first = new Part(key, object, 0, yaw);
     if (twoParts) first.second = new Part(key, object, 1, (yaw + 512) & 2047);
@@ -260,11 +248,11 @@ class ReplayObjectsCapture extends CaptureTiles {
       if (object instanceof GameObject) return ((GameObject) object).getRenderable();
       if (object instanceof GroundObject) return ((GroundObject) object).getRenderable();
       if (object instanceof WallObject) {
-        WallObject wall = (WallObject) object;
+        var wall = (WallObject) object;
         return part == 0 ? wall.getRenderable1() : wall.getRenderable2();
       }
-      DecorativeObject decoration = (DecorativeObject) object;
-      return part == 0 ? decoration.getRenderable() : decoration.getRenderable2();
+      var decor = (DecorativeObject) object;
+      return part == 0 ? decor.getRenderable() : decor.getRenderable2();
     }
 
     private Prop absent(Prop old) {
@@ -295,9 +283,9 @@ class ReplayObjectsCapture extends CaptureTiles {
       }
       int x = originX + position.getX(), y = originY + position.getY();
       if (object instanceof DecorativeObject) {
-        DecorativeObject decoration = (DecorativeObject) object;
-        x += part == 0 ? decoration.getXOffset() : decoration.getXOffset2();
-        y += part == 0 ? decoration.getYOffset() : decoration.getYOffset2();
+        var decor = (DecorativeObject) object;
+        x += part == 0 ? decor.getXOffset() : decor.getXOffset2();
+        y += part == 0 ? decor.getYOffset() : decor.getYOffset2();
       }
       int height = -object.getZ();
       if (old != null && old.model == id && old.x == x && old.y == y && old.height == height

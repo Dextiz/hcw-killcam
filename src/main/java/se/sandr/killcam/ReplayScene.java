@@ -1,12 +1,12 @@
 package se.sandr.killcam;
 
+import se.sandr.killcam.ReplayCrowd.*;
 import static java.lang.Math.*;
 import static se.sandr.killcam.PovPaint.*;
 import static se.sandr.killcam.PovProjectiles.*;
 import static se.sandr.killcam.ReplayRaster.*;
 import static se.sandr.killcam.SceneArt.*;
-import java.awt.Color;
-import java.awt.Graphics2D;
+import java.awt.*;
 import java.awt.image.BufferedImage;
 import java.util.*;
 import se.sandr.killcam.KillCamRuntime.ActorData;
@@ -23,9 +23,7 @@ final class ReplayScene {
     Pose next;
   }
 
-  static long opponent(KillCamRuntime.NpcData npc) {
-    return ((long) npc.index << 32) + npc.crowdKey;
-  }
+  static long opponent(KillCamRuntime.NpcData npc) { return ((long) npc.index << 32) + npc.crowdKey; }
 
   static final class World {
     private final Map<Object, ReplayClip.Track<Span>> motion = new HashMap<>();
@@ -437,7 +435,7 @@ final class ReplayScene {
     r.draw(art.get(effect(id, i)), art.models.get(effect(id, (i+1) % (frames.length-1))), u, x, y, z, yaw, 0);
   }
 
-  private void samples(ReplayClip recording, int at, Map<Integer, ReplayCrowd.Shot> selected) {
+  private void samples(ReplayClip recording, int at, Map<Integer, Shot> selected) {
     var tape = recording.pov;
     measured.clear();
     if (tape != null) for (int i = tape.index(PROJECTILE, at); i >= 0; i--) {
@@ -482,12 +480,11 @@ final class ReplayScene {
     for (var f : clip.frames) {
       var shot = f.state.shot;
       if (shot == null || clip.sceneAt(f.time) != scene) continue;
-      float x = x(f.state.actor), y = y(f.state.actor);
-      float u = shot.outgoing ? 0 : 1;
+      float x = x(f.state.actor), y = y(f.state.actor), u = shot.outgoing ? 0 : 1;
       flight(this, shot.id, time-f.time-shot.delay, shot.duration, x+shot.dx*u, y+shot.dy*u,
           x+shot.dx*(1-u), y+shot.dy*(1-u), shot.outgoing
-              ? f.state.npc == null ? ReplayCrowd.Shot.TILE : f.state.npc.crowdKey
-              : ReplayCrowd.Shot.LOCAL);
+              ? f.state.npc == null ? Shot.TILE : f.state.npc.crowdKey
+              : Shot.LOCAL);
     }
     for (var s : clip.crowd.shots) {
       int age = time - s.time - s.delay;
@@ -496,12 +493,12 @@ final class ReplayScene {
     }
     if (peer != null) for (var s : peer.missing)
       flight(peer.source, s.effect, peer.peerTime(clip, time)-s.time-s.delay, s.duration,
-          s.fromX+.5f, s.fromY+.5f, s.toX+.5f, s.toY+.5f, ReplayCrowd.Shot.LOCAL);
+          s.fromX+.5f, s.fromY+.5f, s.toX+.5f, s.toY+.5f, Shot.LOCAL);
   }
 
   private ActorData target(int key) {
     var state = clip.stateAt(time);
-    if (key == ReplayCrowd.Shot.LOCAL) return state.actor;
+    if (key == Shot.LOCAL) return state.actor;
     if (key < 0) return null;
     if (state.npc != null && state.npc.crowdKey == key) return state.npc.actor;
     int index = clip.crowd.frameAt(time);

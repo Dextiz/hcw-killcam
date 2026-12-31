@@ -10,6 +10,8 @@ import java.util.*;
 import java.util.function.ToIntFunction;
 import net.runelite.api.*;
 import net.runelite.api.gameval.InterfaceID;
+import static java.awt.Color.*;
+import static se.sandr.killcam.PovCapture.VERBS;
 
 final class PovOptions {
   private static final int CAST = PovCapture.verb("Cast");
@@ -18,7 +20,7 @@ final class PovOptions {
   private final Map<Integer, String> labels = new LinkedHashMap<>();
   private final Iterator<Map.Entry<Integer, String>> definitions;
   Map<Integer, String[]> spells;
-  private static final Color[] INK = {Color.WHITE, Color.WHITE, Color.YELLOW, ORANGE, Color.CYAN, Color.GREEN, Color.GREEN};
+  private static final Color[] INK = {WHITE, WHITE, YELLOW, ORANGE, CYAN, GREEN, GREEN};
 
   @lombok.RequiredArgsConstructor
   static final class Capture {
@@ -31,8 +33,7 @@ final class PovOptions {
       var entries = menu == null ? null : menu.getMenuEntries();
       if (entries != null && entries.length >= 2) {
         var top = entries[entries.length - 1];
-        int source = PovCapture.group(top);
-        int verb = source < 0 ? 0 : PovCapture.verb(top.getOption());
+        int source = PovCapture.group(top), verb = source < 0 ? 0 : PovCapture.verb(top.getOption());
         if (verb > 0 && top.getType() != MenuAction.CANCEL) {
           int[] hover = hoverFields;
           hover[0] = verb;
@@ -217,7 +218,7 @@ final class PovOptions {
 
   private int opponent(int[] m, int time) {
     int follows = 0;
-    for (int i = 5; i < m.length; i += 3) if ("Follow".equals(PovCapture.VERBS[m[i]])) follows++;
+    for (int i = 5; i < m.length; i += 3) if ("Follow".equals(VERBS[m[i]])) follows++;
     var crowd = card.clip.crowd;
     int index = crowd.frameAt(time), key = -1;
     if (follows == 1 && index >= 0)
@@ -240,26 +241,26 @@ final class PovOptions {
     var point = tape.at(POINTER, time);
     var p = tape.at(PANEL, time);
     int slot = point.length == 3 ? slot(p, point[0], point[1]) : -1;
-    int actor = slot < 0 && !card.clip.sharedNames.empty() ? opponent(m, time) : -1;
     var names = card.clip.sharedNames;
+    int actor = slot < 0 && !names.empty() ? opponent(m, time) : -1;
     menuFrame(g, x, y, w, height, rows == 16 && m[3] > height ? "Choose Option ..." : "Choose Option");
     var clip = g.getClip();
     g.clipRect(x + 2, y + 18, w - 4, height - 20);
-    int[] mp = m[3] >= height + 15 ? NONE : cursor;
+    boolean hover = m[3] < height + 15 && cursor.length == 3 && cursor[0] >= x && cursor[0] < x + w;
+    int combat = detail.length > 0 ? detail[0] : 0;
     for (int i = 0; i < rows; i++) {
       int v = m[5 + 3 * i], id = m[7 + 3 * i], base = y + 31 + 15 * i;
-      boolean over = mp.length == 3 && mp[0] >= x && mp[0] < x + w && mp[1] > base - 13 && mp[1] <= base + 2;
-      int n = 1 + i * 3, combat = detail.length > 0 ? detail[0] : 0;
-      int right = draw(g, x + 3, base, v, over, detail, n, combat, id, frame);
-      if (id > 0 || detail.length > 0 && detail[n] != EMPTY || "Cancel".equals(PovCapture.VERBS[v])) continue;
+      boolean over = hover && cursor[1] > base - 13 && cursor[1] <= base + 2;
+      int n = 1 + i * 3, right = draw(g, x + 3, base, v, over, detail, n, combat, id, frame);
+      if (id > 0 || detail.length > 0 && detail[n] != EMPTY || "Cancel".equals(VERBS[v])) continue;
       if (slot >= 0) {
         var data = tape.at(p[0] == InterfaceID.WORNITEMS ? GEAR : BAG, time);
         String item = slot < data.length ? card.itemNames.get(data[slot]) : null;
         if (item != null) text(g, " " + item, right, base, ORANGE);
       } else if (actor >= 0 && names.get(actor) != null) {
-        switch (PovCapture.VERBS[v]) {
+        switch (VERBS[v]) {
           case "Attack": case "Follow": case "Trade with": case "Walk here":
-            level(g, text(g, " " + names.get(actor), right, base, Color.WHITE), base, names.combat(actor), combat);
+            level(g, text(g, " " + names.get(actor), right, base, WHITE), base, names.combat(actor), combat);
         }
       }
     }
@@ -273,13 +274,13 @@ final class PovOptions {
     int x = 4 + (cam.length == 12 ? cam[6] : 0), y = 16 + (cam.length == 12 ? cam[7] : 0);
     g.setFont(BOLD);
     int right = draw(g, x, y, h[0], false, h, 3, h[2], 0, frame);
-    if (h[1] > 0) text(g, " / " + h[1] + " more options", right, y, Color.WHITE);
+    if (h[1] > 0) text(g, " / " + h[1] + " more options", right, y, WHITE);
   }
 
   int draw(Graphics2D g, int x, int y, int verb, boolean highlight, int[] v,
       int start, int combat, int fallback, Sample frame) {
-    if (verb <= 0 || verb >= PovCapture.VERBS.length) return x;
-    x = text(g, PovCapture.VERBS[verb], x, y, highlight ? Color.YELLOW : Color.WHITE);
+    if (verb <= 0 || verb >= VERBS.length) return x;
+    x = text(g, VERBS[verb], x, y, highlight ? YELLOW : WHITE);
     int kind = fallback > 0 ? ITEM : EMPTY, id = fallback, level = 0;
     if (v.length >= start + 3 && v[start] != EMPTY) {
       kind = v[start];
@@ -298,18 +299,18 @@ final class PovOptions {
       var vital = frame.at(VITAL);
       String spell = vital.length == 16 ? PovLabels.name(InterfaceID.MAGIC_SPELLBOOK, vital[11], 0) : null;
       if (spell != null) {
-        x = text(g, " " + spell, x, y, Color.GREEN);
-        x = text(g, " ->", x, y, Color.WHITE);
+        x = text(g, " " + spell, x, y, GREEN);
+        x = text(g, " ->", x, y, WHITE);
       }
     }
-    Color ink = kind >= 0 && kind < INK.length ? INK[kind] : Color.WHITE;
+    Color ink = kind >= 0 && kind < INK.length ? INK[kind] : WHITE;
     x = text(g, " " + name, x, y, ink);
     return level(g, x, y, level, combat);
   }
 
   private int level(Graphics2D g, int x, int y, int level, int combat) {
     if (level > 0)
-      x = text(g, "  (level-" + level + ")", x, y, level == combat ? Color.YELLOW : level > combat ? Color.RED : Color.GREEN);
+      x = text(g, "  (level-" + level + ")", x, y, level == combat ? YELLOW : level > combat ? RED : GREEN);
     return x;
   }
 }
