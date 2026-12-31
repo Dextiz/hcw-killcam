@@ -8,6 +8,14 @@ Watch the last **10 seconds before** a Hardcore death and up to **4 seconds afte
 
 [Plugin Hub](https://runelite.net/plugin-hub/show/hcw-killcam) · [Boss replays](#boss-replays) · [Controls](#watching-replays) · [How it works](#how-it-works) · [Sharing and privacy](#sharing-and-privacy)
 
+## What's new in 2.0.1
+
+- Replays loop by default unless another replay is queued. Turn off **Extra → Loop replays** to play each clip once.
+- Hide replay links in chat and choose which view opens first.
+- Switch between PK Cam and Death Cam in 3D when both players share an HCW fight.
+- See more accurate projectiles, hitsplats and boss effects.
+- Find ordinary deaths on regular worlds in Local Deaths. These stay on your device.
+
 [![Split Screen shows Ash Scout on 1 HP and Birch Guard on 0 HP at the same instant.](docs/media/2.0/split-screen.png)](docs/media/2.0/entrana.mp4?raw=true)
 
 **[Watch the Entrana duel · 29 seconds](docs/media/2.0/entrana.mp4?raw=true)** · A simulated Dharok fight. The two cameras share the same clock. The video is silent.
@@ -117,6 +125,8 @@ On Windows use `gradlew.bat clean build offlineJar`. Under `build/libs`, `hcw-ki
 [License](LICENSE) · [Third-party notices](src/main/resources/META-INF/THIRD-PARTY-NOTICES.txt)
 
 ## Credits
+
+*Created using intellectual property belonging to Jagex Limited under the terms of [Jagex's Fan Content Policy](https://legal.jagex.com/docs/policies/fan-content-policy). This content isn't endorsed by or affiliated with Jagex.*
 
 - Thanks to the [Hardcore Death Cannon](https://github.com/Bitter-Coast/hardcore-death-cannon) team for inspiring the connection to Hardcore Worlds death broadcasts.
 - [Tick Replay Logger](https://github.com/rstubbs94/tick-replay-logger) inspired logging game events tick by tick for compact replays.

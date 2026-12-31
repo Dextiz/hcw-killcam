@@ -1,161 +1,158 @@
 package se.sandr.killcam;
 
 import static se.sandr.killcam.PovTrack.*;
-import static se.sandr.killcam.ReplayCodec.check;
+import static se.sandr.killcam.ReplayCodec.*;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.*;
 
-@lombok.RequiredArgsConstructor(access = lombok.AccessLevel.PRIVATE)
-final class RealViewPacket {
-  static final String HEADER = "HCW-Real-View", SCENE_HEADER = "HCW-Scene", INDEX_HEADER = "HCW-Scene-Index";
-  static final int PREFIX = 16;
-  private static final int MAGIC = 0x48435232, SCENE_MAGIC = 0x48435233, SCENE_PREFIX = 24;
-  static final int MAX_PACKET = SCENE_PREFIX + ReplayCodec.LOCAL_LIMIT + MAX_FILE + SavedInstances.LIMIT;
-  final byte[] base, companion, scene;
-  private final ReplayClip expanded;
+@lombok.RequiredArgsConstructor(access=lombok.AccessLevel.PRIVATE)
+final class RealViewPacket{
+ static final String HEADER="HCW-Real-View",SCENE_HEADER="HCW-Scene",INDEX_HEADER="HCW-Scene-Index";
+ static final int PREFIX=16;
+ private static final int MAGIC=0x48435232,SCENE_MAGIC=0x48435233,SCENE_PREFIX=24;
+ static final int MAX_PACKET=SCENE_PREFIX+LOCAL_LIMIT+MAX_FILE+SavedInstances.LIMIT;
+ final byte[] base,companion,scene;
+ private final ReplayClip expanded;
 
-  private RealViewPacket(byte[] base, byte[] companion) { this(base, companion, null, null); }
+ private RealViewPacket(byte[] base,byte[] companion){ this(base,companion,null,null); }
 
-  static byte[] encodeScene(ReplayClip source, Map<String, Integer> slots, boolean extended) throws IOException {
-    byte[] base = source.project(slots, extended ? ReplayClip.Format.FULL : ReplayClip.Format.SCENE);
-    var scene = SavedInstances.encodeShared(source, base);
-    byte[] view = publicView(base, source.pov, MAX_FILE);
-    return extended || scene != null || base.length + (view == null ? 0 : PREFIX + view.length) > ReplayCodec.LIMIT
-        ? packet(base, view, scene, true) : null;
-  }
+ static byte[] encodeScene(ReplayClip source,Map<String,Integer>slots,boolean extended) throws IOException{
+   byte[] base=source.project(slots,extended ? ReplayClip.Format.FULL : ReplayClip.Format.SCENE);
+   var scene=SavedInstances.encodeShared(source,base);
+   byte[] view=publicView(base,source.pov,MAX_FILE);
+   return extended || scene!=null || base.length+(view==null ? 0 : PREFIX+view.length)>LIMIT
+       ? packet(base,view,scene,true) : null;
+ }
 
-  static byte[] join(byte[] base, byte[] view) { return packet(base, view, null, false); }
+ static byte[] join(byte[] base,byte[] view){ return packet(base,view,null,false); }
 
-  private static byte[] packet(byte[] base, byte[] view, byte[] scene, boolean wide) {
-    int v = view == null ? 0 : view.length, s = scene == null ? 0 : scene.length;
-    if (!wide && view == null) return base;
-    var out = ByteBuffer.allocate((wide ? SCENE_PREFIX : PREFIX) + base.length + v + s);
-    out.putInt(wide ? SCENE_MAGIC : MAGIC).putInt(base.length);
-    if (wide) out.putInt(v);
-    out.putInt(crc(base)).putInt(v == 0 ? 0 : crc(view));
-    if (wide) out.putInt(s == 0 ? 0 : crc(scene));
-    out.put(base);
-    if (v != 0) out.put(view);
-    if (s != 0) out.put(scene);
-    return out.array();
-  }
+ private static byte[] packet(byte[] base,byte[] view,byte[] scene,boolean wide){
+   if(!wide && view==null) return base;
+   if(view==null) view=EMPTY;
+   if(scene==null) scene=EMPTY;
+   var out=ByteBuffer.allocate((wide ? SCENE_PREFIX : PREFIX)+base.length+view.length+scene.length);
+   out.putInt(wide ? SCENE_MAGIC : MAGIC).putInt(base.length);
+   if(wide) out.putInt(view.length);
+   out.putInt(crc(base)).putInt(crc(view));
+   if(wide) out.putInt(crc(scene));
+   return out.put(base).put(view).put(scene).array();
+ }
 
-  static boolean expanded(byte[] bytes) {
-    return bytes != null && bytes.length >= 4 && ByteBuffer.wrap(bytes).getInt() == SCENE_MAGIC;
-  }
+ private static int tag(byte[] wire){
+   return wire==null || wire.length<4 ? 0 : ByteBuffer.wrap(wire).getInt();
+ }
 
-  static boolean hasCamera(byte[] wire) {
-    if (wire.length < PREFIX) return false;
-    var in = ByteBuffer.wrap(wire);
-    return in.getInt(0) == MAGIC || in.getInt(0) == SCENE_MAGIC && wire.length >= SCENE_PREFIX && in.getInt(8) > 0;
-  }
+ static boolean expanded(byte[] bytes){ return tag(bytes)==SCENE_MAGIC; }
 
-  private static byte[] part(ByteBuffer in, int n, int checksum, boolean strict) throws IOException {
-    if (n == 0 && checksum == 0) return null;
-    var bytes = new byte[n];
-    in.get(bytes);
-    if (crc(bytes) != checksum) {
-      check(!strict, "Damaged replay component");
-      return null;
-    }
-    return bytes;
-  }
+ static boolean hasCamera(byte[] wire){
+   if(wire.length<PREFIX) return false;
+   var in=ByteBuffer.wrap(wire);
+   return in.getInt(0)==MAGIC || in.getInt(0)==SCENE_MAGIC && wire.length>=SCENE_PREFIX && in.getInt(8)>0;
+ }
 
-  private static RealViewPacket unpack(byte[] packet, boolean incoming) throws IOException {
-    boolean extended = expanded(packet), strict = extended && !incoming;
-    check(packet != null && packet.length >= 2 && packet.length <= (extended ? MAX_PACKET : ReplayCodec.LIMIT),
-        "Bad replay length");
-    var in = ByteBuffer.wrap(packet);
-    if (!extended && (in.remaining() < 4 || in.getInt(0) != MAGIC)) return new RealViewPacket(packet, null);
-    check(in.remaining() >= (extended ? SCENE_PREFIX : PREFIX), "Incomplete replay header");
-    in.getInt();
-    int b = in.getInt(), v = extended ? in.getInt() : packet.length - PREFIX - b;
-    int bc = in.getInt(), vc = in.getInt(), sc = extended ? in.getInt() : 0;
-    check(b >= 2 && b <= ReplayCodec.LOCAL_LIMIT && v >= 0 && v <= MAX_FILE && b + v <= in.remaining()
-        && in.remaining() - b - v <= SavedInstances.LIMIT, "Invalid replay lengths");
-    byte[] base = part(in, b, bc, true);
-    if (!extended && incoming && !ReplayDetails.week(base)) return new RealViewPacket(base, null);
-    byte[] view = part(in, v, vc, strict);
-    if (!extended) return new RealViewPacket(base, camera(base, view, false));
-    check(ReplayDetails.week(base), "Scene needs a shared track");
-    return validated(base, view, part(in, in.remaining(), sc, strict), strict);
-  }
+ private static byte[] part(ByteBuffer in,int n,int checksum,boolean strict) throws IOException{
+   if(n==0 && checksum==0) return null;
+   var bytes=new byte[n];
+   in.get(bytes);
+   if(crc(bytes)!=checksum){
+     check(!strict,"Damaged replay component");
+     return null;
+   }
+   return bytes;
+ }
 
-  private static byte[] camera(byte[] base, byte[] view, boolean strict) throws IOException {
-    if (view == null) return null;
-    try {
-      requirePublic(view, base);
-      return view;
-    } catch (IOException | RuntimeException invalid) {
-      if (strict) throw new IOException("Invalid public camera", invalid);
-      return null;
-    }
-  }
+ private static RealViewPacket unpack(byte[] packet,boolean incoming) throws IOException{
+   int type=tag(packet);
+   boolean extended=type==SCENE_MAGIC,strict=extended && !incoming;
+   check(packet!=null && packet.length>=2 && packet.length<=(extended ? MAX_PACKET : LIMIT),
+       "Bad replay length");
+   if(!extended && type!=MAGIC) return new RealViewPacket(packet,null);
+   check(packet.length>=(extended ? SCENE_PREFIX : PREFIX),"Incomplete replay header");
+   var in=ByteBuffer.wrap(packet).position(4);
+   int b=in.getInt(),v=extended ? in.getInt() : packet.length-PREFIX-b;
+   int bc=in.getInt(),vc=in.getInt(),sc=extended ? in.getInt() : 0;
+   check(b>=2 && b<=LOCAL_LIMIT && v>=0 && v<=MAX_FILE && b+v<=in.remaining()
+       && in.remaining()-b-v<=SavedInstances.LIMIT,"Invalid replay lengths");
+   byte[] base=part(in,b,bc,true);
+   if(!extended && incoming && !ReplayDetails.week(base)) return new RealViewPacket(base,null);
+   byte[] view=part(in,v,vc,strict);
+   if(!extended) return new RealViewPacket(base,camera(base,view,false));
+   check(ReplayDetails.week(base),"Scene needs a shared track");
+   return validated(base,view,part(in,in.remaining(),sc,strict),strict);
+ }
 
-  static RealViewPacket saved(byte[] base, byte[] view, byte[] scene) throws IOException {
-    check(base.length >= 2 && (base.length <= ReplayCodec.LIMIT || ReplayDetails.week(base)),
-        "Invalid saved replay length");
-    return validated(base, view, scene, false);
-  }
+ private static byte[] camera(byte[] base,byte[] view,boolean strict) throws IOException{
+   if(view==null) return null;
+   try{
+     requirePublic(view,base);
+     return view;
+   } catch(IOException|RuntimeException invalid){
+     if(strict) throw new IOException("Invalid public camera",invalid);
+     return null;
+   }
+ }
 
-  private static RealViewPacket validated(byte[] base, byte[] view, byte[] scene, boolean strict) throws IOException {
-    ReplayClip clip = decodePublic(base);
-    if (!ReplayDetails.week(base)) return new RealViewPacket(base, null, null, clip);
-    if (scene != null && !SavedInstances.restoreShared(clip, base, scene)) {
-      check(!strict, "Invalid public scene");
-      scene = null;
-    }
-    view = camera(base, view, strict);
-    return new RealViewPacket(base, view, scene, clip);
-  }
+ static RealViewPacket saved(byte[] base,byte[] view,byte[] scene) throws IOException{
+   check(base.length>=2 &&(base.length<=LIMIT || ReplayDetails.week(base)),
+       "Invalid saved replay length");
+   return validated(base,view,scene,false);
+ }
 
-  ReplayClip publicClip() throws IOException { return expanded != null ? expanded : decodePublic(base); }
+ private static RealViewPacket validated(byte[] base,byte[] view,byte[] scene,boolean strict) throws IOException{
+   ReplayClip clip=decodePublic(base);
+   if(!ReplayDetails.week(base)) return new RealViewPacket(base,null,null,clip);
+   if(scene!=null && !SavedInstances.restoreShared(clip,base,scene)){
+     check(!strict,"Invalid public scene");
+     scene=null;
+   }
+   return new RealViewPacket(base,camera(base,view,strict),scene,clip);
+ }
 
-  private static ReplayClip decodePublic(byte[] base) throws IOException {
-    var clip = ReplayCodec.decode(base);
-    check(ReplayCodec.validRelayPayload(clip), "Invalid public replay payload");
-    return clip;
-  }
+ ReplayClip publicClip() throws IOException{ return expanded!=null ? expanded : decodePublic(base); }
 
-  static byte[] encode(byte[] base, PovTrack recording, int budget) {
-    int room = Math.min(ReplayCodec.LIMIT, budget) - PREFIX - base.length;
-    return join(base, publicView(base, recording, room));
-  }
+ private static ReplayClip decodePublic(byte[] base) throws IOException{
+   var clip=decode(base);
+   check(validRelayPayload(clip),"Invalid public replay payload");
+   return clip;
+ }
 
-  private static byte[] publicView(byte[] base, PovTrack recording, int room) {
-    if (room <= 0 || recording == null || !recording.hasCamera()) return null;
-    try {
-      return camera(base, forDisplay(recording).encodeWithin(base, room), false);
-    } catch (IOException | RuntimeException unavailable) {
-      return null;
-    }
-  }
+ static byte[] encode(byte[] base,PovTrack recording,int budget){
+   int room=Math.min(LIMIT,budget)-PREFIX-base.length;
+   return join(base,publicView(base,recording,room));
+ }
 
-  static PovTrack forDisplay(PovTrack source) {
-    var out = new PovTrack();
-    for (int channel = 0; channel < COUNT; channel++) {
-      if (!shareable(channel)) continue;
-      int[] previous = null;
-      var display = out.reserve(channel, source.total(channel));
-      for (Row row : source.rows(channel)) {
-        var values = PovSchema.visible(channel, row.v);
-        if (channel != POINTER && !event(channel) && Arrays.equals(previous, values)) continue;
-        display.add(values == row.v ? row : new Row(row.t, values));
-        previous = values;
-      }
-    }
-    return out;
-  }
+ private static byte[] publicView(byte[] base,PovTrack recording,int room){
+   if(room<=0 || recording==null || !recording.hasCamera()) return null;
+   try{
+     return camera(base,forDisplay(recording).encodeWithin(base,room),false);
+   } catch(IOException|RuntimeException unavailable){
+     return null;
+   }
+ }
 
-  static RealViewPacket read(byte[] packet) throws IOException { return unpack(packet, false); }
+ static PovTrack forDisplay(PovTrack source){
+   var out=new PovTrack();
+   for(int channel=0; channel<COUNT; channel++){
+     if(!shareable(channel)) continue;
+     int[] previous=null;
+     var display=out.reserve(channel,source.total(channel));
+     for(Row row : source.rows(channel)){
+       var values=PovSchema.visible(channel,row.v);
+       if(channel!=POINTER && !event(channel) && Arrays.equals(previous,values)) continue;
+       display.add(values==row.v ? row : new Row(row.t,values));
+       previous=values;
+     }
+   }
+   return out;
+ }
 
-  static RealViewPacket received(byte[] bytes) throws IOException { return unpack(bytes, true); }
+ static RealViewPacket read(byte[] packet) throws IOException{ return unpack(packet,false); }
 
-  RecentDeaths.Death entry(UUID id, ReplayClip clip, long at, long expires, boolean visible) {
-    clip.fromRelay = true;
-    var death = new RecentDeaths.Death(id, clip, base, at, expires, visible);
-    death.attach(this);
-    return death;
-  }
+ static RealViewPacket received(byte[] bytes) throws IOException{ return unpack(bytes,true); }
+
+ RecentDeaths.Death entry(UUID id,ReplayClip clip,long at,long expires,boolean visible){
+   clip.fromRelay=true;
+   return new RecentDeaths.Death(id,clip,this,at,expires,visible);
+ }
 }

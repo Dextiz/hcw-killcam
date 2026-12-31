@@ -25,125 +25,91 @@
 package se.sandr.killcam.cache.io;
 
 import java.nio.ByteBuffer;
-import java.nio.charset.Charset;
 
-public final class InputStream {
-  private static final Charset CP1252 = Charset.forName("windows-1252");
+public final class InputStream{
+ private final ByteBuffer buffer;
 
-  private final ByteBuffer buffer;
+ public InputStream(byte[] buffer){
+   this.buffer=ByteBuffer.wrap(buffer);
+ }
 
-  public InputStream(byte[] buffer) {
-    this.buffer = ByteBuffer.wrap(buffer);
-  }
+ public void skip(int length){ buffer.position(buffer.position()+length); }
 
-  public void skip(int length) {
-    buffer.position(buffer.position() + length);
-  }
+ public byte readByte(){ return buffer.get(); }
 
-  public byte readByte() {
-    return buffer.get();
-  }
+ public int u8(){ return readByte()&255; }
 
-  public int u8() {
-    return buffer.get() & 255;
-  }
+ public int u16(){ return readShort()&65535; }
 
-  public int u16() {
-    return buffer.getShort() & 0xFFFF;
-  }
+ public short readShort(){ return buffer.getShort(); }
 
-  public short readShort() {
-    return buffer.getShort();
-  }
+ public void readPairs(short[] find,short[] replace){
+   for(int i=0; i<find.length; i++){
+     find[i]=readShort();
+     replace[i]=readShort();
+   }
+ }
 
-  public void readPairs(short[] find, short[] replace) {
-    for (int i = 0; i < find.length; i++) {
-      find[i] = readShort();
-      replace[i] = readShort();
-    }
-  }
+ public int u24(){ return u8()<<16|u16(); }
 
-  public int u24() {
-    return u8() << 16 | u16();
-  }
+ public int readInt(){ return buffer.getInt(); }
 
-  public int readInt() {
-    return buffer.getInt();
-  }
+ private byte peek(){ return buffer.get(buffer.position()); }
 
-  public byte peek() {
-    return buffer.get(buffer.position());
-  }
+ public int bigSmart(){
+   if(peek()<0) return readInt()&Integer.MAX_VALUE;
+   int value=u16();
+   return value==32767 ? -1 : value;
+ }
 
-  public int readBigSmart2() {
-    if (peek() < 0) {
-      return readInt() & Integer.MAX_VALUE;
-    }
-    int value = u16();
-    return value == 32767 ? -1 : value;
-  }
+ public int modelId(boolean wide){ return wide ? readInt() : u16(); }
 
-  public int modelId(boolean wide) {
-    return wide ? readInt() : u16();
-  }
+ public int[] modelIds(int count,boolean wide,int[] types){
+   int[] models=new int[count];
+   for(int i=0; i<count; i++){
+     models[i]=modelId(wide);
+     if(types!=null) types[i]=u8();
+   }
+   return models;
+ }
 
-  public int[] modelIds(int count, boolean wide, int[] types) {
-    int[] models = new int[count];
-    for (int i = 0; i < count; i++) {
-      models[i] = modelId(wide);
-      if (types != null) types[i] = u8();
-    }
-    return models;
-  }
+ public int smart(){ return peek()>=0 ? u8() : u16()-32768; }
 
-  public int readUnsignedShortSmart() {
-    return peek() >= 0 ? u8() : u16() - 0x8000;
-  }
+ public int extendedSmart(){
+   int total=0,part;
+   while((part=smart())==32767) total+=part;
+   return total+part;
+ }
 
-  public int readUnsignedIntSmartShortCompat() {
-    int total = 0, part;
-    do {
-      part = readUnsignedShortSmart();
-      total += part;
-    } while (part == 32767);
-    return total;
-  }
+ public void skipString(){ while(buffer.get()!=0){} }
 
-  public void skipString() {
-    while (buffer.get() != 0) {
-    }
-  }
+ public boolean emptyString2(){
+   if(readByte()!=0) throw new IllegalStateException("Invalid jstr2");
+   int start=buffer.position();
+   skipString();
+   return buffer.position()==start+1;
+ }
 
-  public String readString2() {
-    if (readByte() != 0) throw new IllegalStateException("Invalid jstr2");
-    int start = buffer.position();
-    skipString();
-    return new String(buffer.array(), start, buffer.position() - start - 1, CP1252)
-        .replace('\uFFFD', '?');
-  }
+ // Object, NPC and item records share names, actions, parameters and a three-op action extension.
+ public int modelOpcode(int firstExtension,byte[] widths){
+   while(true){
+     int code=u8();
+     if(widths[code]>=0) skip(widths[code]);
+     else if(code==2 || code>=30 && code<=34) skipString();
+     else if(code==249) skipParams();
+     else if(code>=firstExtension && code<firstExtension+3){
+       skip(code==firstExtension ? 2 : code==firstExtension+1 ? 13 : 15);
+       skipString();
+     } else return code;
+   }
+ }
 
-  public void skipOp(int kind) {
-    skip(kind == 0 ? 2 : kind == 1 ? 13 : 15);
-    skipString();
-  }
-
-  // Object, NPC and item records share names, actions, parameters and a three-op action extension.
-  public int modelOpcode(int firstExtension) {
-    while (true) {
-      int code = u8();
-      if (code == 2 || code >= 30 && code <= 34) skipString();
-      else if (code == 249) skipParams();
-      else if (code >= firstExtension && code < firstExtension + 3) skipOp(code - firstExtension);
-      else return code;
-    }
-  }
-
-  public void skipParams() {
-    for (int left = u8(); left > 0; left--) {
-      int type = u8();
-      skip(3);
-      if (type == 1) skipString();
-      else skip(type == 2 ? 8 : 4);
-    }
-  }
+ private void skipParams(){
+   for(int left=u8(); left>0; left--){
+     int type=u8();
+     skip(3);
+     if(type==1) skipString();
+     else skip(type==2 ? 8 : 4);
+   }
+ }
 }

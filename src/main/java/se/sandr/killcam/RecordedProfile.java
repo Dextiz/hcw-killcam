@@ -6,39 +6,38 @@ import static java.nio.charset.StandardCharsets.US_ASCII;
 import lombok.AllArgsConstructor;
 
 @AllArgsConstructor
-final class RecordedProfile {
-  final int total, skill, level;
-  final String boss;
-  final int kc, rank;
+final class RecordedProfile{
+ final int total,skill,level;
+ final String boss;
+ final int kc,rank;
 
-  private void validate() throws IOException {
-    if (total < 1 || total > 3000 || skill < -1 || skill >= ReplayLevels.COUNT ||
-        (skill < 0 ? level != 0 : level < 1 || level > 99) ||
-        (boss == null ? kc != 0 || rank != 0 : !boss.matches("[A-Z0-9_]{1,64}") || kc <= 0 || rank <= 0))
-      throw new IOException("Invalid event profile");
-  }
+ private void validate() throws IOException{
+   if(total<1 || total>3000 || skill< -1 || skill>=ReplayLevels.COUNT ||
+       (skill<0 ? level!=0 : level<1 || level>99) ||
+       (boss==null ? kc!=0 || rank!=0 : !boss.matches("[A-Z0-9_]{1,64}") || kc<=0 || rank<=0))
+     throw new IOException("Invalid event profile");
+ }
 
-  byte[] encode() throws IOException {
-    validate();
-    int length = boss == null ? 0 : boss.length();
-    var out = ByteBuffer.allocate(length == 0 ? 5 : 13 + length);
-    out.putShort((short)total).put((byte)skill).put((byte)level).put((byte)length);
-    if (boss != null) out.put(boss.getBytes(US_ASCII)).putInt(kc).putInt(rank);
-    return out.array();
-  }
+ byte[] encode() throws IOException{
+   validate();
+   int length=boss==null ? 0 : boss.length();
+   var out=ByteBuffer.allocate(length==0 ? 5 : 13+length);
+   out.putShort((short)total).put((byte)skill).put((byte)level).put((byte)length);
+   if(boss!=null) out.put(boss.getBytes(US_ASCII)).putInt(kc).putInt(rank);
+   return out.array();
+ }
 
-  static RecordedProfile read(ByteBuffer input) throws IOException {
-    ReplayCodec.check(input.remaining() >= 5, "Short event profile");
-    int total = input.getShort() & 65535, skill = input.get(), level = input.get(), length = input.get() & 255;
-    RecordedProfile profile;
-    if (length == 0) profile = new RecordedProfile(total, skill, level, null, 0, 0);
-    else {
-      ReplayCodec.check(length <= 64 && input.remaining() >= length + 8, "Bad boss entry");
-      byte[] name = new byte[length];
-      input.get(name);
-      profile = new RecordedProfile(total, skill, level, new String(name, US_ASCII), input.getInt(), input.getInt());
-    }
-    profile.validate();
-    return profile;
-  }
+ static RecordedProfile read(ByteBuffer input) throws IOException{
+   ReplayCodec.check(input.remaining()>=5,"Short event profile");
+   int total=input.getShort()&65535,skill=input.get(),level=input.get(),length=input.get()&255;
+   RecordedProfile profile;
+   if(length==0) profile=new RecordedProfile(total,skill,level,null,0,0);
+   else {
+     ReplayCodec.check(length<=64 && input.remaining()>=length+8,"Bad boss entry");
+     var name=ReplayCodec.ascii(input,length);
+     profile=new RecordedProfile(total,skill,level,name,input.getInt(),input.getInt());
+   }
+   profile.validate();
+   return profile;
+ }
 }

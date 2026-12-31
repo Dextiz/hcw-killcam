@@ -24,47 +24,47 @@
  */
 package se.sandr.killcam.cache.definitions;
 
-public final class TileColour {
-  private int hue, saturation, lightness, weight, count;
+public final class TileColour{
+ private int hue,saturation,lightness,weight,count;
 
-  public TileColour() {}
+ public TileColour(){}
 
-  public TileColour(int rgb, boolean weighted) {
-    int r = rgb >> 16 & 255, g = rgb >> 8 & 255, b = rgb & 255;
-    int min = Math.min(r, Math.min(g, b)), max = Math.max(r, Math.max(g, b));
-    int sum = min + max, scale = Math.min(sum, 512 - sum);
-    double range = max - min, h = 0, s = 0;
-    if (range != 0) {
-      s = range / scale;
-      if (max == r) h = (g - b) / range;
-      else if (max == g) h = 2 + (b - r) / range;
-      else h = 4 + (r - g) / range;
-      h /= 6;
-    }
+ public TileColour(int rgb,boolean weighted){
+   int r=rgb>>16&255,g=rgb>>8&255,b=rgb&255;
+   int min=Math.min(r,Math.min(g,b)),max=Math.max(r,Math.max(g,b));
+   int sum=min+max,scale=Math.min(sum,512-sum);
+   double range=max-min,h=0,s=0;
+   if(range!=0){
+     s=range/scale;
+     if(max==r) h=(g-b)/range;
+     else if(max==g) h=2+(b-r)/range;
+     else h=4+(r-g)/range;
+     h/=6;
+   }
 
-    saturation = Math.min(255, (int) (s * 256));
-    lightness = sum / 2;
-    weight = weighted ? Math.max(1, (int) (s * scale)) : 256;
-    hue = (int) (weight * h);
-    count = 1;
-  }
+   saturation=Math.min(255,(int)(s*256));
+   lightness=sum/2;
+   weight=weighted ? Math.max(1,(int)(s*scale)) : 256;
+   hue=(int)(weight*h);
+   count=1;
+ }
 
-  public void add(TileColour color, int sign) {
-    if (color == null) return;
-    hue += sign * color.hue;
-    weight += sign * color.weight;
-    saturation += sign * color.saturation;
-    lightness += sign * color.lightness;
-    count += sign * color.count;
-  }
+ public void add(TileColour color,int sign){
+   if(color==null) return;
+   hue+=sign*color.hue;
+   weight+=sign*color.weight;
+   saturation+=sign*color.saturation;
+   lightness+=sign*color.lightness;
+   count+=sign*color.count;
+ }
 
-  public int packed() {
-    if (count == 0) return 0;
-    int light = lightness / count, sat = saturation / count;
-    if (light > 179) sat >>= 1;
-    if (light > 192) sat >>= 1;
-    if (light > 217) sat >>= 1;
-    if (light > 243) sat >>= 1;
-    return (hue * 256 / weight / 4 & 63) << 10 | sat / 32 << 7 | light / 2;
-  }
+ public int packed(){
+   if(count==0) return 0;
+   int light=lightness/count,sat=saturation/count;
+   if(light>179) sat>>=1;
+   if(light>192) sat>>=1;
+   if(light>217) sat>>=1;
+   if(light>243) sat>>=1;
+   return (hue*256/weight/4&63)<<10|sat/32<<7|light/2;
+ }
 }

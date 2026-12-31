@@ -21,46 +21,45 @@
  */
 package se.sandr.killcam.cache.region;
 
-public class HeightCalc {
-  private static final int[] COS = new int[2048];
-  static {
-    java.util.Arrays.setAll(COS, i -> (int) (65536 * Math.cos(i * Math.toRadians(360.0 / COS.length))));
-  }
+final class HeightCalc{
+ private static final int[] COS=new int[2048];
+ static{
+   java.util.Arrays.setAll(COS,i ->(int)(65536*Math.cos(i*Math.toRadians(360.0/COS.length))));
+ }
 
-  public static int calculate(int x, int y) {
-    int noise = interpolateNoise(x + 45365, y + 91923, 4) - 128
-        + (interpolateNoise(x + 10294, y + 37821, 2) - 128 >> 1)
-        + (smoothedNoise1(x, y) - 128 >> 2);
-    return Math.max(10, Math.min(60, 35 + (int) (noise * .3)));
-  }
+ static int calculate(int x,int y){
+   int noise=sample(x+45365,y+91923,4)-128
+       +(sample(x+10294,y+37821,2)-128>>1)
+       +(smooth(x,y)-128>>2);
+   return Math.max(10,Math.min(60,35+(int)(noise*.3)));
+ }
 
-  public static int interpolateNoise(int x, int y, int frequency) {
-    int row = y / frequency;
-    return interpolate(horizontal(x, row, frequency), horizontal(x, row + 1, frequency),
-        y & frequency - 1, frequency);
-  }
+ private static int sample(int x,int y,int step){
+   int row=y/step;
+   return interpolate(horizontal(x,row,step),horizontal(x,row+1,step),
+       y&step-1,step);
+ }
 
-  private static int horizontal(int x, int row, int frequency) {
-    int col = x / frequency;
-    return interpolate(smoothedNoise1(col, row), smoothedNoise1(col + 1, row), x & frequency - 1, frequency);
-  }
+ private static int horizontal(int x,int row,int step){
+   int col=x/step;
+   return interpolate(smooth(col,row),smooth(col+1,row),x&step-1,step);
+ }
 
-  public static int smoothedNoise1(int x, int y) {
-    int corners = noise(x - 1, y - 1) + noise(x + 1, y - 1) + noise(x - 1, 1 + y) + noise(x + 1, y + 1);
-    int sides = noise(x - 1, y) + noise(1 + x, y) + noise(x, y - 1) + noise(x, 1 + y);
-    int center = noise(x, y);
-    return center / 4 + sides / 8 + corners / 16;
-  }
+ private static int smooth(int x,int y){
+   int corners=noise(x-1,y-1)+noise(x+1,y-1)+noise(x-1,y+1)+noise(x+1,y+1);
+   int sides=noise(x-1,y)+noise(x+1,y)+noise(x,y-1)+noise(x,y+1);
+   return noise(x,y)/4+sides/8+corners/16;
+ }
 
-  public static int noise(int x, int y) {
-    int n = x + y * 57;
-    n ^= n << 13;
-    return ((n * (n * n * 15731 + 789221) + 1376312589) & Integer.MAX_VALUE) >> 19 & 255;
-  }
+ private static int noise(int x,int y){
+   int n=x+y*57;
+   n^=n<<13;
+   return (n*(n*n*15731+789221)+1376312589)>>>19&255;
+ }
 
-  public static int interpolate(int a, int b, int x, int y) {
-    int f = 65536 - COS[1024 * x / y] >> 1;
-    return (f * b >> 16) + (a * (65536 - f) >> 16);
-  }
+ private static int interpolate(int a,int b,int x,int y){
+   int f=65536-COS[1024*x/y]>>1;
+   return (f*b>>16)+(a*(65536-f)>>16);
+ }
 
 }

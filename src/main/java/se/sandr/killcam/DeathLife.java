@@ -1,71 +1,73 @@
 package se.sandr.killcam;
 
-abstract class DeathLife {
-  enum Ack { READY, MARKING, CONFIRMING, FAILED, CONFIRMED }
+import static se.sandr.killcam.DeathLife.Ack.*;
 
-  String owner;
-  int world;
-  Ack ack = Ack.READY;
-  private boolean sawZero, recovered;
-  long marker = -1;
+abstract class DeathLife{
+ enum Ack{ READY,MARKING,CONFIRMING,FAILED,CONFIRMED }
 
-  abstract boolean evidence(long now);
-  abstract void reset();
+ String owner;
+ int world;
+ Ack ack=READY;
+ private boolean sawZero,recovered;
+ long marker=-1;
 
-  void begin(String name, int world) {
-    reset();
-    owner = name;
-    this.world = world;
-  }
+ abstract boolean evidence(long now);
+ abstract void reset();
 
-  void clearMarker() {
-    marker = -1;
-    sawZero = recovered = false;
-    ack = Ack.READY;
-  }
+ void begin(String name,int world){
+   reset();
+   owner=name;
+   this.world=world;
+ }
 
-  boolean matches(String name, int world) {
-    return owner != null && this.world == world && owner.equals(name);
-  }
+ void clearMarker(){
+   marker=-1;
+   sawZero=recovered=false;
+   ack=READY;
+ }
 
-  void health(String name, int world, int hp) {
-    if (marker >= 0 && matches(name, world)) {
-      sawZero |= hp == 0;
-      recovered |= sawZero && hp > 0;
-    }
-  }
+ boolean matches(String name,int world){
+   return owner!=null && this.world==world && owner.equals(name);
+ }
 
-  void marked(long now) { marked(now, false); }
+ void health(String name,int world,int hp){
+   if(marker>=0 && matches(name,world)){
+     sawZero|=hp==0;
+     recovered|=sawZero && hp>0;
+   }
+ }
 
-  void marked(long now, boolean observedZero) {
-    if (marker >= 0) return;
-    marker = now;
-    sawZero = observedZero;
-  }
+ void marked(long now){ marked(now,false); }
 
-  boolean expired(long now) { return marker >= 0 && now - marker > ReplayRecorder.CONFIRM_WINDOW; }
+ void marked(long now,boolean observedZero){
+   if(marker>=0) return;
+   marker=now;
+   sawZero=observedZero;
+ }
 
-  boolean newLife(long now) {
-    return recovered && ack != Ack.CONFIRMED && now - marker > ReplayClip.AFTER
-        && (ack == Ack.FAILED || expired(now) || !evidence(now));
-  }
+ boolean expired(long now){ return marker>=0 && now-marker>ReplayRecorder.CONFIRM_WINDOW; }
 
-  void markerQueued(long time) { if (marker == time && ack == Ack.READY) ack = Ack.MARKING; }
-  void confirmQueued(long time) { if (marker == time && ack == Ack.READY) ack = Ack.CONFIRMING; }
+ boolean newLife(long now){
+   return recovered && ack!=CONFIRMED && now-marker>ReplayClip.AFTER
+       &&(ack==FAILED || expired(now) || !evidence(now));
+ }
 
-  void markerResult(long time, boolean ok) {
-    if (marker == time && ack == Ack.MARKING) ack = ok ? Ack.READY : Ack.FAILED;
-  }
+ void markerQueued(long time){ if(marker==time && ack==READY) ack=MARKING; }
+ void confirmQueued(long time){ if(marker==time && ack==READY) ack=CONFIRMING; }
 
-  void confirmResult(long time, boolean ok) {
-    if (marker != time || ack != Ack.CONFIRMING) return;
-    if (ok) confirmed();
-    else ack = Ack.FAILED;
-  }
+ void markerResult(long time,boolean ok){
+   if(marker==time && ack==MARKING) ack=ok ? READY : FAILED;
+ }
 
-  void confirmed() { ack = Ack.CONFIRMED; }
+ void confirmResult(long time,boolean ok){
+   if(marker!=time || ack!=CONFIRMING) return;
+   if(ok) confirmed();
+   else ack=FAILED;
+ }
 
-  long ready(long now) {
-    return marker >= 0 && !expired(now) && ack == Ack.READY && evidence(now) ? marker : -1;
-  }
+ void confirmed(){ ack=CONFIRMED; }
+
+ long ready(long now){
+   return marker>=0 && !expired(now) && ack==READY && evidence(now) ? marker : -1;
+ }
 }

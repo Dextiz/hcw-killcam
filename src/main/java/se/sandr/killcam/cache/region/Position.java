@@ -28,9 +28,6 @@ package se.sandr.killcam.cache.region;
 import lombok.Value;
 
 @Value
-public class Position
-{
-	private final int x;
-	private final int y;
-	private final int z;
+public class Position{
+ int x,y,z;
 }
