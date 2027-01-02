@@ -50,7 +50,7 @@ GP values estimate the loot RuneLite observed or the items missing after respawn
 
 ## Watching replays
 
-![A simulated encounter in the 2.1 replay viewer](media/2.1/duel.png)
+[![Great Olm in Chambers of Xeric](media/2.1/olm.png)](https://raw.githubusercontent.com/Dextiz/hcw-killcam/main/docs/media/2.1/olm.mp4)
 
 Right-click a replay link or matching HCW death message and choose **Play Kill Cam**. To open replays with a left-click instead, turn off **Chat > Require right-click** in HC Kill Cam settings. **New deaths** defaults to **Sound only**. If you choose **Camera icon**, drag it to move it or click to play.
 

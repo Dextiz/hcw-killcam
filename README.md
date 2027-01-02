@@ -4,11 +4,11 @@ Watch 10 seconds before a death and up to 4 seconds after. Follow the player's c
 
 [Find it on RuneLite](https://runelite.net/plugin-hub/show/hcw-killcam) · [2.1 review](https://github.com/runelite/plugin-hub/pull/23753) · [Controls](docs/guide.md#watching-replays) · [Privacy](docs/guide.md#sharing-and-privacy)
 
-| [▶ Watch the fight · 7s](https://raw.githubusercontent.com/Dextiz/hcw-killcam/main/docs/media/2.1/duel.mp4) | [▶ Watch 51 players · 7s](https://raw.githubusercontent.com/Dextiz/hcw-killcam/main/docs/media/2.1/crowd.mp4) |
-| --- | --- |
-| [![A guard attacks as the camera turns](docs/media/2.1/duel.webp)](https://raw.githubusercontent.com/Dextiz/hcw-killcam/main/docs/media/2.1/duel.mp4) | [![A player surrounded by 50 other players](docs/media/2.1/crowd.png)](https://raw.githubusercontent.com/Dextiz/hcw-killcam/main/docs/media/2.1/crowd.mp4) |
+| [▶ Great Olm](https://raw.githubusercontent.com/Dextiz/hcw-killcam/main/docs/media/2.1/olm.mp4) | [▶ PvP](https://raw.githubusercontent.com/Dextiz/hcw-killcam/main/docs/media/2.1/pk.mp4) | [▶ Ba-Ba](https://raw.githubusercontent.com/Dextiz/hcw-killcam/main/docs/media/2.1/baba.mp4) |
+| --- | --- | --- |
+| [![Dire land at the Great Olm](docs/media/2.1/olm.webp)](https://raw.githubusercontent.com/Dextiz/hcw-killcam/main/docs/media/2.1/olm.mp4) | [![causeimhc2 in a PvP fight](docs/media/2.1/pk.webp)](https://raw.githubusercontent.com/Dextiz/hcw-killcam/main/docs/media/2.1/pk.mp4) | [![Fatguard sdf fighting Ba-Ba](docs/media/2.1/baba.webp)](https://raw.githubusercontent.com/Dextiz/hcw-killcam/main/docs/media/2.1/baba.mp4) |
 
-*Simulated encounters rendered in 2.1.*
+*Recorded on Hardcore Worlds. Replayed in 3D with HC Kill Cam 2.1.*
 
 ## What's new
 
