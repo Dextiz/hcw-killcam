@@ -29,6 +29,6 @@ import lombok.Value;
 
 @Value
 public class Location{
- int id,type,orientation;
- Position position;
+int id,type,orientation;
+Position position;
 }

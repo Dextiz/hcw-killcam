@@ -46,8 +46,9 @@ public class CustomReplaySoundTest {
     }
   }
 
-  @Test public void itIsEnabledWhenInstalled() {
+  @Test public void pluginAndRightClickAreEnabledByDefault() {
     assertTrue(KillCamPlugin.class.getAnnotation(PluginDescriptor.class).enabledByDefault());
+    assertTrue(new KillCamConfig(){}.rightClickChat());
   }
 
   private static byte[] wav() {

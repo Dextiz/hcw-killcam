@@ -28,16 +28,16 @@ public class ReplayStorageNetworkTest {
       }
       return response(chain.request(), "ok");
     }).build();
-    var scope = new ReplayNetwork.Scope();
+    var scope = new Network.Scope();
     Request request = new Request.Builder().url("https://relay.example.test/optional").build();
     try {
-      var pending = scope.request(http.newCall(request), r -> ReplayNetwork.json(r, 8, json -> "ok"),
+      var pending = scope.request(http.newCall(request), r -> Network.json(r, 8, json -> "ok"),
           Function.identity()).exceptionally(error -> null);
       assertTrue(entered.await(5, TimeUnit.SECONDS));
       scope.cancel();
       finish.countDown();
       assertNull(pending.get(5, TimeUnit.SECONDS));
-      assertEquals("ok", scope.request(http.newCall(request), r -> ReplayNetwork.json(r, 8, json -> "ok"),
+      assertEquals("ok", scope.request(http.newCall(request), r -> Network.json(r, 8, json -> "ok"),
           Function.identity()).get(5, TimeUnit.SECONDS));
       scope.close();
       assertThrows(ExecutionException.class, () -> scope.request(http.newCall(request),
@@ -59,11 +59,11 @@ public class ReplayStorageNetworkTest {
         default: return response(chain.request(), "ok");
       }
     }).build();
-    var scope = new ReplayNetwork.Scope();
+    var scope = new Network.Scope();
     Request request = new Request.Builder().url("https://relay.example.test/optional").build();
     try {
       assertNull(scope.request(http.newCall(request),
-          r -> ReplayNetwork.json(r, 8, json -> { throw new AssertionError("oversized response parsed"); }),
+          r -> Network.json(r, 8, json -> { throw new AssertionError("oversized response parsed"); }),
           Function.identity()).get(5, TimeUnit.SECONDS));
       var failed = assertThrows(ExecutionException.class, () -> scope.request(http.newCall(request),
           r -> "unused", ReplayArchiveClient.TemporaryFailure::new).get(5, TimeUnit.SECONDS));

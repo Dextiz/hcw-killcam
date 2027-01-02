@@ -26,7 +26,7 @@
 package se.sandr.killcam.cache;
 
 public final class IndexType{
- public static final int SOUNDEFFECTS=4,FONTS=13;
+public static final int SOUNDEFFECTS=4,FONTS=13;
 
- private IndexType(){}
+private IndexType(){}
 }

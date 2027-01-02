@@ -3,71 +3,63 @@ package se.sandr.killcam;
 import static se.sandr.killcam.DeathLife.Ack.*;
 
 abstract class DeathLife{
- enum Ack{ READY,MARKING,CONFIRMING,FAILED,CONFIRMED }
+enum Ack{ READY,MARKING,CONFIRMING,FAILED,CONFIRMED }
 
- String owner;
- int world;
- Ack ack=READY;
- private boolean sawZero,recovered;
- long marker=-1;
+String owner;
+int world;
+Ack ack=READY;
+private boolean sawZero,recovered;
+long marker=-1;
 
- abstract boolean evidence(long now);
- abstract void reset();
+abstract boolean evidence(long now);
+abstract void reset();
 
- void begin(String name,int world){
-   reset();
-   owner=name;
-   this.world=world;
+void begin(String name,int world){
+ reset();
+ owner=name; this.world=world;
+}
+
+void clearMarker(){
+ marker=-1;
+ sawZero=recovered=false;
+ ack=READY;
+}
+
+boolean matches(String name,int world){ return owner!=null&&this.world==world&&owner.equals(name);}
+
+void health(String name,int world,int hp){
+ if(marker>=0&&matches(name,world)){
+   sawZero|=hp==0;
+   recovered|=sawZero&&hp>0;
  }
+}
 
- void clearMarker(){
-   marker=-1;
-   sawZero=recovered=false;
-   ack=READY;
- }
+void marked(long now){ marked(now,false);}
 
- boolean matches(String name,int world){
-   return owner!=null && this.world==world && owner.equals(name);
- }
+void marked(long now,boolean observedZero){
+ if(marker>=0) return;
+ marker=now; sawZero=observedZero;
+}
 
- void health(String name,int world,int hp){
-   if(marker>=0 && matches(name,world)){
-     sawZero|=hp==0;
-     recovered|=sawZero && hp>0;
-   }
- }
+boolean expired(long now){ return marker>=0&&now-marker>Recorder.CONFIRM_WINDOW;}
 
- void marked(long now){ marked(now,false); }
+boolean newLife(long now){
+ return recovered&&ack!=CONFIRMED&&now-marker>ReplayClip.AFTER
+     &&(ack==FAILED || expired(now) || !evidence(now));
+}
 
- void marked(long now,boolean observedZero){
-   if(marker>=0) return;
-   marker=now;
-   sawZero=observedZero;
- }
+void markerQueued(long time){ if(marker==time&&ack==READY) ack=MARKING;}
+void confirmQueued(long time){ if(marker==time&&ack==READY) ack=CONFIRMING;}
 
- boolean expired(long now){ return marker>=0 && now-marker>ReplayRecorder.CONFIRM_WINDOW; }
+void markerResult(long time,boolean ok){ if(marker==time&&ack==MARKING) ack=ok?READY:FAILED;}
 
- boolean newLife(long now){
-   return recovered && ack!=CONFIRMED && now-marker>ReplayClip.AFTER
-       &&(ack==FAILED || expired(now) || !evidence(now));
- }
+void confirmResult(long time,boolean ok){
+ if(marker!=time||ack!=CONFIRMING) return;
+ if(ok) confirmed();
+ else ack=FAILED;
+}
 
- void markerQueued(long time){ if(marker==time && ack==READY) ack=MARKING; }
- void confirmQueued(long time){ if(marker==time && ack==READY) ack=CONFIRMING; }
+void confirmed(){ ack=CONFIRMED;}
 
- void markerResult(long time,boolean ok){
-   if(marker==time && ack==MARKING) ack=ok ? READY : FAILED;
- }
-
- void confirmResult(long time,boolean ok){
-   if(marker!=time || ack!=CONFIRMING) return;
-   if(ok) confirmed();
-   else ack=FAILED;
- }
-
- void confirmed(){ ack=CONFIRMED; }
-
- long ready(long now){
-   return marker>=0 && !expired(now) && ack==READY && evidence(now) ? marker : -1;
- }
+long ready(long now){ return marker>=0&&!expired(now)&&ack==READY&&evidence(now)?marker:-1;}
 }

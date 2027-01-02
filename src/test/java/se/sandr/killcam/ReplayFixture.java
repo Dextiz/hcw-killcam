@@ -4,7 +4,7 @@ final class ReplayFixture {
   static final int DEATH = ReplayClip.BEFORE + 600;
 
   static ReplayClip clip(int revision) {
-    ReplayRecorder recorder = new ReplayRecorder();
+    Recorder recorder = new Recorder();
     for (int time = 0; time <= DEATH + ReplayClip.AFTER; time += 100)
       recorder.sample(sample(time, revision));
     if (recorder.finish(DEATH + ReplayClip.AFTER) != null)
@@ -26,29 +26,29 @@ final class ReplayFixture {
       gear.slots[3] = 2048 + weapons[i];
       clip.looks.add(gear);
       clip.combatants.put(firstActor + i, "fighter " + i);
-      clip.crowd.shots.add(new ReplayCrowd.Shot(3000 + 300 * i, 50 + i, 0, 600, 3225 + i, 3220,
+      clip.crowd.shots.add(new Crowd.Shot(3000 + 300 * i, 50 + i, 0, 600, 3225 + i, 3220,
           3223, 3218, "Fighter " + i));
     }
     clip.combatants.put(100, "early fighter");
-    clip.crowd.frames.add(new ReplayCrowd.Frame(0, new ReplayCrowd.Member[] {
-        new ReplayCrowd.Member(100, ~firstOutfit, actor(3224, 3217, 1210, 390, 0)),
-        new ReplayCrowd.Member(101, ~firstOutfit, actor(3220, 3216, 1210, 819, 0)),
-        new ReplayCrowd.Member(102, 260, actor(3225, 3220, 256, 90, 0))
+    clip.crowd.frames.add(new Crowd.Frame(0, new Crowd.Member[] {
+        new Crowd.Member(100, ~firstOutfit, actor(3224, 3217, 1210, 390, 0)),
+        new Crowd.Member(101, ~firstOutfit, actor(3220, 3216, 1210, 819, 0)),
+        new Crowd.Member(102, 260, actor(3225, 3220, 256, 90, 0))
     }));
-    for (int time = 100; time <= 9600; time += ReplayCrowd.SAMPLE_MS) {
-      ReplayCrowd.Member[] current = new ReplayCrowd.Member[weapons.length];
+    for (int time = 100; time <= 9600; time += Crowd.SAMPLE_MS) {
+      Crowd.Member[] current = new Crowd.Member[weapons.length];
       for (int i = 0; i < current.length; i++) {
         int x = 3221 + i % 4 + (time / (600 + 100 * i)) % 3;
         int y = 3216 + i / 3 + (time / (900 + 100 * i)) % 2;
         int sequence = (time / 600 + i) % 4 == 0 ? 390 : 819;
-        current[i] = new ReplayCrowd.Member(firstActor + i, ~(firstOutfit + i),
+        current[i] = new Crowd.Member(firstActor + i, ~(firstOutfit + i),
             actor(x, y, (1210 + 43 * i) % 2048, sequence, (time / 100 + i) % 5));
       }
-      clip.crowd.frames.add(new ReplayCrowd.Frame(time, current));
+      clip.crowd.frames.add(new Crowd.Frame(time, current));
     }
-    clip.crowd.frames.add(new ReplayCrowd.Frame(9700, new ReplayCrowd.Member[0]));
-    clip.crowd.shots.add(new ReplayCrowd.Shot(6000, 88, 0, 600, 3224, 3217, 3223, 3218, "Early fighter"));
-    clip.crowd.shots.add(new ReplayCrowd.Shot(6200, 89, 0, 600, 3220, 3216, 3223, 3218, null));
+    clip.crowd.frames.add(new Crowd.Frame(9700, new Crowd.Member[0]));
+    clip.crowd.shots.add(new Crowd.Shot(6000, 88, 0, 600, 3224, 3217, 3223, 3218, "Early fighter"));
+    clip.crowd.shots.add(new Crowd.Shot(6200, 89, 0, 600, 3220, 3216, 3223, 3218, null));
     return clip;
   }
 
@@ -60,17 +60,17 @@ final class ReplayFixture {
     if (time <= DEATH) {
       CacheRequest.Look opponent = sample(0, revision).look;
       opponent.slots[3] = 2048 + 4151;
-      sample.crowd = new ReplayCrowd.Observation[] {
-          new ReplayCrowd.Observation(25, -1, opponent, sample.state.npc.actor, "Mega Hard", time)
+      sample.crowd = new Crowd.Observation[] {
+          new Crowd.Observation(25, -1, opponent, sample.state.npc.actor, "Mega Hard", time)
       };
     }
     return sample;
   }
 
   static ReplayClip pkClip(int revision) {
-    ReplayRecorder recorder = new ReplayRecorder();
+    Recorder recorder = new Recorder();
     for (int time = 0; time < DEATH; time += 100) recorder.sample(pkSample(time, revision));
-    ReplayRecorder pk = recorder.forkForPk(pkSample(DEATH, revision), "Mega Hard");
+    Recorder pk = recorder.forkForPk(pkSample(DEATH, revision), "Mega Hard");
     if (pk == null) throw new IllegalStateException("Expected engaged PK victim");
     for (int time = DEATH + 100; time <= DEATH + ReplayClip.AFTER; time += 100)
       pk.sample(pkSample(time, revision));

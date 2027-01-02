@@ -39,21 +39,21 @@ public class DeathAckTest {
   }
 
   @Test public void nextDeathCanInterruptTheFourSecondTail() throws Exception {
-    var recorder = new ReplayRecorder();
+    var recorder = new Recorder();
     int first = ReplayFixture.DEATH, second = first + 3000;
     for (int t = 0; t <= second + ReplayClip.AFTER; t += 100) {
       var frame = ReplayFixture.sample(t, 243);
       frame.hcw = false;
       if (t > first && t < second) frame.state.hp = 50;
       if (t == second) {
-        assertNotNull(ReplayCodec.encodePrivate(recorder.finish(t, true)));
+        assertNotNull(Codec.encodePrivate(recorder.finish(t, true)));
         frame.death = true;
       }
       assertEquals(frame.death, recorder.sample(frame));
     }
     var clip = recorder.finish(second + ReplayClip.AFTER);
     assertEquals(second, clip.recordedAt);
-    assertNotNull(ReplayCodec.encodePrivate(clip));
+    assertNotNull(Codec.encodePrivate(clip));
     assertNull(recorder.finish(second + ReplayClip.AFTER + 1));
   }
 

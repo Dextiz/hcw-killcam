@@ -1,11 +1,44 @@
 package se.sandr.killcam;
 
 import static org.junit.Assert.*;
-import static se.sandr.killcam.ReplayRaster.*;
+import static se.sandr.killcam.Rasterizer.*;
 
 import org.junit.Test;
 
 public class ReplayRasterTest {
+  @Test public void singleNearbyNpcKeepsShortAttackBetweenRegularSamples() {
+    var rows = new java.util.ArrayDeque<KillCamRuntime.Sample>();
+    for (int dt : new int[]{0, 40, 100}) {
+      var row = ReplayFixture.sample(ReplayFixture.DEATH + dt, 243);
+      var actor = new KillCamRuntime.ActorData();
+      actor.seq = dt == 40 ? 390 : 819;
+      row.crowd = new Crowd.Observation[]{new Crowd.Observation(9, 260, null, actor, null, row.time)};
+      rows.add(row);
+    }
+    var marker = rows.getFirst();
+    var clip = new ReplayClip(marker, null, 0);
+    clip.record(rows, marker);
+    assertEquals(3, clip.crowd.frames.size());
+    assertEquals(390, clip.crowd.frames.get(1).members[0].actor.seq);
+  }
+
+  @Test public void tileOnlyWalkCrossesBetweenSamplesAndStopsAtTeleports() {
+    var a = new KillCamRuntime.ActorData();
+    var b = a.copy();
+    b.x = 1;
+    var start = new ReplayScene.Tile(a, 42, 0, null);
+    start.last = 500;
+    var end = new ReplayScene.Tile(b, 42, 600, start);
+    end.last = 1300;
+    assertEquals(.25f, start.progress(390), .001f);
+    assertEquals(.5f, start.progress(550), .001f);
+    assertEquals(1f, start.progress(1100), 0);
+    var jump = b.copy();
+    jump.x += 8;
+    assertNull(new ReplayScene.Tile(jump, 42, 1400, end).before);
+    assertNull(end.after);
+  }
+
   @Test public void smoothingUsesAWholePoseAndRespectsActorGapsAndTheRuneLiteFilter() {
     var world = new ReplayScene.World(ReplayFixture.clip(243));
     var a = new SceneArt.Pose(1, 41, 819, 0, 5, 0);
@@ -27,7 +60,7 @@ public class ReplayRasterTest {
   }
 
   @Test public void visibleTilesSurviveDenseScenesAndLaterOpaqueGeometry() {
-    var raster = new ReplayRaster(4, null, null);
+    var raster = new Rasterizer(4, null, null);
     raster.size(2, 2, 2, false);
     raster.reset(0, 0, 0, 0, 0, 100);
     var a = new Vertex();

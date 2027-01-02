@@ -5,7 +5,7 @@ import org.junit.Test;
 
 public class ProjectilePathsTest {
   @Test public void eachMeasuredPathReplacesOnlyOneMatchingFlight() {
-    var paths = new PovProjectiles.Paths();
+    var paths = new Trajectories.Paths();
     paths.add(42, 100, 600, 128, 256);
     assertFalse(paths.match(42, 100, 600, 1024, 256));
     assertFalse(paths.match(42, 300, 600, 128, 256));
@@ -15,6 +15,6 @@ public class ProjectilePathsTest {
     paths.add(42, 100, 600, 128, 256);
     paths.clear();
     assertFalse(paths.match(42, 100, 600, 128, 256));
-    assertEquals(2048f, PovProjectiles.turn(2040, 8, .5f), .001f);
+    assertEquals(2048f, Trajectories.turn(2040, 8, .5f), .001f);
   }
 }

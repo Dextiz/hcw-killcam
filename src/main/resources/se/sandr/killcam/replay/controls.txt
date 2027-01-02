@@ -1,4 +1,4 @@
-Play / pause     > or II
+Play / pause     click picture or Play
 Seek     drag the timeline
 Volume     drag or scroll
 Mute     click speaker
